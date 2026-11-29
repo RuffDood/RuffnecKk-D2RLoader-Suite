@@ -2431,6 +2431,16 @@ auto QueryServices(const D2RL::PluginContext* context) noexcept -> bool {
         D2RL::LogInfoF(context,
             "MapSeedSelector: native dropdown callbacks are unavailable (widget service size=%u, version=%u); composing D2R button and row artwork for the fallback panel.",
             WidgetService->serviceSize, WidgetService->serviceVersion);
+    } else {
+        // MapSense Fork: D2R's native DropdownListWidget draws its frame from game sprites
+        // (PANEL/DropdownButton_*) and opens the game's DropdownListContentsPanel. Inside a
+        // plugin panel on D2RLoader 1.4 it renders as a dot with no frame, text or list, while
+        // the composed fallback (game art copied into this plugin's own sprites, ButtonWidget
+        // rows) is unaffected. Use the fallback on every loader; it looks the same.
+        NativeDropdownAvailable = false;
+        D2RL::LogInfoF(context,
+            "MapSeedSelector: using the composed D2R dropdown (plugin-owned artwork) instead of the native dropdown widget (widget service size=%u, version=%u).",
+            WidgetService->serviceSize, WidgetService->serviceVersion);
     }
     if (context->QueryService(D2RL::ServiceId::Lifecycle,
             D2RL::LifecycleServiceV1Version, &LifecycleService)
