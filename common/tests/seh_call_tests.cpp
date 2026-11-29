@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #define SEH_TEST_NOINLINE __declspec(noinline)
@@ -38,6 +39,7 @@ SEH_TEST_NOINLINE auto ReadMayThrow(const volatile std::int32_t* address) -> std
 }
 using ReadFn = std::int32_t (*)(const volatile std::int32_t*);
 volatile ReadFn OpaqueRead = ReadMayThrow;
+const volatile std::int32_t ReadableValue = 3;
 
 SEH_TEST_NOINLINE auto ReadNoexceptCalling(const volatile std::int32_t* address) noexcept -> std::int32_t {
     // A noexcept frame calling something that may throw carries a terminate table under the C++
@@ -47,6 +49,34 @@ SEH_TEST_NOINLINE auto ReadNoexceptCalling(const volatile std::int32_t* address)
 
 SEH_TEST_NOINLINE void CopyNoexcept(void* destination, const void* source, std::size_t size) noexcept {
     std::memcpy(destination, source, size);
+}
+
+// The fault is at a plain load in a noexcept frame that also makes calls: the frame has unwind
+// tables, but the faulting instruction is outside every call site in them.
+SEH_TEST_NOINLINE auto ReadNoexceptBetweenCalls(const volatile std::int32_t* address) noexcept -> std::int32_t {
+    const std::int32_t before = OpaqueRead(&ReadableValue);
+    const std::int32_t value = *address;
+    return before + value + OpaqueRead(&ReadableValue);
+}
+
+// The same with an object that has a destructor in the faulting frame.
+SEH_TEST_NOINLINE auto ReadWithCleanup(const volatile std::int32_t* address) -> std::int32_t {
+    std::vector<std::int32_t> values(static_cast<std::size_t>(OpaqueRead(&ReadableValue)));
+    const std::int32_t value = *address;
+    values.push_back(value);
+    return static_cast<std::int32_t>(values.size()) + OpaqueRead(&ReadableValue);
+}
+
+// The same inside try/catch (...) in a noexcept frame.
+SEH_TEST_NOINLINE auto ReadInsideCatchAll(const volatile std::int32_t* address) noexcept -> std::int32_t {
+    try {
+        std::vector<std::int32_t> values(static_cast<std::size_t>(OpaqueRead(&ReadableValue)));
+        const std::int32_t value = *address;
+        values.push_back(value);
+        return static_cast<std::int32_t>(values.size()) + OpaqueRead(&ReadableValue);
+    } catch (...) {
+        return -1;
+    }
 }
 
 using NativeFn = void (*)(void*);
@@ -67,6 +97,13 @@ int main() {
 
     Expect(!RuffnecKk::SehCall([&] { value = ReadNoexceptLeaf(bad); }), "a fault in a noexcept leaf callee is caught");
     Expect(!RuffnecKk::SehCall([&] { value = ReadNoexceptCalling(bad); }), "a fault in a noexcept callee that calls is caught");
+
+    Expect(!RuffnecKk::SehCall([&] { value = ReadNoexceptBetweenCalls(bad); }),
+        "a load fault between the calls of a noexcept callee is caught");
+    Expect(!RuffnecKk::SehCall([&] { value = ReadWithCleanup(bad); }),
+        "a load fault in a callee that owns an object is caught");
+    Expect(!RuffnecKk::SehCall([&] { value = ReadInsideCatchAll(bad); }),
+        "a load fault inside try/catch (...) in a noexcept callee is caught");
 
     char buffer[16]{};
     Expect(!RuffnecKk::SehCall([&] { CopyNoexcept(buffer, reinterpret_cast<const void*>(BadPointer()), sizeof(buffer)); }),
