@@ -26,6 +26,7 @@ enum Feature : int {
 	Feature_dropdown_art,
 	Feature_sfilllocation,
 	Feature_item_tooltip,
+	Feature_local_provider,
 	FeatureCount
 };
 
@@ -44,6 +45,7 @@ inline constexpr gp::FeatureInfo kFeatures[FeatureCount] = {
 	{"dropdown_art", "Seed dropdown art (seed_selector/native_dropdown_art.cpp)"},
 	{"sfilllocation", "sFillLocation diagnostic suppression (sfilllocation_diagnostic.cpp)"},
 	{"item_tooltip", "Ground item tooltip (ground_item_tooltip.hpp)"},
+	{"local_provider", "Local map provider gold-move compatibility (local_provider_compat.hpp)"},
 };
 
 // GetLocalDataContext: mov eax,[rip+x]; ret: too small for a pattern of its own
@@ -384,6 +386,12 @@ inline constexpr uint8_t kTooltipHitTestSelectedBytes[] = {0x03, 0x4c, 0x24, 0x2
 inline constexpr uint8_t kTooltipHitTestSelectedMask[]  = {1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0};
 inline constexpr uint8_t kTooltipHitTestSelectedReturnBytes[] = {0xe8, 0x7c, 0x9e, 0xbd, 0xfe, 0xb0, 0x01, 0xeb, 0x68, 0x4d, 0x3b, 0xf7, 0x75, 0x23, 0x8b, 0x4b, 0x10, 0xba, 0x04, 0x00, 0x00, 0x00, 0xe8, 0xd6, 0x29, 0xb8, 0xfe, 0x0f, 0x10, 0x05, 0x07, 0x8a, 0xf2, 0x01, 0x8b, 0xcd, 0x0f, 0x11, 0x43, 0x14, 0xe8, 0xb4, 0x99, 0xbd, 0xfe, 0xb0, 0x01, 0xeb, 0x40};
 inline constexpr uint8_t kTooltipHitTestSelectedReturnMask[]  = {1, 0, 0, 0, 0, 1, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 0};
+// MoveGoldWitness: the provider may redirect the call at +47 (its distance is left out of the compare)
+inline constexpr uint8_t kMoveGoldWitnessBytes[] = {0x8b, 0xc0, 0x0f, 0x57, 0xf6, 0xf3, 0x48, 0x0f, 0x2a, 0xf0, 0xe8, 0x2e, 0x7d, 0xef, 0xff, 0x66, 0x89, 0x44, 0x24, 0x30, 0xba, 0x07, 0x00, 0x00, 0x00, 0xf3, 0x44, 0x0f, 0x2c, 0xce, 0xc6, 0x44, 0x24, 0x30, 0x00, 0x49, 0x8b, 0xce, 0x0f, 0xb7, 0x44, 0x24, 0x30, 0x48, 0x89, 0x7e, 0x18, 0x66, 0x89, 0x44, 0x24, 0x20, 0xf3, 0x44, 0x0f, 0x2c, 0xc7, 0xe8, 0xdf, 0xb0, 0xf6, 0xff, 0x48, 0xc7, 0x46, 0x18, 0x00, 0x00, 0x00, 0x00};
+inline constexpr uint8_t kMoveGoldWitnessMask[]  = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1};
+// MoveGoldOriginal: where the call at MoveGoldWitness+47 goes natively
+inline constexpr uint8_t kMoveGoldOriginalBytes[] = {0x48, 0x89, 0x5c, 0x24, 0x10, 0x55, 0x56, 0x57, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x8d, 0xac, 0x24, 0xc0, 0xfb, 0xff, 0xff, 0x48, 0x81, 0xec, 0x40, 0x05, 0x00, 0x00, 0x48, 0x8b, 0x05, 0xf2, 0xce, 0x8c, 0x02, 0x48, 0x33, 0xc4, 0x48, 0x89, 0x85, 0x30, 0x04, 0x00, 0x00, 0x41, 0x8b, 0xd9};
+inline constexpr uint8_t kMoveGoldOriginalMask[]  = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
 
 enum Id : int {
 	GetLocalDataContext,
@@ -516,6 +524,8 @@ enum Id : int {
 	TooltipHitTestBody,
 	TooltipHitTestSelected,
 	TooltipHitTestSelectedReturn,
+	MoveGoldWitness,
+	MoveGoldOriginal,
 	Count
 };
 
@@ -650,9 +660,11 @@ inline constexpr gp::Pattern kPatterns[Count] = {
 	{"TooltipHitTestBody", gp::Kind::Site, 0x1517b3f, 0x1517b48, 131, 9, -1, -1, 96, {0, 0, 0, 0}, kTooltipHitTestBodyBytes, kTooltipHitTestBodyMask, nullptr, 0, nullptr, nullptr, 0, {0, 0, 0, 0}, 0x2000ull, -1},
 	{"TooltipHitTestSelected", gp::Kind::Site, 0x1517bba, 0x1517bc2, 42, 8, -1, -1, 2, {0, 0, 0, 0}, kTooltipHitTestSelectedBytes, kTooltipHitTestSelectedMask, nullptr, 0, nullptr, nullptr, 0, {0, 0, 0, 0}, 0x2000ull, -1},
 	{"TooltipHitTestSelectedReturn", gp::Kind::Site, 0x1517bdf, 0x1517be8, 49, 9, -1, -1, 35, {0, 0, 0, 0}, kTooltipHitTestSelectedReturnBytes, kTooltipHitTestSelectedReturnMask, nullptr, 0, nullptr, nullptr, 0, {0, 0, 0, 0}, 0x2000ull, -1},
+	{"MoveGoldWitness", gp::Kind::Site, 0x193293, 0x19329d, 70, 10, -1, -1, 18, {0, 0, 0, 0}, kMoveGoldWitnessBytes, kMoveGoldWitnessMask, nullptr, 0, nullptr, nullptr, 0, {0, 0, 0, 0}, 0x4000ull, -1},
+	{"MoveGoldOriginal", gp::Kind::Function, 0xfe3b0, 0xfe3b0, 51, 0, -1, -1, 18, {5, 6, 12, 14}, kMoveGoldOriginalBytes, kMoveGoldOriginalMask, nullptr, 0, nullptr, nullptr, 0, {0, 0, 0, 0}, 0x4000ull, -1},
 };
 
 // Sites the plugin patches itself (own_patch in the table): for tests and tools.
-inline constexpr bool kOwnPatch[Count] = {false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, false, false, false, false, true, true, false, false, false, false, false, false, false, true, false, false, false};
+inline constexpr bool kOwnPatch[Count] = {false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, true, true, true, true, false, false, false, false, true, true, false, false, false, false, false, false, false, true, false, false, false, false, false};
 
 } // namespace mapsense_patterns

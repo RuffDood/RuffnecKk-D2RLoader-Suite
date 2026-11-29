@@ -37,6 +37,7 @@ seed_selector = "Map seed selector hooks (seed_selector/map_seed_selector.cpp)"
 dropdown_art = "Seed dropdown art (seed_selector/native_dropdown_art.cpp)"
 sfilllocation = "sFillLocation diagnostic suppression (sfilllocation_diagnostic.cpp)"
 item_tooltip = "Ground item tooltip (ground_item_tooltip.hpp)"
+local_provider = "Local map provider gold-move compatibility (local_provider_compat.hpp)"
 
 [[site]]
 name = "GetLocalDataContext"
@@ -963,3 +964,20 @@ kind = "site"
 rva = 0x1517be8
 features = ["item_tooltip"]
 cover = 40
+
+# --- local map provider compatibility (local_provider_compat.hpp; the seed initializer it also
+#     checks is DrlgSeedInitializationWitness above)
+[[site]]
+name = "MoveGoldWitness"
+kind = "site"
+rva = 0x19329d
+features = ["local_provider"]
+cover = 60
+note = "the provider may redirect the call at +47 (its distance is left out of the compare)"
+
+[[site]]
+name = "MoveGoldOriginal"
+kind = "func"
+rva = 0xfe3b0
+features = ["local_provider"]
+note = "where the call at MoveGoldWitness+47 goes natively"
