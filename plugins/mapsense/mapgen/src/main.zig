@@ -1743,7 +1743,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 // never reused. One environment caps the helper at about 230 MB; switching
 // character or difficulty rebuilds it (about 0.4 s).
 
-pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.2-fork.3";
+pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.2-fork.4";
 const serve_protocol_version: u16 = 1;
 const serve_identity = helper_identity ++ " serve 3";
 const MaximumServeEnvironments: usize = 1;
