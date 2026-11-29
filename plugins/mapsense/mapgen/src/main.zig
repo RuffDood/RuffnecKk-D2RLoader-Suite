@@ -39,33 +39,28 @@ fn appendRouteInteger(
     try output.appendSlice(allocator, &bytes);
 }
 
-fn writeRouteBinary(
+/// Builds the MSR1/MSR2 route bytes from an environment that already holds the
+/// request's tables. Shared by the one-shot `route-binary`/`route-follow-binary`
+/// commands and the `serve` loop, so both produce the same bytes.
+fn buildRouteBinary(
     allocator: std.mem.Allocator,
-    inputs: *const LoadedInputs,
-    data_options: DataOptions,
+    environment: *gps.Environment,
+    fingerprint: u64,
     seed: u32,
     difficulty_value: u32,
     level_id: i32,
     from_world: pf.Point,
     to_world: pf.Point,
     mode: gps.Mode,
-    output_path: []const u8,
     follow: bool,
-) !void {
+    output: *std.ArrayListUnmanaged(u8),
+) !usize {
     if (difficulty_value > 2 or level_id <= 0 or
         from_world.x < 0 or from_world.y < 0 or
         to_world.x < 0 or to_world.y < 0)
     {
         return error.InvalidRouteRequest;
     }
-
-    var environment = try gps.Environment.create(
-        allocator,
-        seed,
-        @enumFromInt(difficulty_value),
-        inputs.tables(data_options),
-    );
-    defer environment.destroy();
 
     var level: ?*pf.Level = null;
     for (0..5) |act| {
@@ -123,32 +118,31 @@ fn writeRouteBinary(
     ) catch return error.RouteTooLarge;
     if (total_size > 1 * 1024 * 1024) return error.RouteTooLarge;
 
-    var output: std.ArrayListUnmanaged(u8) = .empty;
-    defer output.deinit(allocator);
+    output.clearRetainingCapacity();
     try output.ensureTotalCapacity(allocator, total_size);
     try output.appendSlice(allocator, if (follow) "MSR2" else "MSR1");
-    try appendRouteInteger(u16, &output, allocator, if (follow) 2 else 1);
+    try appendRouteInteger(u16, output, allocator, if (follow) 2 else 1);
     try output.append(allocator, @intFromEnum(mode));
     try output.append(allocator, 0);
-    try appendRouteInteger(u32, &output, allocator, seed);
+    try appendRouteInteger(u32, output, allocator, seed);
     try output.append(allocator, @intCast(difficulty_value));
     try output.appendSlice(allocator, &[_]u8{ 0, 0, 0 });
-    try appendRouteInteger(i32, &output, allocator, level_id);
-    try appendRouteInteger(i32, &output, allocator, from_world.x);
-    try appendRouteInteger(i32, &output, allocator, from_world.y);
-    try appendRouteInteger(i32, &output, allocator, to_world.x);
-    try appendRouteInteger(i32, &output, allocator, to_world.y);
-    try appendRouteInteger(u64, &output, allocator, inputs.fingerprint);
-    try appendRouteInteger(u32, &output, allocator, @intCast(moves.len));
-    try appendRouteInteger(u32, &output, allocator, 0);
+    try appendRouteInteger(i32, output, allocator, level_id);
+    try appendRouteInteger(i32, output, allocator, from_world.x);
+    try appendRouteInteger(i32, output, allocator, from_world.y);
+    try appendRouteInteger(i32, output, allocator, to_world.x);
+    try appendRouteInteger(i32, output, allocator, to_world.y);
+    try appendRouteInteger(u64, output, allocator, fingerprint);
+    try appendRouteInteger(u32, output, allocator, @intCast(moves.len));
+    try appendRouteInteger(u32, output, allocator, 0);
     for (moves) |move| {
         const world = selected.toWorld(.{ .x = move.x, .y = move.y });
-        try appendRouteInteger(i32, &output, allocator, world.x);
-        try appendRouteInteger(i32, &output, allocator, world.y);
+        try appendRouteInteger(i32, output, allocator, world.x);
+        try appendRouteInteger(i32, output, allocator, world.y);
         try output.append(allocator, @intFromEnum(move.kind));
         try output.appendSlice(allocator, &[_]u8{ 0, 0, 0 });
     }
-    if (follow) try gps.appendFollowGridBinary(allocator, &output, follow_grid);
+    if (follow) try gps.appendFollowGridBinary(allocator, output, follow_grid);
     if (output.items.len != total_size) return error.RouteSizeMismatch;
     const first = selected.toWorld(.{ .x = moves[0].x, .y = moves[0].y });
     const last = selected.toWorld(.{
@@ -161,6 +155,52 @@ fn writeRouteBinary(
     {
         return error.RouteEndpointChanged;
     }
+    return moves.len;
+}
+
+fn writeRouteBinary(
+    allocator: std.mem.Allocator,
+    inputs: *const LoadedInputs,
+    data_options: DataOptions,
+    seed: u32,
+    difficulty_value: u32,
+    level_id: i32,
+    from_world: pf.Point,
+    to_world: pf.Point,
+    mode: gps.Mode,
+    output_path: []const u8,
+    follow: bool,
+) !void {
+    if (difficulty_value > 2 or level_id <= 0 or
+        from_world.x < 0 or from_world.y < 0 or
+        to_world.x < 0 or to_world.y < 0)
+    {
+        return error.InvalidRouteRequest;
+    }
+
+    var environment = try gps.Environment.create(
+        allocator,
+        seed,
+        @enumFromInt(difficulty_value),
+        inputs.tables(data_options),
+    );
+    defer environment.destroy();
+
+    var output: std.ArrayListUnmanaged(u8) = .empty;
+    defer output.deinit(allocator);
+    const move_count = try buildRouteBinary(
+        allocator,
+        environment,
+        inputs.fingerprint,
+        seed,
+        difficulty_value,
+        level_id,
+        from_world,
+        to_world,
+        mode,
+        follow,
+        &output,
+    );
 
     var threaded = std.Io.Threaded.init_single_threaded;
     const io = threaded.io();
@@ -177,12 +217,13 @@ fn writeRouteBinary(
             difficulty_value,
             level_id,
             @tagName(mode),
-            moves.len,
+            move_count,
             output.items.len,
             inputs.fingerprint,
         },
     );
 }
+
 
 const MaximumDataRoots: usize = 8;
 const MaximumTableBytes: usize = 64 * 1024 * 1024;
@@ -1349,6 +1390,12 @@ pub fn main(init: std.process.Init.Minimal) !void {
     defer args.deinit();
     _ = args.next();
     const first = args.next();
+    if (first != null and std.mem.eql(u8, first.?, "serve")) return serve(allocator);
+    if (first != null and std.mem.eql(u8, first.?, "--version")) {
+        var threaded = std.Io.Threaded.init_single_threaded;
+        try std.Io.File.stdout().writeStreamingAll(threaded.io(), helper_identity ++ "\n");
+        return;
+    }
     if (first != null and (std.mem.eql(u8, first.?, "route-binary") or
         std.mem.eql(u8, first.?, "route-follow-binary")))
     {
@@ -1578,4 +1625,332 @@ pub fn main(init: std.process.Init.Minimal) !void {
             digest,
         },
     );
+}
+
+// ---------------------------------------------------------------------------
+// serve: one long-lived helper per game session (MapSense Fork stage 3).
+//
+// Requests arrive on stdin and responses leave on stdout as length-prefixed
+// little-endian frames; nothing else is written to stdout. Every one-shot
+// subcommand above is unchanged. Route responses carry the exact MSR bytes
+// `route-follow-binary` writes to its file, built by the same function.
+//
+// Request  header (16 bytes): "MSQ1", u16 version, u16 kind, u32 id, u32 payload length.
+// Response header (16 bytes): "MSP1", u16 version, u16 status, u32 id, u32 payload length.
+// Kinds: 1 ping (payload empty; reply: the helper identity text), 2 route,
+//        3 shutdown (reply empty, then exit 0).
+// Route payload: u32 seed, u32 difficulty, i32 level, i32 from x, i32 from y,
+//        i32 to x, i32 to y, u8 mode (0 walk, 1 teleport), u8 follow (0/1), u16 0,
+//        u64 table fingerprint (the caller's), u8 excel-root count, u8 tiles-root count,
+//        u16 0, then each root as u16 byte length + UTF-8 bytes (excel roots first).
+// Status: 0 ok (payload: MSR bytes / identity), 1 request failed (payload: error
+//        name), 2 malformed request (payload: error name). A malformed frame header
+//        ends the helper: the stream cannot be resynchronised.
+//
+// Cache: the tables of one {excel roots, tiles roots, caller fingerprint} and up
+// to MaximumServeEnvironments route environments ({seed, difficulty}; acts load on
+// demand as in the one-shot path). A request for other roots or another
+// fingerprint drops every cached environment and reloads the tables. Least
+// recently used environments are evicted first. An environment whose act loading
+// failed is dropped, so a partially loaded world is never reused.
+
+pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.2-fork.1";
+const serve_protocol_version: u16 = 1;
+const serve_identity = helper_identity ++ " serve 1";
+const MaximumServeEnvironments: usize = 2;
+const MaximumServeRequestPayload: u32 = 1024 * 1024;
+
+const ServeKind = enum(u16) { ping = 1, route = 2, shutdown = 3 };
+const ServeStatus = enum(u16) { ok = 0, failed = 1, malformed = 2 };
+
+const ServeTables = struct {
+    arena: std.heap.ArenaAllocator,
+    options: DataOptions,
+    fingerprint_key: u64,
+    inputs: LoadedInputs,
+
+    fn sameKey(self: *const ServeTables, options: *const DataOptions, fingerprint: u64) bool {
+        if (self.fingerprint_key != fingerprint) return false;
+        if (self.options.excel_root_count != options.excel_root_count) return false;
+        if (self.options.tiles_root_count != options.tiles_root_count) return false;
+        for (0..options.excel_root_count) |i| {
+            if (!std.mem.eql(u8, self.options.excel_roots[i], options.excel_roots[i])) return false;
+        }
+        for (0..options.tiles_root_count) |i| {
+            if (!std.mem.eql(u8, self.options.tiles_roots[i], options.tiles_roots[i])) return false;
+        }
+        return true;
+    }
+};
+
+const ServeEnvironment = struct {
+    seed: u32,
+    difficulty: u32,
+    environment: *gps.Environment,
+    last_used: u64,
+};
+
+const ServeState = struct {
+    allocator: std.mem.Allocator,
+    tables: ?ServeTables = null,
+    environments: [MaximumServeEnvironments]?ServeEnvironment = .{null} ** MaximumServeEnvironments,
+    use_counter: u64 = 0,
+    output: std.ArrayListUnmanaged(u8) = .empty,
+
+    fn dropEnvironments(self: *ServeState) void {
+        for (&self.environments) |*slot| {
+            if (slot.*) |entry| entry.environment.destroy();
+            slot.* = null;
+        }
+    }
+
+    fn dropTables(self: *ServeState) void {
+        self.dropEnvironments();
+        if (self.tables) |*tables| {
+            tables.inputs.deinit(self.allocator);
+            tables.arena.deinit();
+        }
+        self.tables = null;
+    }
+
+    fn deinit(self: *ServeState) void {
+        self.dropTables();
+        self.output.deinit(self.allocator);
+    }
+
+    /// Tables for these roots and caller fingerprint, loaded once.
+    fn ensureTables(self: *ServeState, request: *const DataOptions, fingerprint: u64) !*ServeTables {
+        if (self.tables) |*tables| {
+            if (tables.sameKey(request, fingerprint)) return tables;
+        }
+        self.dropTables();
+        var arena = std.heap.ArenaAllocator.init(self.allocator);
+        errdefer arena.deinit();
+        var options: DataOptions = .{};
+        for (request.excel_roots[0..request.excel_root_count]) |root| {
+            try DataOptions.appendRoot(&options.excel_roots, &options.excel_root_count, try arena.allocator().dupe(u8, root));
+        }
+        for (request.tiles_roots[0..request.tiles_root_count]) |root| {
+            try DataOptions.appendRoot(&options.tiles_roots, &options.tiles_root_count, try arena.allocator().dupe(u8, root));
+        }
+        const inputs = try LoadedInputs.load(self.allocator, options);
+        self.tables = .{
+            .arena = arena,
+            .options = options,
+            .fingerprint_key = fingerprint,
+            .inputs = inputs,
+        };
+        return &self.tables.?;
+    }
+
+    fn environmentFor(self: *ServeState, tables: *ServeTables, seed: u32, difficulty: u32) !*ServeEnvironment {
+        self.use_counter += 1;
+        for (&self.environments) |*slot| {
+            if (slot.*) |*entry| {
+                if (entry.seed == seed and entry.difficulty == difficulty) {
+                    entry.last_used = self.use_counter;
+                    return entry;
+                }
+            }
+        }
+        var victim: usize = 0;
+        for (self.environments, 0..) |slot, index| {
+            if (slot == null) {
+                victim = index;
+                break;
+            }
+            if (slot.?.last_used < self.environments[victim].?.last_used) victim = index;
+        }
+        if (self.environments[victim]) |entry| entry.environment.destroy();
+        self.environments[victim] = null;
+        const environment = try gps.Environment.create(
+            self.allocator,
+            seed,
+            @enumFromInt(difficulty),
+            tables.inputs.tables(tables.options),
+        );
+        self.environments[victim] = .{
+            .seed = seed,
+            .difficulty = difficulty,
+            .environment = environment,
+            .last_used = self.use_counter,
+        };
+        return &self.environments[victim].?;
+    }
+
+    fn dropEnvironment(self: *ServeState, entry: *ServeEnvironment) void {
+        for (&self.environments) |*slot| {
+            if (slot.*) |*candidate| {
+                if (candidate == entry) {
+                    candidate.environment.destroy();
+                    slot.* = null;
+                    return;
+                }
+            }
+        }
+    }
+};
+
+const ServeRouteRequest = struct {
+    seed: u32,
+    difficulty: u32,
+    level_id: i32,
+    from: pf.Point,
+    to: pf.Point,
+    mode: gps.Mode,
+    follow: bool,
+    fingerprint: u64,
+    options: DataOptions,
+};
+
+fn parseServeRoute(payload: []const u8) !ServeRouteRequest {
+    if (payload.len < 44) return error.MalformedRouteRequest;
+    const readI32 = struct {
+        fn at(bytes: []const u8, offset: usize) i32 {
+            return std.mem.readInt(i32, bytes[offset..][0..4], .little);
+        }
+    }.at;
+    var request: ServeRouteRequest = .{
+        .seed = std.mem.readInt(u32, payload[0..4], .little),
+        .difficulty = std.mem.readInt(u32, payload[4..8], .little),
+        .level_id = readI32(payload, 8),
+        .from = .{ .x = readI32(payload, 12), .y = readI32(payload, 16) },
+        .to = .{ .x = readI32(payload, 20), .y = readI32(payload, 24) },
+        .mode = switch (payload[28]) {
+            0 => .walk,
+            1 => .teleport,
+            else => return error.MalformedRouteRequest,
+        },
+        .follow = switch (payload[29]) {
+            0 => false,
+            1 => true,
+            else => return error.MalformedRouteRequest,
+        },
+        .fingerprint = std.mem.readInt(u64, payload[32..40], .little),
+        .options = .{},
+    };
+    if (request.difficulty > 2) return error.InvalidRouteRequest;
+    const excel_count = payload[40];
+    const tiles_count = payload[41];
+    var offset: usize = 44;
+    var index: usize = 0;
+    while (index < @as(usize, excel_count) + tiles_count) : (index += 1) {
+        if (payload.len - offset < 2) return error.MalformedRouteRequest;
+        const length = std.mem.readInt(u16, payload[offset..][0..2], .little);
+        offset += 2;
+        if (payload.len - offset < length) return error.MalformedRouteRequest;
+        const root = payload[offset .. offset + length];
+        offset += length;
+        if (index < excel_count) {
+            try DataOptions.appendRoot(&request.options.excel_roots, &request.options.excel_root_count, root);
+        } else {
+            try DataOptions.appendRoot(&request.options.tiles_roots, &request.options.tiles_root_count, root);
+        }
+    }
+    if (offset != payload.len) return error.MalformedRouteRequest;
+    return request;
+}
+
+fn writeServeResponse(io: std.Io, id: u32, status: ServeStatus, payload: []const u8) !void {
+    var header: [16]u8 = undefined;
+    @memcpy(header[0..4], "MSP1");
+    std.mem.writeInt(u16, header[4..6], serve_protocol_version, .little);
+    std.mem.writeInt(u16, header[6..8], @intFromEnum(status), .little);
+    std.mem.writeInt(u32, header[8..12], id, .little);
+    std.mem.writeInt(u32, header[12..16], @intCast(payload.len), .little);
+    const stdout = std.Io.File.stdout();
+    try stdout.writeStreamingAll(io, &header);
+    if (payload.len != 0) try stdout.writeStreamingAll(io, payload);
+}
+
+fn loadActsForLevel(environment: *gps.Environment, level_id: i32) !void {
+    if (level_id <= 0) return;
+    for (0..5) |act| {
+        try environment.loadAct(@intCast(act));
+        if (environment.world.level(level_id) != null) return;
+    }
+}
+
+fn serve(allocator: std.mem.Allocator) !void {
+    var threaded = std.Io.Threaded.init_single_threaded;
+    const io = threaded.io();
+    var input_buffer: [64 * 1024]u8 = undefined;
+    var stdin = std.Io.File.stdin().readerStreaming(io, &input_buffer);
+    const reader = &stdin.interface;
+    var state: ServeState = .{ .allocator = allocator };
+    defer state.deinit();
+    var payload: std.ArrayListUnmanaged(u8) = .empty;
+    defer payload.deinit(allocator);
+
+    while (true) {
+        var header: [16]u8 = undefined;
+        reader.readSliceAll(&header) catch |err| switch (err) {
+            error.EndOfStream => return, // the caller closed the pipe
+            else => return err,
+        };
+        if (!std.mem.eql(u8, header[0..4], "MSQ1")) return error.MalformedServeFrame;
+        const version = std.mem.readInt(u16, header[4..6], .little);
+        const kind_value = std.mem.readInt(u16, header[6..8], .little);
+        const id = std.mem.readInt(u32, header[8..12], .little);
+        const length = std.mem.readInt(u32, header[12..16], .little);
+        if (length > MaximumServeRequestPayload) return error.MalformedServeFrame;
+        try payload.resize(allocator, length);
+        try reader.readSliceAll(payload.items);
+        if (version != serve_protocol_version) {
+            try writeServeResponse(io, id, .malformed, "UnsupportedProtocolVersion");
+            continue;
+        }
+        const kind = std.enums.fromInt(ServeKind, kind_value) orelse {
+            try writeServeResponse(io, id, .malformed, "UnknownRequestKind");
+            continue;
+        };
+        switch (kind) {
+            .ping => try writeServeResponse(io, id, .ok, serve_identity),
+            .shutdown => {
+                try writeServeResponse(io, id, .ok, "");
+                return;
+            },
+            .route => {
+                const request = parseServeRoute(payload.items) catch |err| {
+                    try writeServeResponse(io, id, .malformed, @errorName(err));
+                    continue;
+                };
+                const tables = state.ensureTables(&request.options, request.fingerprint) catch |err| {
+                    state.dropTables();
+                    try writeServeResponse(io, id, .failed, @errorName(err));
+                    continue;
+                };
+                const entry = state.environmentFor(tables, request.seed, request.difficulty) catch |err| {
+                    try writeServeResponse(io, id, .failed, @errorName(err));
+                    continue;
+                };
+                // Load acts exactly as buildRouteBinary does (it repeats this loop; loading
+                // is idempotent). A failure here may leave a partly loaded world, so that
+                // environment is dropped; errors after this point are routing results.
+                loadActsForLevel(entry.environment, request.level_id) catch |err| {
+                    state.dropEnvironment(entry);
+                    try writeServeResponse(io, id, .failed, @errorName(err));
+                    continue;
+                };
+                _ = buildRouteBinary(
+                    allocator,
+                    entry.environment,
+                    tables.inputs.fingerprint,
+                    request.seed,
+                    request.difficulty,
+                    request.level_id,
+                    request.from,
+                    request.to,
+                    request.mode,
+                    request.follow,
+                    &state.output,
+                ) catch |err| {
+                    if (err == error.OutOfMemory) state.dropEnvironment(entry);
+                    try writeServeResponse(io, id, .failed, @errorName(err));
+                    continue;
+                };
+                try writeServeResponse(io, id, .ok, state.output.items);
+            },
+        }
+    }
 }
