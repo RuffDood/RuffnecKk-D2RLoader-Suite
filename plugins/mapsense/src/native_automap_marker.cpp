@@ -1,8 +1,7 @@
 #include "native_automap_marker.hpp"
 #include "esr_startup_diagnostic.hpp"
 #include "automap_hook_bridge.hpp"
-#include "reimagined_stat_compat.hpp"
-#include "max_life_102_compat.hpp"
+#include "game_stat_entries.hpp"
 #include "tracked_native_transform_compat.hpp"
 
 #include "navigation_engine.hpp"
@@ -10,7 +9,6 @@
 #include "native_automap_poi.hpp"
 
 #include <D2RLPlugin/api.h>
-#include <RuffnecKk/native_stat_compat.hpp>
 #include <RuffnecKk/tracked_native_transform_d2rl.hpp>
 
 #include <windows.h>
@@ -217,7 +215,7 @@ GetLocalDataContextFn GetLocalDataContext{};
 GetLocalPlayerFn GetLocalPlayer{};
 GetNativeDimensionFn GetNativeHeight{};
 GetNativeDimensionFn GetNativeWidth{};
-RuffnecKk::NativeStatCompat::Adapter UnitStatAdapter{};
+Detail::GameStatEntries UnitStatAdapter{};
 GetUnitValueFn GetUnitId{};
 GetUnitDataContextFn GetUnitDataContext{};
 GetUnitValueFn GetUnitMode{};
@@ -945,10 +943,7 @@ auto DiscoverTrackedMonster(
     bool sehResult{};
     if (!RuffnecKk::SehCall([&] {
             if (!IsAlignedPointer(unit)
-                || !UnitStatAdapter.IsBound(
-                    RuffnecKk::NativeStatCompat::Helper::GetUnitStat)
-                || !UnitStatAdapter.IsBound(
-                    RuffnecKk::NativeStatCompat::Helper::GetUnitAlignment)
+                || !UnitStatAdapter.IsBound()
                 || GetUnitId == nullptr
                 || GetUnitDataContext == nullptr || GetUnitMode == nullptr
                 || GetDynamicPath == nullptr
@@ -1630,25 +1625,13 @@ auto InitializeNativeAutomapMarker(
             "MapSense: native automap marker signature or ABI mismatch; marker hook refused.");
         return false;
     }
-    RuffnecKk::NativeStatCompat::Adapter candidateUnitStatAdapter{};
-    constexpr auto requiredStatHelpers =
-        RuffnecKk::NativeStatCompat::ToMask(
-            RuffnecKk::NativeStatCompat::Helper::GetUnitStat)
-        | RuffnecKk::NativeStatCompat::ToMask(
-            RuffnecKk::NativeStatCompat::Helper::GetUnitAlignment);
-    auto statDiagnostics = RuffnecKk::TrackedNativeTransform::D2RLDiagnosticsContext(context);
-    statDiagnostics.validateProviderRedirect = Detail::ValidateReimaginedStatRedirect;
-    statDiagnostics.validateProviderHook = Detail::ValidateMaxLife102Hook;
-    if (!candidateUnitStatAdapter.BindCurrentProcess(
-            context->exeBase,
-            requiredStatHelpers,
-            statDiagnostics)) {
-        Detail::LogStatAdmissionFailure(context);
+    Detail::GameStatEntries candidateUnitStatAdapter{};
+    if (!candidateUnitStatAdapter.Bind(context)) {
         context->LogWarn(
             "MapSense: native stat compatibility admission failed; marker hook refused.");
         return false;
     }
-    context->LogInfo("MapSense: native GetUnitStat and GetUnitAlignment compatibility validated; active stat redirects are preserved.");
+    context->LogInfo("MapSense: native GetUnitStat and GetUnitAlignment found by the game's code; they are called through the game entries, so loader and plugin stat redirects are preserved.");
     DiagnosticContext = navigationProjectionDiagnosticsEnabled
         ? context
         : nullptr;

@@ -100,8 +100,6 @@ add_library(ruffneckk_mapsense SHARED
     src/navigation_resolver.cpp
     src/native_automap_marker.cpp
     src/automap_hook_bridge.cpp
-    src/reimagined_stat_compat.cpp
-    src/max_life_102_compat.cpp
     src/native_automap_missile.cpp
     src/native_automap_poi.cpp
     src/native_ui_state.cpp
@@ -123,7 +121,6 @@ target_include_directories(ruffneckk_mapsense PRIVATE "${MAP_SEED_SELECTOR_GENER
 target_link_libraries(ruffneckk_mapsense PRIVATE
     user32
     RuffnecKk::Common
-    RuffnecKk::NativeStatCompat
     ruffneckk_mapsense_imgui
     minhook
     tomlplusplus::tomlplusplus
