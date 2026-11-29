@@ -1,6 +1,6 @@
 #include "native_ui_state.hpp"
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <array>
 #include <atomic>

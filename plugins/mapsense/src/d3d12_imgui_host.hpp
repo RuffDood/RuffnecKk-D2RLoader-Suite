@@ -5,7 +5,7 @@
 // locbones authorized its use, modification, and redistribution on
 // 2026-08-16. No upstream license is claimed or applied by this notice.
 
-#include <Windows.h>
+#include <windows.h>
 
 #include "overlay_host_api.hpp"
 

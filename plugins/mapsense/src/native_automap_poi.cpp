@@ -8,7 +8,7 @@
 
 #include <D2RLPlugin/api.h>
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>

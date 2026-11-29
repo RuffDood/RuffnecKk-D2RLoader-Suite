@@ -4,7 +4,7 @@
 #include <RuffnecKk/iht/i_hate_tomls_client.h>
 #include <RuffnecKk/live_settings.hpp>
 
-#include <Windows.h>
+#include <windows.h>
 #include <shellapi.h>
 
 #include "d3d12_imgui_host.hpp"

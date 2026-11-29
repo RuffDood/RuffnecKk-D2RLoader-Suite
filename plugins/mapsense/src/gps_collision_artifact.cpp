@@ -1,6 +1,6 @@
 #include "gps_collision_artifact.hpp"
 
-#include <Windows.h>
+#include <windows.h>
 #include <bcrypt.h>
 
 #include <array>

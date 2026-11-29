@@ -1,6 +1,6 @@
 #include "automap_visibility.hpp"
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <array>
 #include <atomic>

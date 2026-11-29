@@ -1,4 +1,4 @@
-#include <Windows.h>
+#include <windows.h>
 #include <RuffnecKk/iht/i_hate_tomls_client.h>
 #include <RuffnecKk/live_settings_windows.hpp>
 #include <cstdio>

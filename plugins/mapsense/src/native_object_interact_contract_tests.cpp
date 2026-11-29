@@ -1,6 +1,6 @@
 #include "native_object_interact_contract.hpp"
 
-#include <Psapi.h>
+#include <psapi.h>
 
 #include <charconv>
 #include <iostream>

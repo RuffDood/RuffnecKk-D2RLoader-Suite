@@ -1,6 +1,6 @@
 #include "txt_mode.hpp"
 
-#include <Windows.h>
+#include <windows.h>
 #include <shellapi.h>
 #include <toml++/toml.hpp>
 

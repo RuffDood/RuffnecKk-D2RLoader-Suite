@@ -13,7 +13,7 @@
 #include <RuffnecKk/native_stat_compat.hpp>
 #include <RuffnecKk/tracked_native_transform_d2rl.hpp>
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>

@@ -3,7 +3,7 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <Windows.h>
+#include <windows.h>
 namespace RuffnecKk::LocalProviderCompat {
 inline bool Read(std::uintptr_t at,void* output,std::size_t size) noexcept {
  if(!at || !size || at>UINTPTR_MAX-size)return false;

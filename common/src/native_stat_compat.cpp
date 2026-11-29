@@ -1,6 +1,6 @@
 #include <RuffnecKk/native_stat_compat.hpp>
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>

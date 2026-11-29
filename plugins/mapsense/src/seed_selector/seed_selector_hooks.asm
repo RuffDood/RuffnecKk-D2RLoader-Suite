@@ -1,4 +1,3 @@
-option casemap:none
 
 EXTERN gMapSeedOverrideActive:DWORD
 EXTERN gSelectedMapSeed:DWORD

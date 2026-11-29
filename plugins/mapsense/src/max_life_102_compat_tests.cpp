@@ -1,7 +1,7 @@
 #include "max_life_102_compat.hpp"
 #include <RuffnecKk/native_stat_compat.hpp>
 #include <D2RLPlugin/api.h>
-#include <Windows.h>
+#include <windows.h>
 #include <array>
 #include <cstdio>
 #include <cstring>

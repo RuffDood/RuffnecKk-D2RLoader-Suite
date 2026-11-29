@@ -1,6 +1,6 @@
 #pragma once
 #include "live_settings.hpp"
-#include <Windows.h>
+#include <windows.h>
 #include <filesystem>
 #include <fstream>
 

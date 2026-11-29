@@ -8,7 +8,7 @@
 #include <RuffnecKk/maps_stat_compat.hpp>
 #include "maps_stat_witness.hpp"
 #include <RuffnecKk/native_stat_compat.hpp>
-#include <Windows.h>
+#include <windows.h>
 #include <array>
 #include <cstdio>
 #include <cstring>

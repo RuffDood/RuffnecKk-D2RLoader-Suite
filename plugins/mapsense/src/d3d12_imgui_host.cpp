@@ -10,7 +10,7 @@
 // used, modified, and redistributed with permission obtained 2026-08-16.
 
 #include <MinHook.h>
-#include <CommCtrl.h>
+#include <commctrl.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <imgui.h>
@@ -1320,7 +1320,7 @@ private:
     if (MapSenseAutomapSpritePath.empty()) return false;
     try {
         std::ifstream input(
-            MapSenseAutomapSpritePath,
+            std::filesystem::path{MapSenseAutomapSpritePath},
             std::ios::binary | std::ios::ate);
         if (!input) return false;
         const auto size = input.tellg();

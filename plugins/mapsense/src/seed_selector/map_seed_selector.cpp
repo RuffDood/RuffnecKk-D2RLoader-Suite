@@ -6,7 +6,7 @@
 #include <D2RLPlugin/logging.h>
 #include <D2RLPlugin/lifecycle_events.h>
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>

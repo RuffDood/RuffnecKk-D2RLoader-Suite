@@ -4,7 +4,7 @@
 #include <D2RLPlugin/diagnostics.h>
 #include <RuffnecKk/tracked_native_transform.hpp>
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>

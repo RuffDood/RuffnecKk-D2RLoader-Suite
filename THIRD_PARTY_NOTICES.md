@@ -152,6 +152,24 @@ every derived public payload remain a separate release gate.
 
 
 
+### MapSense Fork: mingw-w64 build runtime
+
+The MapSense Fork DLL built from Linux (`plugins/mapsense/scripts/build-mingw.sh`,
+clang for `x86_64-w64-mingw32`) links these runtime pieces statically. An MSVC
+build of the same source does not contain them.
+
+- mingw-w64 CRT startup code and winpthreads (mingw-w64 14.0.0): the MinGW-w64
+  runtime licence (MIT/ZPL-style; some files public domain). The notices it
+  requires for binary distribution are retained at
+  `third_party/notices/MINGW-W64-RUNTIME-LICENSE.txt` (SHA-256
+  `1DB8DA07B436C68833C0673FFEE3D9FCB2526047F3820B81661865DFEDC79A1F`) and
+  `third_party/notices/MINGW-W64-LICENSE.txt` (SHA-256
+  `F38E6194BD3BFA1B654F118E5ACEFE0AEAD437BBE669EEE43957CCC65A7127F1`).
+- libstdc++ and libgcc (GCC 16.2): GPL-3.0 with the GCC Runtime Library
+  Exception 3.1. The DLL is compiled by clang, a compilation process not based
+  on GCC, so the exception applies and imposes no conditions on the DLL.
+- `common/src/seh_call.c` is RuffnecKk Suite / MapSense Fork code, MIT.
+
 ### Semantic references
 
 MapSense consulted D2MOO at commit

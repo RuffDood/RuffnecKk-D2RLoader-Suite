@@ -11,6 +11,12 @@ else()
 endif()
 
 enable_language(ASM_MASM)
+# The hook file needs case-sensitive symbols. ml64 gets that from /Cp; llvm-ml (the mingw
+# build) is case-sensitive already and rejects the `option casemap:none` directive.
+if(MSVC)
+    set_source_files_properties(src/seed_selector/seed_selector_hooks.asm
+        PROPERTIES COMPILE_OPTIONS /Cp)
+endif()
 include(src/seed_selector/embedded_assets.cmake)
 
 include(FetchContent)
@@ -60,6 +66,10 @@ target_compile_definitions(ruffneckk_mapsense_imgui PRIVATE
     WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
 )
 target_link_libraries(ruffneckk_mapsense_imgui PUBLIC dxgi)
+if(MINGW)
+    # MSVC takes these from imgui's #pragma comment(lib ...); the mingw linker ignores those.
+    target_link_libraries(ruffneckk_mapsense_imgui PUBLIC dwmapi d3dcompiler gdi32)
+endif()
 if(MSVC)
     target_compile_options(ruffneckk_mapsense_imgui PRIVATE /W3 /WX-)
 endif()
@@ -119,6 +129,10 @@ target_link_libraries(ruffneckk_mapsense PRIVATE
     tomlplusplus::tomlplusplus
     dxgi comctl32 shell32 windowscodecs ole32 crypt32 bcrypt
 )
+if(MINGW)
+    # FOLDERID_* and the other GUIDs come from uuid.lib through #pragma comment on MSVC.
+    target_link_libraries(ruffneckk_mapsense PRIVATE uuid)
+endif()
 set_target_properties(ruffneckk_mapsense PROPERTIES
     OUTPUT_NAME "d2rl-ruffneckk-mapsense"
     PREFIX ""
@@ -163,14 +177,14 @@ if(BUILD_TESTING)
 
     add_executable(ruffneckk_mapsense_helper_failure_tests src/helper_failure_diagnostics_tests.cpp)
     target_compile_features(ruffneckk_mapsense_helper_failure_tests PRIVATE cxx_std_20)
-    target_compile_options(ruffneckk_mapsense_helper_failure_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
+    target_compile_options(ruffneckk_mapsense_helper_failure_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     add_test(NAME ruffneckk.mapsense.helper-failure-diagnostics COMMAND ruffneckk_mapsense_helper_failure_tests)
     add_executable(ruffneckk_mapsense_reimagined_stat_tests
         src/reimagined_stat_compat.cpp src/max_life_102_compat.cpp src/reimagined_stat_compat_tests.cpp)
     target_link_libraries(ruffneckk_mapsense_reimagined_stat_tests PRIVATE
         RuffnecKk::Common RuffnecKk::NativeStatCompat)
     target_compile_definitions(ruffneckk_mapsense_reimagined_stat_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_compile_options(ruffneckk_mapsense_reimagined_stat_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
+    target_compile_options(ruffneckk_mapsense_reimagined_stat_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_MAPS_TEST_DLL "" CACHE FILEPATH "Offline reference Reimagined Maps DLL")
     if(RUFFNECKK_MAPSENSE_MAPS_TEST_DLL)
         add_test(NAME ruffneckk.mapsense.reimagined-stat-redirect
@@ -185,7 +199,7 @@ if(BUILD_TESTING)
         src/automap_hook_bridge.cpp src/automap_hook_bridge_tests.cpp)
     target_link_libraries(ruffneckk_mapsense_automap_bridge_tests PRIVATE RuffnecKk::Common)
     target_compile_definitions(ruffneckk_mapsense_automap_bridge_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-    target_compile_options(ruffneckk_mapsense_automap_bridge_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
+    target_compile_options(ruffneckk_mapsense_automap_bridge_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_MAPS_0125_TEST_DLL "" CACHE FILEPATH "Offline reference Maps 0.12.5 DLL")
     if(RUFFNECKK_MAPSENSE_MAPS_0125_TEST_DLL)
         add_test(NAME ruffneckk.mapsense.reimagined-stat-redirect-0125
@@ -435,14 +449,14 @@ endif()
 if(BUILD_TESTING)
     add_executable(mapsense_esr_diagnostic_tests src/esr_startup_diagnostic_tests.cpp)
     target_link_libraries(mapsense_esr_diagnostic_tests PRIVATE RuffnecKk::Common)
-    target_compile_options(mapsense_esr_diagnostic_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
+    target_compile_options(mapsense_esr_diagnostic_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     add_test(NAME ruffneckk.mapsense.esr-startup-diagnostic COMMAND mapsense_esr_diagnostic_tests)
 endif()
 
 if(BUILD_TESTING)
     add_executable(mapsense_celestial_bridge_tests src/automap_hook_bridge.cpp src/celestial_automap_bridge_tests.cpp)
     target_link_libraries(mapsense_celestial_bridge_tests PRIVATE RuffnecKk::Common)
-    target_compile_options(mapsense_celestial_bridge_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
+    target_compile_options(mapsense_celestial_bridge_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_CELESTIAL_TEST_DLL "" CACHE FILEPATH "Offline CelestialRayOne Loot Filter 1.5.3 reference DLL")
     if(RUFFNECKK_MAPSENSE_CELESTIAL_TEST_DLL)
         add_test(NAME ruffneckk.mapsense.celestial-153-bridge COMMAND mapsense_celestial_bridge_tests "${RUFFNECKK_MAPSENSE_CELESTIAL_TEST_DLL}")
@@ -457,7 +471,7 @@ endif()
 if(BUILD_TESTING)
     add_executable(mapsense_max_life_102_tests src/max_life_102_compat.cpp src/max_life_102_compat_tests.cpp)
     target_link_libraries(mapsense_max_life_102_tests PRIVATE RuffnecKk::Common RuffnecKk::NativeStatCompat)
-    target_compile_options(mapsense_max_life_102_tests PRIVATE /W4 /WX /permissive- /EHsc /utf-8)
+    target_compile_options(mapsense_max_life_102_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_MAX_LIFE_TEST_DLL "" CACHE FILEPATH "Offline Max Life One 1.0.2 reference DLL")
     if(RUFFNECKK_MAPSENSE_MAX_LIFE_TEST_DLL)
         add_test(NAME ruffneckk.mapsense.max-life-102 COMMAND mapsense_max_life_102_tests "${RUFFNECKK_MAPSENSE_MAX_LIFE_TEST_DLL}")
@@ -488,4 +502,16 @@ if(BUILD_TESTING AND RUFFNECKK_MAPSENSE_REIMAGINED_R27_PLUGINS)
     add_test(NAME mapsense.reimagined-r27-pyre
         COMMAND ruffneckk_mapsense_automap_bridge_tests
             "${RUFFNECKK_MAPSENSE_REIMAGINED_R27_PLUGINS}/pyre-lootfilter.dll" r27)
+endif()
+
+if(BUILD_TESTING AND MINGW)
+    # These tests use wmain; MSVC picks the entry point by itself, mingw needs -municode.
+    foreach(_wmain_test IN ITEMS
+            ruffneckk_mapsense_reimagined_stat_tests
+            ruffneckk_mapsense_automap_bridge_tests
+            mapsense_celestial_bridge_tests
+            mapsense_max_life_102_tests
+            ruffneckk_mapsense_txt_mode_tests)
+        target_link_options(${_wmain_test} PRIVATE -municode)
+    endforeach()
 endif()
