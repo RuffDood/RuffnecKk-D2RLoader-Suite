@@ -1739,8 +1739,11 @@ auto CALLBACK HostWindowSubclassProc(
     const std::uint32_t ownedBefore = OwnedMouseButtons.load(
         std::memory_order_acquire);
     const bool hasOwnedButton = ownedBefore != 0U;
-    const POINT point = MousePointFromMessage(window, message, lParam);
-    const bool insidePanel = PointInsidePublishedPanel(point);
+    // Only an open menu has a panel to hit; asking for the cursor position on
+    // every other message is a display-server round trip under Wine.
+    const bool insidePanel = MenuOpen.load(std::memory_order_acquire)
+        && PointInsidePublishedPanel(
+            MousePointFromMessage(window, message, lParam));
 
     const std::uint32_t buttonBit = ButtonBitFromMessage(message, wParam);
     const std::uint32_t canceledBefore = CanceledMouseButtons.load(
