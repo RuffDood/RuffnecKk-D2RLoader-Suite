@@ -414,6 +414,10 @@ void Client::FailHelper(Result& result, const char* stage, Io io) noexcept {
     result.outcome = Outcome::HelperFailed;
     if (io == Io::Timeout) result.stage = "serve-timeout";
     else if (io == Io::HelperExit) result.stage = "serve-helper-exit";
+    // The pipe closes just before the process is gone: give it a moment, then read its code.
+    exitedByItself_ = io == Io::HelperExit && process_ != nullptr
+        && WaitForSingleObject(process_, 1'000U) == WAIT_OBJECT_0
+        && GetExitCodeProcess(process_, &exitCode_) != FALSE;
     Kill();
 }
 
@@ -546,6 +550,7 @@ auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8
         ResponseHeader header{};
         std::vector<std::uint8_t> body;
         const auto handshakeDeadline = GetTickCount64() + HandshakeTimeoutMilliseconds;
+        exitedByItself_ = false;
         const bool answered = Exchange(Kind::Ping, {}, handshakeDeadline, header, body, result);
         const std::string_view identity(reinterpret_cast<const char*>(body.data()), body.size());
         const auto capability = identity.find(ServeCapability);
@@ -560,6 +565,11 @@ auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8
         }
         if (serveVersion_ == 0U) {
             if (result.outcome == Outcome::Stopped) return result;
+            if (!answered && !(exitedByItself_ && exitCode_ == OldHelperExitCode)) {
+                // Not a helper without serve: it crashed, was killed or hung while starting.
+                CountFailure(category, result, "did not answer at start");
+                return result;
+            }
             Kill();
             MarkUnavailable(Category::Route, "the helper has no serve mode (older helper?)");
             MarkUnavailable(Category::Atlas, "the helper has no serve mode (older helper?)");

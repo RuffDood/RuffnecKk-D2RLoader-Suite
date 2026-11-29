@@ -8,6 +8,8 @@
 //   hang-atlas   answers routes, never answers labels/geometry/atlas
 //   serve1       fork.3's helper: identity "serve 1", routes only
 //   old          exits with code 1 at once (a helper without `serve`)
+//   no-serve     answers the ping with an identity that has no serve capability
+//   die-at-start exits with code 3 at once (a crash while starting)
 //   cancel       identity "serve 3"; a geometry/atlas request waits up to 1.5 s for the cancel
 //                event named after its process id and answers status 1 "Cancelled" when it is set
 //   slow-atlas   a "serve 2" helper (no cancel) that answers geometry/atlas after 600 ms
@@ -63,6 +65,7 @@ auto RunFakeHelper() -> int {
     char mode[64]{};
     GetEnvironmentVariableA("MAPSENSE_FAKE_HELPER", mode, sizeof(mode));
     if (std::strcmp(mode, "old") == 0) return 1;
+    if (std::strcmp(mode, "die-at-start") == 0) return 3;
     const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
     const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     wchar_t cancelName[64]{};
@@ -80,7 +83,9 @@ auto RunFakeHelper() -> int {
         std::vector<std::uint8_t> payload(length);
         if (length != 0U && !ReadExact(in, payload.data(), length)) return 0;
         if (kind == 1U) {
-            const char* identity = std::strcmp(mode, "serve1") == 0
+            const char* identity = std::strcmp(mode, "no-serve") == 0
+                ? "RuffnecKkMapSenseMapgen 1.0.2"
+                : std::strcmp(mode, "serve1") == 0
                 ? "RuffnecKkMapSenseMapgen 1.0.2-fork.1 serve 1"
                 : std::strcmp(mode, "cancel") == 0
                     ? "RuffnecKkMapSenseMapgen 1.0.2-fork.4 serve 3"
@@ -303,6 +308,49 @@ void TestOldHelper() {
     Expect(client.Atlas(Kind::Labels, atlas, 5'000U, nullptr).outcome == Outcome::Unavailable,
         "... for label requests too");
     Expect(client.GetCounters().processesStarted == 1U && log.size() == 2U, "tried once, one line per category");
+
+    // The other way to be an old helper: it answers, without the serve capability.
+    SetMode("no-serve");
+    Client answering;
+    answering.Configure(SelfPath(), nullptr, {});
+    Expect(answering.Route(MakeRequest(1U), 5'000U).outcome == Outcome::Unavailable
+        && answering.Route(MakeRequest(2U), 5'000U).outcome == Outcome::Unavailable
+        && answering.GetCounters().processesStarted == 1U && answering.GetCounters().atlasUnavailable,
+        "a helper that answers without the serve capability means the one-shot path, tried once");
+}
+
+void TestStartFailureIsRetried() {
+    // A helper that dies while starting is not an old helper: the next request starts it again.
+    SetMode("die-at-start");
+    Client client;
+    std::vector<std::string> log;
+    client.Configure(SelfPath(), nullptr, [&log](bool warning, const std::string& message) {
+        if (warning) log.push_back(message);
+    });
+    const auto died = client.Route(MakeRequest(1U), 5'000U);
+    Expect(died.outcome == Outcome::HelperFailed && !client.GetCounters().unavailable
+        && !client.GetCounters().atlasUnavailable, "a helper that dies at start fails that request only");
+    Expect(log.size() == 1U && log.front().find("did not answer at start") != std::string::npos,
+        "and is logged as a start failure, not as an old helper");
+    SetMode("serve");
+    Expect(client.Route(MakeRequest(2U), 5'000U).outcome == Outcome::Route
+        && client.GetCounters().processesStarted == 2U, "the next request starts a helper and is answered");
+    Expect(client.Route(MakeRequest(3U), 5'000U).outcome == Outcome::Route, "serve stays on");
+    client.Shutdown();
+
+    // Three in a row are still the limit.
+    SetMode("die-at-start");
+    Client failing;
+    failing.Configure(SelfPath(), nullptr, {});
+    const auto a = failing.Route(MakeRequest(1U), 5'000U);
+    const auto b = failing.Route(MakeRequest(2U), 5'000U);
+    const auto c = failing.Route(MakeRequest(3U), 5'000U);
+    const auto d = failing.Route(MakeRequest(4U), 5'000U);
+    Expect(a.outcome == Outcome::HelperFailed && b.outcome == Outcome::HelperFailed && d.outcome == Outcome::Unavailable
+        && (c.outcome == Outcome::HelperFailed || c.outcome == Outcome::Unavailable)
+        && failing.GetCounters().processesStarted == 3U && failing.GetCounters().unavailable
+        && !failing.GetCounters().atlasUnavailable,
+        "three start failures in a row turn that category to the one-shot path");
 }
 
 void TestTimeoutAndStop() {
@@ -656,6 +704,7 @@ int main(int argc, char** argv) {
     TestRouteErrorKeepsHelper();
     TestCrashFallback();
     TestOldHelper();
+    TestStartFailureIsRetried();
     TestTimeoutAndStop();
     TestAtlasAndSharing();
     TestCancel();

@@ -15,9 +15,12 @@
 // touched). A helper that dies or times out is killed and started again at the next request. Each
 // category (routes, atlas) counts its own consecutive failures; after
 // MaximumConsecutiveHelperFailures that category reports Unavailable for the rest of the session and
-// the caller uses its one-shot helper path. A helper without `serve` (handshake fails) makes both
-// categories Unavailable; a helper whose serve version lacks atlas requests (fork.3's "serve 1")
-// keeps routes and makes only atlas Unavailable.
+// the caller uses its one-shot helper path. A helper without `serve` makes both categories
+// Unavailable at once: it answers the first ping without the serve capability, or (upstream's
+// helper, which takes "serve" for a bad argument) exits by itself with OldHelperExitCode before
+// answering. Any other failure of the first ping - a crash, a kill, a timeout - is an ordinary
+// failure with its three tries. A helper whose serve version lacks atlas requests (fork.3's
+// "serve 1") keeps routes and makes only atlas Unavailable.
 //
 // Cancel (helper "serve 3"): an atlas request may carry a cancel event. When it is set while the
 // request is in flight, the client sets the helper's own cancel event; the helper stops the
@@ -48,6 +51,8 @@ inline constexpr std::string_view ServeCapability = " serve ";
 inline constexpr unsigned RouteServeVersion = 1U;
 inline constexpr unsigned AtlasServeVersion = 2U;
 inline constexpr unsigned CancelServeVersion = 3U;
+// What a helper without `serve` exits with when started as "<exe> serve" (an argument error).
+inline constexpr DWORD OldHelperExitCode = 1U;
 inline constexpr std::string_view CancelledErrorName = "Cancelled";
 
 enum class Kind : std::uint16_t { Ping = 1U, Route = 2U, Shutdown = 3U, Labels = 4U, Geometry = 5U, Atlas = 6U };
@@ -188,6 +193,8 @@ private:
     HANDLE toHelper_{};
     HANDLE fromHelper_{};
     HANDLE ioEvent_{};
+    bool exitedByItself_{};   // the last failure was the helper ending on its own ...
+    DWORD exitCode_{};        // ... with this exit code
     HANDLE helperCancel_{};   // the helper's cancel event (named after its process id)
     HANDLE activeCancel_{};   // the current request's cancel event, until it fired
     std::uint32_t nextId_{1U};
