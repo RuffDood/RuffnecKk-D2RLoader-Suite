@@ -1,0 +1,23 @@
+// VERSIONINFO for RuffnecKkMapSenseMapgen.exe (MapSense Fork).
+1 VERSIONINFO
+ FILEVERSION 1,0,2,1
+ PRODUCTVERSION 1,0,2,1
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "RuffnecKk"
+      VALUE "FileDescription", "MapSense map generator and GPS route helper (MapSense Fork)"
+      VALUE "FileVersion", "1.0.2-fork.1"
+      VALUE "InternalName", "RuffnecKkMapSenseMapgen"
+      VALUE "OriginalFilename", "RuffnecKkMapSenseMapgen.exe"
+      VALUE "ProductName", "RuffnecKk MapSense (fork)"
+      VALUE "ProductVersion", "1.0.2-fork.1"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END
