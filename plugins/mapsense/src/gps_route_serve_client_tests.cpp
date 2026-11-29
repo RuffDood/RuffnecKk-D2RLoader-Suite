@@ -8,6 +8,11 @@
 //   hang-atlas   answers routes, never answers labels/geometry/atlas
 //   serve1       fork.3's helper: identity "serve 1", routes only
 //   old          exits with code 1 at once (a helper without `serve`)
+//   cancel       identity "serve 3"; a geometry/atlas request waits up to 1.5 s for the cancel
+//                event named after its process id and answers status 1 "Cancelled" when it is set
+//   slow-atlas   a "serve 2" helper (no cancel) that answers geometry/atlas after 600 ms
+// With MAPSENSE_REAL_HELPER=<path of RuffnecKkMapSenseMapgen.exe> only the real-helper cancel
+// test runs (ctest: RUFFNECKK_MAPSENSE_HELPER_EXE).
 // "<exe> job-child" starts a client, prints the helper pid and exits without shutting it down.
 
 #include "gps_route_serve_client.hpp"
@@ -60,6 +65,9 @@ auto RunFakeHelper() -> int {
     if (std::strcmp(mode, "old") == 0) return 1;
     const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
     const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    wchar_t cancelName[64]{};
+    swprintf(cancelName, 64, L"Local\\RuffnecKkMapSense-cancel-%lu", static_cast<unsigned long>(GetCurrentProcessId()));
+    const HANDLE cancel = std::strcmp(mode, "cancel") == 0 ? OpenEventW(SYNCHRONIZE, FALSE, cancelName) : nullptr;
     for (;;) {
         std::uint8_t header[16]{};
         if (!ReadExact(in, header, 16U)) return 0;
@@ -74,7 +82,9 @@ auto RunFakeHelper() -> int {
         if (kind == 1U) {
             const char* identity = std::strcmp(mode, "serve1") == 0
                 ? "RuffnecKkMapSenseMapgen 1.0.2-fork.1 serve 1"
-                : "RuffnecKkMapSenseMapgen 1.0.2-fork.2 serve 2";
+                : std::strcmp(mode, "cancel") == 0
+                    ? "RuffnecKkMapSenseMapgen 1.0.2-fork.4 serve 3"
+                    : "RuffnecKkMapSenseMapgen 1.0.2-fork.2 serve 2";
             Reply(out, id, 0U, identity, static_cast<std::uint32_t>(std::strlen(identity)));
         } else if (kind == 3U) {
             Reply(out, id, 0U, nullptr, 0U);
@@ -87,7 +97,11 @@ auto RunFakeHelper() -> int {
             Sleep(INFINITE);
         } else if (std::strcmp(mode, "hang-atlas") == 0 && kind >= 4U) {
             Sleep(INFINITE);
+        } else if (kind >= 5U && cancel != nullptr
+                && WaitForSingleObject(cancel, 1'500U) == WAIT_OBJECT_0) {
+            Reply(out, id, 1U, "Cancelled", 9U);
         } else if (kind >= 4U) {
+            if (kind >= 5U && std::strcmp(mode, "slow-atlas") == 0) Sleep(600U);
             // labels: text; geometry/atlas: u32 text length, text, binary
             const char text[] = "MS1 H 3\n";
             std::vector<std::uint8_t> body;
@@ -380,6 +394,204 @@ void TestAtlasAndSharing() {
     shared.Shutdown();
 }
 
+struct CancelAfter final {
+    HANDLE event{};
+    DWORD delay{};
+    HANDLE thread{};
+
+    void Start() {
+        thread = CreateThread(nullptr, 0U, [](void* p) -> DWORD {
+            auto* const self = static_cast<CancelAfter*>(p);
+            Sleep(self->delay);
+            SetEvent(self->event);
+            return 0U;
+        }, this, 0U, nullptr);
+    }
+    void Join() {
+        WaitForSingleObject(thread, INFINITE);
+        CloseHandle(thread);
+    }
+};
+
+void TestCancel() {
+    AtlasRequest atlas{};
+    atlas.seed = 1786498217U;
+    atlas.difficulty = 2U;
+    atlas.act = 3;
+    atlas.levelId = 103;
+    const HANDLE cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+
+    SetMode("cancel");
+    Client client;
+    client.Configure(SelfPath(), nullptr, {});
+    SetEvent(cancel);
+    Expect(client.Atlas(Kind::Atlas, atlas, 5'000U, nullptr, cancel).outcome == Outcome::Cancelled
+        && client.GetCounters().processesStarted == 0U, "a request cancelled before it is sent does not touch the helper");
+    ResetEvent(cancel);
+
+    Expect(client.Route(MakeRequest(1U), 5'000U).outcome == Outcome::Route, "the helper with cancel serves routes");
+    const DWORD pid = client.HelperProcessId();
+    CancelAfter later{cancel, 200U};
+    later.Start();
+    auto started = GetTickCount64();
+    const auto cancelled = client.Atlas(Kind::Atlas, atlas, 5'000U, nullptr, cancel);
+    auto elapsed = GetTickCount64() - started;
+    later.Join();
+    Expect(cancelled.outcome == Outcome::Cancelled && cancelled.bytes.empty(), "a cancel in flight ends the request as Cancelled");
+    Expect(elapsed >= 150U && elapsed < 1'200U, "the helper stopped when it was told, not at its own end");
+    Expect(client.GetCounters().cancelled == 2U && client.GetCounters().helperFailures == 0U,
+        "a cancel is not a helper failure");
+    ResetEvent(cancel);
+    const auto labels = client.Atlas(Kind::Labels, atlas, 5'000U, nullptr, cancel);
+    Expect(labels.outcome == Outcome::Route && std::string(labels.bytes.begin(), labels.bytes.end()) == "MS1 H 3\n",
+        "the next request gets its own answer");
+    // The helper's event was reset: a request without a cancel is not stopped by the old one.
+    started = GetTickCount64();
+    const auto geometry = client.Atlas(Kind::Geometry, atlas, 5'000U, nullptr);
+    elapsed = GetTickCount64() - started;
+    Expect(geometry.outcome == Outcome::Route && elapsed >= 1'400U, "an earlier cancel does not reach a later request");
+    Expect(client.Route(MakeRequest(2U), 5'000U).outcome == Outcome::Route
+        && client.HelperProcessId() == pid && client.GetCounters().processesStarted == 1U,
+        "the same helper serves on after a cancel");
+    client.Shutdown();
+
+    // A helper without cancel ("serve 2"): the request runs to its end and is answered.
+    SetMode("slow-atlas");
+    Client older;
+    older.Configure(SelfPath(), nullptr, {});
+    CancelAfter early{cancel, 100U};
+    early.Start();
+    started = GetTickCount64();
+    const auto finished = older.Atlas(Kind::Geometry, atlas, 5'000U, nullptr, cancel);
+    elapsed = GetTickCount64() - started;
+    early.Join();
+    Expect(finished.outcome == Outcome::Route && elapsed >= 550U, "an older helper finishes a cancelled request");
+    Expect(older.Route(MakeRequest(3U), 5'000U).outcome == Outcome::Route && older.GetCounters().processesStarted == 1U
+        && older.GetCounters().helperFailures == 0U, "and keeps serving");
+    older.Shutdown();
+    CloseHandle(cancel);
+}
+
+// The real helper: a cancel in the middle of an atlas generation is answered early, the helper
+// keeps serving, and what it generates afterwards equals a fresh helper's output.
+auto RunRealHelperTest(const std::filesystem::path& helper) -> int {
+    const auto request = [](std::uint32_t seed) {
+        AtlasRequest atlas{};
+        atlas.seed = seed;
+        atlas.difficulty = 2U;
+        atlas.act = 0;
+        atlas.levelId = 1;
+        return atlas;
+    };
+    const HANDLE cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    Client client;
+    client.Configure(helper, nullptr, [](bool, const std::string& message) { std::printf("     %s\n", message.c_str()); });
+    auto started = GetTickCount64();
+    const auto first = client.Atlas(Kind::Atlas, request(1786498217U), 60'000U, nullptr, cancel);
+    const auto cold = GetTickCount64() - started;
+    Expect(first.outcome == Outcome::Route && !first.bytes.empty(), "the real helper answers an atlas request");
+    const DWORD pid = client.HelperProcessId();
+    started = GetTickCount64();
+    const auto second = client.Atlas(Kind::Atlas, request(777U), 60'000U, nullptr, cancel);
+    const auto warm = GetTickCount64() - started;
+    Expect(second.outcome == Outcome::Route, "a second seed is answered");
+    auto route = MakeRequest(1786498217U);
+    route.levelId = 2;
+    route.excelRoots.clear();
+    route.tileRoots.clear();
+    started = GetTickCount64();
+    const auto routeBefore = client.Route(route, 60'000U);
+    const auto routeCold = GetTickCount64() - started;
+
+    Result cancelled{};
+    ULONGLONG cancelledAfter{};
+    DWORD delay = warm > 8U ? static_cast<DWORD>(warm / 4U) : 2U;
+    for (std::uint32_t attempt = 0U; attempt < 6U; ++attempt) {
+        ResetEvent(cancel);
+        CancelAfter later{cancel, delay};
+        later.Start();
+        started = GetTickCount64();
+        cancelled = client.Atlas(Kind::Atlas, request(5000U + attempt), 60'000U, nullptr, cancel);
+        cancelledAfter = GetTickCount64() - started;
+        later.Join();
+        if (cancelled.outcome == Outcome::Cancelled) break;
+        delay = delay > 2U ? delay / 2U : 1U;
+    }
+    ResetEvent(cancel);
+    Expect(cancelled.outcome == Outcome::Cancelled, "a cancel in the middle of a generation is answered Cancelled");
+    Expect(cancelledAfter < warm, "the cancelled request ended before a full generation's time");
+    Expect(client.HelperProcessId() == pid && client.GetCounters().processesStarted == 1U
+        && client.GetCounters().helperFailures == 0U, "the helper was not restarted");
+
+    // Cancels at points spread over a whole generation, for all three kinds: each ends either
+    // Cancelled or answered, and the helper stays the same one.
+    unsigned spreadCancelled{};
+    bool spreadSound = true;
+    for (std::uint32_t step = 1U; step <= 12U; ++step) {
+        ResetEvent(cancel);
+        CancelAfter later{cancel, static_cast<DWORD>(warm * step / 13U)};
+        later.Start();
+        const auto kind = step % 3U == 0U ? Kind::Labels : step % 3U == 1U ? Kind::Atlas : Kind::Geometry;
+        const auto result = client.Atlas(kind, request(9000U + step), 60'000U, nullptr, cancel);
+        later.Join();
+        if (result.outcome == Outcome::Cancelled) ++spreadCancelled;
+        else if (result.outcome != Outcome::Route) spreadSound = false;
+    }
+    ResetEvent(cancel);
+    Expect(spreadSound && spreadCancelled != 0U && client.HelperProcessId() == pid,
+        "12 cancels spread over the generation each end Cancelled or answered");
+    std::printf("     %u of 12 spread cancels ended Cancelled\n", spreadCancelled);
+
+    started = GetTickCount64();
+    const auto routeAfter = client.Route(route, 60'000U);
+    const auto routeWarm = GetTickCount64() - started;
+    Expect(routeAfter.outcome == routeBefore.outcome && routeAfter.text == routeBefore.text
+        && routeAfter.bytes == routeBefore.bytes, "a route is answered as before the cancel");
+    Expect(routeWarm < routeCold, "the route environment was kept (the repeat is faster than the first)");
+
+    const auto again = client.Atlas(Kind::Atlas, request(777U), 60'000U, nullptr, cancel);
+    const auto third = client.Atlas(Kind::Atlas, request(5000U), 60'000U, nullptr, cancel);
+    const auto labels = client.Atlas(Kind::Labels, request(5000U), 60'000U, nullptr, cancel);
+    Client fresh;
+    fresh.Configure(helper, nullptr, {});
+    const auto freshThird = fresh.Atlas(Kind::Atlas, request(5000U), 60'000U, nullptr);
+    const auto freshLabels = fresh.Atlas(Kind::Labels, request(5000U), 60'000U, nullptr);
+    // The text ends in a timing line; compare the MSA1 bytes and the text without its last line.
+    const auto split = [](const Result& result, std::string& text, std::vector<std::uint8_t>& binary) {
+        if (!SplitAtlasResponse(result.bytes, text, binary)) return false;
+        const auto cut = text.rfind("MS1 Z");
+        if (cut != std::string::npos) text.resize(cut);
+        return true;
+    };
+    std::string textA, textB;
+    std::vector<std::uint8_t> binaryA, binaryB;
+    Expect(again.outcome == Outcome::Route && split(again, textA, binaryA) && split(second, textB, binaryB)
+        && textA == textB && binaryA == binaryB && !binaryA.empty(),
+        "an earlier seed is generated again with the same bytes after the cancel");
+    Expect(third.outcome == Outcome::Route && freshThird.outcome == Outcome::Route
+        && split(third, textA, binaryA) && split(freshThird, textB, binaryB)
+        && textA == textB && binaryA == binaryB && !binaryA.empty(),
+        "the cancelled seed, generated again, equals a fresh helper's output");
+    const auto withoutTiming = [](const Result& result) {
+        std::string text(result.bytes.begin(), result.bytes.end());
+        const auto cut = text.rfind("MS1 Z");
+        if (cut != std::string::npos) text.resize(cut);
+        return text;
+    };
+    Expect(labels.outcome == Outcome::Route && freshLabels.outcome == Outcome::Route
+        && withoutTiming(labels) == withoutTiming(freshLabels) && !withoutTiming(labels).empty(),
+        "labels after the cancel equal a fresh helper's");
+    std::printf("     atlas cold %llu ms, warm %llu ms, cancelled after %llu ms (cancel sent at %lu ms); route first %llu ms, repeat %llu ms\n",
+        static_cast<unsigned long long>(cold), static_cast<unsigned long long>(warm),
+        static_cast<unsigned long long>(cancelledAfter), static_cast<unsigned long>(delay),
+        static_cast<unsigned long long>(routeCold), static_cast<unsigned long long>(routeWarm));
+    client.Shutdown();
+    fresh.Shutdown();
+    CloseHandle(cancel);
+    std::printf("%s (%d failures)\n", Failures == 0 ? "PASS" : "FAILED", Failures);
+    return Failures == 0 ? 0 : 1;
+}
+
 void TestJobKillsHelper() {
     // A child process owns a client and exits without shutting it down.
     wchar_t command[MAX_PATH + 32]{};
@@ -435,6 +647,10 @@ auto RunJobChild() -> int {
 int main(int argc, char** argv) {
     if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return RunFakeHelper();
     if (argc >= 2 && std::strcmp(argv[1], "job-child") == 0) return RunJobChild();
+    wchar_t realHelper[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"MAPSENSE_REAL_HELPER", realHelper, MAX_PATH) != 0U) {
+        return RunRealHelperTest(realHelper);
+    }
     TestFraming();
     TestServeAndRestart();
     TestRouteErrorKeepsHelper();
@@ -442,6 +658,7 @@ int main(int argc, char** argv) {
     TestOldHelper();
     TestTimeoutAndStop();
     TestAtlasAndSharing();
+    TestCancel();
     TestJobKillsHelper();
     std::printf("%s (%d failures)\n", Failures == 0 ? "PASS" : "FAILED", Failures);
     return Failures == 0 ? 0 : 1;

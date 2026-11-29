@@ -429,6 +429,7 @@ void WorkerMain() noexcept {
             case RouteServe::Outcome::RouteFailed:
             case RouteServe::Outcome::HelperFailed:
             case RouteServe::Outcome::Busy:
+            case RouteServe::Outcome::Cancelled:  // routes carry no cancel event
                 try {
                     serveStage = served.text.empty()
                         ? std::string(served.stage)

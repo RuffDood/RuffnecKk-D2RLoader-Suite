@@ -179,7 +179,7 @@ void Client::Log(bool warning, const std::string& message) const noexcept {
 }
 
 void Client::CloseHandles() noexcept {
-    for (HANDLE* handle : {&toHelper_, &fromHelper_, &process_, &ioEvent_}) {
+    for (HANDLE* handle : {&toHelper_, &fromHelper_, &process_, &ioEvent_, &helperCancel_}) {
         if (*handle != nullptr) CloseHandle(*handle);
         *handle = nullptr;
     }
@@ -294,6 +294,10 @@ auto Client::Start(Result& result) noexcept -> bool {
     }
     process_ = info.hProcess;
     processId_ = info.dwProcessId;
+    // The helper opens this by its own process id when it starts (serve 3); it is still suspended.
+    wchar_t cancelName[64]{};
+    swprintf(cancelName, 64, L"Local\\RuffnecKkMapSense-cancel-%lu", static_cast<unsigned long>(processId_));
+    helperCancel_ = CreateEventW(nullptr, TRUE, FALSE, cancelName);
     const bool inJob = job_ != nullptr && AssignProcessToJobObject(job_, process_);
     if (!inJob && !jobWarningLogged_) {
         jobWarningLogged_ = true;
@@ -320,18 +324,34 @@ auto Client::Transfer(bool write, HANDLE pipe, std::uint8_t* data, std::size_t s
             const DWORD error = GetLastError();
             if (error == ERROR_BROKEN_PIPE || error == ERROR_NO_DATA) return Io::HelperExit;
             if (error != ERROR_IO_PENDING) return Io::Broken;
-            const HANDLE waits[3]{ioEvent_, process_, stopEvent_};
-            const DWORD count = stopEvent_ != nullptr ? 3U : 2U;
             for (;;) {
+                HANDLE waits[4]{ioEvent_, process_, nullptr, nullptr};
+                DWORD count = 2U;
+                DWORD stopIndex = MAXIMUM_WAIT_OBJECTS;
+                DWORD cancelIndex = MAXIMUM_WAIT_OBJECTS;
+                if (stopEvent_ != nullptr) {
+                    stopIndex = count;
+                    waits[count++] = stopEvent_;
+                }
+                if (activeCancel_ != nullptr) {
+                    cancelIndex = count;
+                    waits[count++] = activeCancel_;
+                }
                 const auto now = GetTickCount64();
                 const DWORD remaining = now >= deadline ? 0U
                     : static_cast<DWORD>(std::min<ULONGLONG>(deadline - now, 0xFFFFFFFEULL));
                 const DWORD wait = WaitForMultipleObjects(count, waits, FALSE, remaining);
                 if (wait == WAIT_OBJECT_0) break;
+                if (wait == WAIT_OBJECT_0 + cancelIndex) {
+                    // Tell the helper once and keep waiting for its answer.
+                    activeCancel_ = nullptr;
+                    if (helperCancel_ != nullptr && serveVersion_ >= CancelServeVersion) SetEvent(helperCancel_);
+                    continue;
+                }
                 CancelIoEx(pipe, &overlapped);
                 GetOverlappedResult(pipe, &overlapped, &transferred, TRUE);
                 if (wait == WAIT_OBJECT_0 + 1U) return Io::HelperExit;
-                if (wait == WAIT_OBJECT_0 + 2U) return Io::Stopped;
+                if (wait == WAIT_OBJECT_0 + stopIndex) return Io::Stopped;
                 if (wait == WAIT_TIMEOUT) return Io::Timeout;
                 return Io::Broken;
             }
@@ -439,19 +459,42 @@ void Client::CountFailure(Category category, Result& result, const char* what) n
 }
 
 auto Client::Call(Category category, Kind kind, std::span<const std::uint8_t> payload,
-        DWORD timeoutMilliseconds, HANDLE stopEvent) noexcept -> Result {
+        DWORD timeoutMilliseconds, HANDLE stopEvent, HANDLE cancelEvent) noexcept -> Result {
     Result result{};
     if (categories_[static_cast<std::size_t>(category)].unavailable) {
         result.outcome = Outcome::Unavailable;
         return result;
     }
+    if (cancelEvent != nullptr && WaitForSingleObject(cancelEvent, 0U) == WAIT_OBJECT_0) {
+        ++counters_.cancelled;
+        result.outcome = Outcome::Cancelled;
+        result.stage = "serve-cancelled";
+        return result;
+    }
     const auto deadline = GetTickCount64() + timeoutMilliseconds;
     if (lock_ == nullptr) lock_ = CreateMutexW(nullptr, FALSE, nullptr);
     const HANDLE stop = stopEvent != nullptr ? stopEvent : defaultStopEvent_;
-    const HANDLE waits[2]{lock_, stop};
-    const DWORD wait = WaitForMultipleObjects(stop != nullptr ? 2U : 1U, waits, FALSE, timeoutMilliseconds);
-    if (wait == WAIT_OBJECT_0 + 1U) {
+    HANDLE waits[3]{lock_, nullptr, nullptr};
+    DWORD count = 1U;
+    DWORD stopIndex = MAXIMUM_WAIT_OBJECTS;
+    DWORD cancelIndex = MAXIMUM_WAIT_OBJECTS;
+    if (stop != nullptr) {
+        stopIndex = count;
+        waits[count++] = stop;
+    }
+    if (cancelEvent != nullptr) {
+        cancelIndex = count;
+        waits[count++] = cancelEvent;
+    }
+    const DWORD wait = WaitForMultipleObjects(count, waits, FALSE, timeoutMilliseconds);
+    if (wait == WAIT_OBJECT_0 + stopIndex) {
         result.outcome = Outcome::Stopped;
+        return result;
+    }
+    if (wait == WAIT_OBJECT_0 + cancelIndex) {
+        ++counters_.cancelled;
+        result.outcome = Outcome::Cancelled;
+        result.stage = "serve-cancelled";
         return result;
     }
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED_0) {
@@ -461,14 +504,15 @@ auto Client::Call(Category category, Kind kind, std::span<const std::uint8_t> pa
         return result;
     }
     stopEvent_ = stop;
-    result = CallLocked(category, kind, payload, deadline);
+    result = CallLocked(category, kind, payload, deadline, cancelEvent);
     stopEvent_ = nullptr;
+    activeCancel_ = nullptr;
     ReleaseMutex(lock_);
     return result;
 }
 
 auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8_t> payload,
-        ULONGLONG deadline) noexcept -> Result {
+        ULONGLONG deadline, HANDLE cancelEvent) noexcept -> Result {
     Result result{};
     auto& state = categories_[static_cast<std::size_t>(category)];
     if (state.unavailable) {  // another caller gave up while this one waited
@@ -536,8 +580,20 @@ auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8
         return result;
     }
 
+    // A stale cancel must not reach this request: the helper is idle now, so reset its event.
+    if (helperCancel_ != nullptr) ResetEvent(helperCancel_);
+    if (cancelEvent != nullptr && WaitForSingleObject(cancelEvent, 0U) == WAIT_OBJECT_0) {
+        ++counters_.cancelled;
+        result.outcome = Outcome::Cancelled;
+        result.stage = "serve-cancelled";
+        return result;
+    }
+    activeCancel_ = cancelEvent;
     ResponseHeader header{};
-    if (!Exchange(kind, payload, deadline, header, result.bytes, result)) {
+    const bool exchanged = Exchange(kind, payload, deadline, header, result.bytes, result);
+    const bool cancelSent = cancelEvent != nullptr && activeCancel_ == nullptr;
+    activeCancel_ = nullptr;
+    if (!exchanged) {
         if (result.outcome == Outcome::HelperFailed) {
             CountFailure(category, result, "stopped");
             if (state.unavailable) result.outcome = Outcome::HelperFailed;
@@ -555,6 +611,11 @@ auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8
     result.stage = header.status == Status::Malformed ? "serve-malformed" : "serve-request-failed";
     result.text.assign(result.bytes.begin(), result.bytes.end());
     result.bytes.clear();
+    if (cancelSent && header.status == Status::Failed && result.text == CancelledErrorName) {
+        ++counters_.cancelled;
+        result.outcome = Outcome::Cancelled;
+        result.stage = "serve-cancelled";
+    }
     return result;
 }
 
@@ -571,7 +632,7 @@ auto Client::Route(const RouteRequest& request, DWORD timeoutMilliseconds, HANDL
         result.text = "InvalidRequestEncoding";
         return result;
     }
-    auto result = Call(Category::Route, Kind::Route, payload, timeoutMilliseconds, stopEvent);
+    auto result = Call(Category::Route, Kind::Route, payload, timeoutMilliseconds, stopEvent, nullptr);
     if (result.outcome == Outcome::RouteFailed && std::strcmp(result.stage, "serve-request-failed") == 0) {
         result.stage = "serve-route";
     }
@@ -579,7 +640,7 @@ auto Client::Route(const RouteRequest& request, DWORD timeoutMilliseconds, HANDL
 }
 
 auto Client::Atlas(Kind kind, const AtlasRequest& request, DWORD timeoutMilliseconds,
-        HANDLE stopEvent) noexcept -> Result {
+        HANDLE stopEvent, HANDLE cancelEvent) noexcept -> Result {
     std::vector<std::uint8_t> payload;
     if ((kind != Kind::Labels && kind != Kind::Geometry && kind != Kind::Atlas)
         || !EncodeAtlasPayload(request, payload)) {
@@ -589,7 +650,7 @@ auto Client::Atlas(Kind kind, const AtlasRequest& request, DWORD timeoutMillisec
         result.text = "InvalidRequestEncoding";
         return result;
     }
-    auto result = Call(Category::Atlas, kind, payload, timeoutMilliseconds, stopEvent);
+    auto result = Call(Category::Atlas, kind, payload, timeoutMilliseconds, stopEvent, cancelEvent);
     if (result.outcome == Outcome::RouteFailed && std::strcmp(result.stage, "serve-request-failed") == 0) {
         result.stage = kind == Kind::Labels ? "serve-labels" : kind == Kind::Geometry ? "serve-geometry" : "serve-atlas";
     }

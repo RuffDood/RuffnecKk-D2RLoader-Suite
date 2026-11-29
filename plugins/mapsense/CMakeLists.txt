@@ -354,6 +354,15 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ruffneckk.mapsense.gps-serve-client
         COMMAND ruffneckk_mapsense_gps_serve_client_tests)
+    # The cancel of a label/atlas request against the real helper (scripts/build-helper.sh).
+    set(RUFFNECKK_MAPSENSE_HELPER_EXE "" CACHE FILEPATH
+        "RuffnecKkMapSenseMapgen.exe for the serve cancel test")
+    if(RUFFNECKK_MAPSENSE_HELPER_EXE)
+        add_test(NAME ruffneckk.mapsense.gps-serve-cancel-helper
+            COMMAND ruffneckk_mapsense_gps_serve_client_tests)
+        set_tests_properties(ruffneckk.mapsense.gps-serve-cancel-helper PROPERTIES
+            ENVIRONMENT "MAPSENSE_REAL_HELPER=${RUFFNECKK_MAPSENSE_HELPER_EXE}")
+    endif()
 
     add_executable(ruffneckk_mapsense_gps_route_tests
         src/gps_route_artifact.cpp

@@ -18,6 +18,12 @@
 // the caller uses its one-shot helper path. A helper without `serve` (handshake fails) makes both
 // categories Unavailable; a helper whose serve version lacks atlas requests (fork.3's "serve 1")
 // keeps routes and makes only atlas Unavailable.
+//
+// Cancel (helper "serve 3"): an atlas request may carry a cancel event. When it is set while the
+// request is in flight, the client sets the helper's own cancel event; the helper stops the
+// generation at its next level, answers "Cancelled" and keeps its cache. The reply is read as
+// usual, so the next request starts on a clean stream. An older helper has no cancel: the request
+// then runs to its end, as before.
 
 #include <windows.h>
 
@@ -41,6 +47,8 @@ inline constexpr std::string_view HelperIdentityPrefix = "RuffnecKkMapSenseMapge
 inline constexpr std::string_view ServeCapability = " serve ";
 inline constexpr unsigned RouteServeVersion = 1U;
 inline constexpr unsigned AtlasServeVersion = 2U;
+inline constexpr unsigned CancelServeVersion = 3U;
+inline constexpr std::string_view CancelledErrorName = "Cancelled";
 
 enum class Kind : std::uint16_t { Ping = 1U, Route = 2U, Shutdown = 3U, Labels = 4U, Geometry = 5U, Atlas = 6U };
 enum class Status : std::uint16_t { Ok = 0U, Failed = 1U, Malformed = 2U };
@@ -96,6 +104,7 @@ enum class Outcome {
     Unavailable,    // serve mode is off for this category: use the one-shot path
     Stopped,        // the stop event was set
     Busy,           // another request held the helper until this request's deadline
+    Cancelled,      // the cancel event was set: not sent, or the helper stopped it and kept its cache
 };
 
 enum class Category : std::size_t { Route = 0U, Atlas = 1U };
@@ -113,6 +122,7 @@ struct Counters final {
     std::uint64_t requests{};
     std::uint64_t helperFailures{};
     std::uint64_t busy{};
+    std::uint64_t cancelled{};
     bool unavailable{};       // routes
     bool atlasUnavailable{};  // labels / geometry / atlas
 };
@@ -130,9 +140,10 @@ public:
     void Configure(std::filesystem::path helperPath, HANDLE stopEvent, LogFn log) noexcept;
     [[nodiscard]] auto Route(const RouteRequest& request, DWORD timeoutMilliseconds) noexcept -> Result;
     [[nodiscard]] auto Route(const RouteRequest& request, DWORD timeoutMilliseconds, HANDLE stopEvent) noexcept -> Result;
-    // kind: Labels, Geometry or Atlas.
+    // kind: Labels, Geometry or Atlas. cancelEvent (optional, manual-reset): set by the caller
+    // when it no longer wants this request.
     [[nodiscard]] auto Atlas(Kind kind, const AtlasRequest& request, DWORD timeoutMilliseconds,
-        HANDLE stopEvent) noexcept -> Result;
+        HANDLE stopEvent, HANDLE cancelEvent = nullptr) noexcept -> Result;
     // Asks the helper to exit, waits up to graceMilliseconds, then terminates it.
     void Shutdown(DWORD graceMilliseconds = 1'000U) noexcept;
     // Back to the initial state (after Shutdown): serve mode allowed again.
@@ -149,9 +160,9 @@ private:
     };
 
     [[nodiscard]] auto Call(Category category, Kind kind, std::span<const std::uint8_t> payload,
-        DWORD timeoutMilliseconds, HANDLE stopEvent) noexcept -> Result;
+        DWORD timeoutMilliseconds, HANDLE stopEvent, HANDLE cancelEvent) noexcept -> Result;
     [[nodiscard]] auto CallLocked(Category category, Kind kind, std::span<const std::uint8_t> payload,
-        ULONGLONG deadline) noexcept -> Result;
+        ULONGLONG deadline, HANDLE cancelEvent) noexcept -> Result;
     void CountFailure(Category category, Result& result, const char* what) noexcept;
     void MarkUnavailable(Category category, const char* why) noexcept;
 
@@ -177,6 +188,8 @@ private:
     HANDLE toHelper_{};
     HANDLE fromHelper_{};
     HANDLE ioEvent_{};
+    HANDLE helperCancel_{};   // the helper's cancel event (named after its process id)
+    HANDLE activeCancel_{};   // the current request's cancel event, until it fired
     std::uint32_t nextId_{1U};
     unsigned serveVersion_{};
     std::array<CategoryState, 2U> categories_{};

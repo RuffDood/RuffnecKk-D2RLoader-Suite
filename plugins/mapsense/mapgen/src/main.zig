@@ -1720,6 +1720,11 @@ pub fn main(init: std.process.Init.Minimal) !void {
 // Kinds: 1 ping (payload empty; reply: the helper identity text), 2 route,
 //        3 shutdown (reply empty, then exit 0), 4 labels, 5 geometry, 6 atlas
 //        (the `labels`, `geometry-binary` and `atlas-binary` commands; see runServeAtlas).
+// Cancel (serve 3): the caller may create the manual-reset event
+//        "Local\RuffnecKkMapSense-cancel-<helper pid>" before the helper starts. While it
+//        is set, a labels/geometry/atlas request stops at the next level and is answered
+//        with status 1 "Cancelled"; the tables and the drlg context are kept. The caller
+//        resets the event before each request. Routes are never cancelled.
 // Route payload: u32 seed, u32 difficulty, i32 level, i32 from x, i32 from y,
 //        i32 to x, i32 to y, u8 mode (0 walk, 1 teleport), u8 follow (0/1), u16 0,
 //        u64 table fingerprint (the caller's), u8 excel-root count, u8 tiles-root count,
@@ -1740,12 +1745,34 @@ pub fn main(init: std.process.Init.Minimal) !void {
 
 pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.2-fork.3";
 const serve_protocol_version: u16 = 1;
-const serve_identity = helper_identity ++ " serve 2";
+const serve_identity = helper_identity ++ " serve 3";
 const MaximumServeEnvironments: usize = 1;
 const MaximumServeRequestPayload: u32 = 1024 * 1024;
 
 const ServeKind = enum(u16) { ping = 1, route = 2, shutdown = 3, labels = 4, geometry = 5, atlas = 6 };
 const ServeStatus = enum(u16) { ok = 0, failed = 1, malformed = 2 };
+
+extern "kernel32" fn OpenEventW(access: u32, inherit: i32, name: [*:0]const u16) callconv(.winapi) ?*anyopaque;
+extern "kernel32" fn WaitForSingleObject(handle: *anyopaque, milliseconds: u32) callconv(.winapi) u32;
+extern "kernel32" fn GetCurrentProcessId() callconv(.winapi) u32;
+
+var serve_cancel_event: ?*anyopaque = null;
+
+/// Opens the caller's cancel event, if it made one for this helper process.
+fn openServeCancelEvent() void {
+    var name8: [64]u8 = undefined;
+    const text = std.fmt.bufPrint(&name8, "Local\\RuffnecKkMapSense-cancel-{d}", .{GetCurrentProcessId()}) catch return;
+    var name16: [64:0]u16 = undefined;
+    for (text, 0..) |byte, index| name16[index] = byte;
+    name16[text.len] = 0;
+    const synchronize: u32 = 0x00100000;
+    serve_cancel_event = OpenEventW(synchronize, 0, @ptrCast(&name16));
+}
+
+fn serveCancelRequested() bool {
+    const event = serve_cancel_event orelse return false;
+    return WaitForSingleObject(event, 0) == 0;
+}
 
 const TableStamp = struct {
     root: i32 = -1,
@@ -2081,6 +2108,7 @@ fn serve(allocator: std.mem.Allocator) !void {
     const reader = &stdin.interface;
     var state: ServeState = .{ .allocator = allocator };
     defer state.deinit();
+    openServeCancelEvent();
     var payload: std.ArrayListUnmanaged(u8) = .empty;
     defer payload.deinit(allocator);
     var text: std.Io.Writer.Allocating = .init(allocator);
@@ -2126,9 +2154,13 @@ fn serve(allocator: std.mem.Allocator) !void {
                     try writeServeResponse(io, id, .failed, @errorName(err));
                     continue;
                 };
+                drlg.cancel_check = serveCancelRequested;
+                defer drlg.cancel_check = null;
                 runServeAtlas(&state, tables, kind, request, &text, &atlas_response) catch |err| {
                     // A failed generation may leave the drlg context half way: start a new one.
-                    ServeState.dropLabelContext(tables);
+                    // A cancelled one returned between two levels through the normal error
+                    // path, and every generation resets the context first: keep it.
+                    if (err != error.Cancelled) ServeState.dropLabelContext(tables);
                     try writeServeResponse(io, id, .failed, @errorName(err));
                     continue;
                 };

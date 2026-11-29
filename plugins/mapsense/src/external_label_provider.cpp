@@ -223,6 +223,9 @@ std::atomic_uint64_t HelperWaitWakeups{};
 // Stage 4: shared serve helper (RouteServe::SharedClient).
 HANDLE ServeStopEvent{};
 bool ServeClientAcquired{};
+// Set (under StateMutex) to cancel the serve request in flight; the helper keeps its cache.
+HANDLE ServeCancelEvent{};
+bool ActiveServeOperation{};
 std::atomic_uint64_t AtlasesPublished{};
 std::atomic_uint64_t StaleResponses{};
 std::atomic_uint64_t FailedResponses{};
@@ -249,6 +252,11 @@ std::atomic_int32_t ActiveOperationAct{-1};
 }
 
 void CancelActiveChildLocked() noexcept {
+    if (ActiveServeOperation) {
+        ActiveChildCancellationRequested = true;
+        if (ServeCancelEvent != nullptr) SetEvent(ServeCancelEvent);
+        return;
+    }
     if (ActiveChildProcess == nullptr) return;
     ActiveChildCancellationRequested = true;
     (void)TerminateProcess(ActiveChildProcess, ERROR_CANCELLED);
@@ -668,21 +676,41 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
         ActiveOperationCode.store(static_cast<std::uint32_t>(operation), std::memory_order_release);
         ActiveOperationSeed.store(request.seed, std::memory_order_release);
         ActiveOperationAct.store(act, std::memory_order_release);
+        // As on the one-shot path: the operation is visible to RequestExternalLabelAtlas and the
+        // session reset, which cancel it when a newer request supersedes it.
+        if (ServeCancelEvent != nullptr) ResetEvent(ServeCancelEvent);
+        ActiveServeOperation = true;
+        ActiveChildOperation = operation;
+        ActiveChildCancellationRequested = false;
+        if (!RequestIsCurrentLocked(request)) CancelActiveChildLocked();
     }
     auto served = RouteServe::SharedClient().Atlas(kind, serve,
         static_cast<DWORD>(ExternalLabelProviderOperationTimeoutMilliseconds(operation)),
-        ServeStopEvent);
+        ServeStopEvent, ServeCancelEvent);
+    bool cancellationRequested{};
     {
         std::scoped_lock lock(StateMutex);
+        cancellationRequested = ActiveChildCancellationRequested;
+        ActiveServeOperation = false;
+        ActiveChildOperation = ExternalLabelProviderOperation::None;
+        ActiveChildCancellationRequested = false;
         ActiveOperationCode.store(static_cast<std::uint32_t>(ExternalLabelProviderOperation::None),
             std::memory_order_release);
         ActiveOperationSeed.store(0U, std::memory_order_release);
         ActiveOperationAct.store(-1, std::memory_order_release);
     }
+    if (served.outcome == RouteServe::Outcome::Unavailable) return false;
+    if (cancellationRequested) {
+        // Superseded while it ran (also when an older helper could not stop early): the
+        // result is not used, as for a one-shot child that was told to end.
+        result.cancelled = true;
+        return true;
+    }
     switch (served.outcome) {
     case RouteServe::Outcome::Unavailable:
         return false;
     case RouteServe::Outcome::Stopped:
+    case RouteServe::Outcome::Cancelled:
         result.cancelled = true;
         return true;
     case RouteServe::Outcome::Route:
@@ -1764,6 +1792,10 @@ auto InitializeExternalLabelProvider(
             ServeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         }
         if (ServeStopEvent != nullptr) ResetEvent(ServeStopEvent);
+        if (ServeCancelEvent == nullptr) {
+            ServeCancelEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        }
+        ActiveServeOperation = false;
         RouteServe::AcquireSharedClient(HelperPath,
             [](bool warning, const std::string& message) {
                 const auto* const context = Context;
