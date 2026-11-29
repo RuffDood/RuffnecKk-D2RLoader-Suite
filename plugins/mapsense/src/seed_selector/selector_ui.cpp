@@ -738,6 +738,7 @@ void SchedulePickerAction(int action) noexcept {
 
 constexpr UINT AddSeedLoadFieldMessage = WM_APP + 74;
 constexpr UINT AddSeedShutdownMessage = WM_APP + 75;
+constexpr UINT AddSeedMouseHookMessage = WM_APP + 76;
 
 HWND AddSeedEdit{};
 HHOOK AddSeedKeyboardHook{};
@@ -747,6 +748,7 @@ std::atomic<DWORD> AddSeedKeyboardThreadId{};
 std::atomic_bool AddSeedKeyboardReady{};
 std::atomic_bool AddSeedKeyboardFailed{};
 std::atomic_bool AddSeedMouseFailed{};
+std::atomic_bool AddSeedMouseHookWanted{true};
 std::array<bool, 256> AddSeedForwardedKeys{};
 std::array<bool, 256> AddSeedConsumedKeys{};
 LRESULT CALLBACK AddSeedMouseProc(int code, WPARAM message,
@@ -1413,6 +1415,25 @@ auto DropdownEntryAtScreenPoint(LONG x, LONG y,
     return true;
 }
 
+// A low-level mouse hook makes every mouse event of the session wait for this plugin's
+// keyboard thread. AddSeedMouseProc only acts while the picker shows, so the hook is kept
+// installed only then. The thread starts with it installed.
+void SyncAddSeedMouseHook() noexcept {
+    const bool wanted = Operational.load(std::memory_order_acquire)
+        && ShouldShowPickerPanel();
+    const DWORD threadId = AddSeedKeyboardThreadId.load(
+        std::memory_order_acquire);
+    if (threadId == 0
+            || AddSeedMouseHookWanted.load(std::memory_order_acquire)
+                == wanted) {
+        return;
+    }
+    if (PostThreadMessageW(threadId, AddSeedMouseHookMessage,
+            wanted ? 1 : 0, 0)) {
+        AddSeedMouseHookWanted.store(wanted, std::memory_order_release);
+    }
+}
+
 auto AddSeedGameIsForeground() noexcept -> bool {
     const HWND foreground = GetForegroundWindow();
     DWORD processId{};
@@ -1656,6 +1677,16 @@ DWORD WINAPI AddSeedKeyboardMain(void*) {
     AddSeedKeyboardReady.store(true, std::memory_order_release);
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         if (message.message == AddSeedShutdownMessage) break;
+        if (message.message == AddSeedMouseHookMessage) {
+            if (message.wParam != 0 && AddSeedMouseHook == nullptr) {
+                AddSeedMouseHook = SetWindowsHookExW(WH_MOUSE_LL,
+                    AddSeedMouseProc, module, 0);
+            } else if (message.wParam == 0 && AddSeedMouseHook != nullptr) {
+                (void)UnhookWindowsHookEx(AddSeedMouseHook);
+                AddSeedMouseHook = nullptr;
+            }
+            continue;
+        }
         if (message.message == AddSeedLoadFieldMessage) {
             const bool seedField = message.wParam != 0;
             std::wstring text;
@@ -1719,6 +1750,7 @@ auto StartAddSeedKeyboard() noexcept -> bool {
     AddSeedKeyboardReady.store(false, std::memory_order_release);
     AddSeedKeyboardFailed.store(false, std::memory_order_release);
     AddSeedMouseFailed.store(false, std::memory_order_release);
+    AddSeedMouseHookWanted.store(true, std::memory_order_release);
     AddSeedForwardedKeys.fill(false);
     AddSeedConsumedKeys.fill(false);
     AddSeedKeyboardThread = CreateThread(nullptr, 0, AddSeedKeyboardMain,
@@ -1734,6 +1766,7 @@ auto StartAddSeedKeyboard() noexcept -> bool {
             Context->LogWarn("MapSeedSelector: right-click seed deletion is unavailable because the mouse input hook could not be started.");
         }
     }
+    SyncAddSeedMouseHook();
     return AddSeedKeyboardReady.load(std::memory_order_acquire)
         && !AddSeedKeyboardFailed.load(std::memory_order_acquire);
 }
@@ -2058,6 +2091,7 @@ void __cdecl AddSeedActionOnUi(const D2RL::PluginContext* context,
 void __cdecl ApplyPanelState(const D2RL::PluginContext* context,
         void*) noexcept {
     PanelSyncPending.store(false, std::memory_order_release);
+    SyncAddSeedMouseHook();
     if (context == nullptr || context != Context
             || !Operational.load(std::memory_order_acquire)
             || PanelService == nullptr
