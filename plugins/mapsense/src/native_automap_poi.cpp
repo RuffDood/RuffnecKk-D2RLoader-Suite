@@ -10,6 +10,8 @@
 
 #include <windows.h>
 
+#include <RuffnecKk/seh_call.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -417,69 +419,68 @@ void ClearAllPoiLocked() noexcept {
 }
 
 void ScanClientObjectTableLocked(std::uint32_t mask) noexcept {
-    __try {
-        if (Base == nullptr || GetUnitId == nullptr) {
-            return;
-        }
-        std::size_t count{};
-        auto** const buckets = reinterpret_cast<void**>(
-            Base + ClientUnitHashTableRva
-            + static_cast<std::size_t>(UnitObject) * UnitHashTypeStride);
-        for (std::size_t bucket = 0U;
-                bucket < UnitHashBucketCount;
-                ++bucket) {
-            ObjectBucketsVisited.fetch_add(1U, std::memory_order_relaxed);
-            void* unit = buckets[bucket];
-            std::size_t traversed{};
-            while (unit != nullptr && traversed < MaximumUnitsPerObjectBucket) {
-                if (!IsAlignedPointer(unit)) {
-                    AccessFaults.fetch_add(1U, std::memory_order_relaxed);
-                    break;
-                }
-                auto* const bytes = static_cast<std::uint8_t*>(unit);
-                void* const next = *reinterpret_cast<void* const*>(
-                    bytes + UnitHashNextOffset);
-                ObjectUnitsObserved.fetch_add(1U, std::memory_order_relaxed);
-                if (*reinterpret_cast<const std::uint32_t*>(
-                        bytes + UnitTypeOffset) == UnitObject) {
-                    const auto classId = ReadNativeUnitClassId(unit);
-                    AutomapPoiKind kind{};
-                    if (ClassifyObject(classId, kind)
-                            && WantsTrackedObject(mask, kind)) {
-                        const auto unitId = GetUnitId(unit);
-                        if (unitId != UINT32_MAX
-                                && count < ObjectScanScratch.size()) {
-                            ObjectScanScratch[count++] = {
-                                .unitId = unitId,
-                                .classId = classId,
-                                .kind = kind,
-                            };
-                            ObjectUnitsClassified.fetch_add(
-                                1U,
-                                std::memory_order_relaxed);
-                        } else if (count >= ObjectScanScratch.size()) {
-                            ObjectTraversalLimits.fetch_add(
-                                1U,
-                                std::memory_order_relaxed);
-                            unit = nullptr;
-                            break;
+    if (!RuffnecKk::SehCall([&] {
+            if (Base == nullptr || GetUnitId == nullptr) {
+                return;
+            }
+            std::size_t count{};
+            auto** const buckets = reinterpret_cast<void**>(
+                Base + ClientUnitHashTableRva
+                + static_cast<std::size_t>(UnitObject) * UnitHashTypeStride);
+            for (std::size_t bucket = 0U;
+                    bucket < UnitHashBucketCount;
+                    ++bucket) {
+                ObjectBucketsVisited.fetch_add(1U, std::memory_order_relaxed);
+                void* unit = buckets[bucket];
+                std::size_t traversed{};
+                while (unit != nullptr && traversed < MaximumUnitsPerObjectBucket) {
+                    if (!IsAlignedPointer(unit)) {
+                        AccessFaults.fetch_add(1U, std::memory_order_relaxed);
+                        break;
+                    }
+                    auto* const bytes = static_cast<std::uint8_t*>(unit);
+                    void* const next = *reinterpret_cast<void* const*>(
+                        bytes + UnitHashNextOffset);
+                    ObjectUnitsObserved.fetch_add(1U, std::memory_order_relaxed);
+                    if (*reinterpret_cast<const std::uint32_t*>(
+                            bytes + UnitTypeOffset) == UnitObject) {
+                        const auto classId = ReadNativeUnitClassId(unit);
+                        AutomapPoiKind kind{};
+                        if (ClassifyObject(classId, kind)
+                                && WantsTrackedObject(mask, kind)) {
+                            const auto unitId = GetUnitId(unit);
+                            if (unitId != UINT32_MAX
+                                    && count < ObjectScanScratch.size()) {
+                                ObjectScanScratch[count++] = {
+                                    .unitId = unitId,
+                                    .classId = classId,
+                                    .kind = kind,
+                                };
+                                ObjectUnitsClassified.fetch_add(
+                                    1U,
+                                    std::memory_order_relaxed);
+                            } else if (count >= ObjectScanScratch.size()) {
+                                ObjectTraversalLimits.fetch_add(
+                                    1U,
+                                    std::memory_order_relaxed);
+                                unit = nullptr;
+                                break;
+                            }
                         }
                     }
+                    unit = next;
+                    ++traversed;
                 }
-                unit = next;
-                ++traversed;
+                if (unit != nullptr) {
+                    ObjectTraversalLimits.fetch_add(1U, std::memory_order_relaxed);
+                }
             }
-            if (unit != nullptr) {
-                ObjectTraversalLimits.fetch_add(1U, std::memory_order_relaxed);
+            if (count != 0U) {
+                std::copy_n(ObjectScanScratch.begin(), count, TrackedObjects.begin());
             }
-        }
-        if (count != 0U) {
-            std::copy_n(ObjectScanScratch.begin(), count, TrackedObjects.begin());
-        }
-        TrackedObjectCount = count;
-        ObjectTableScans.fetch_add(1U, std::memory_order_relaxed);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            TrackedObjectCount = count;
+            ObjectTableScans.fetch_add(1U, std::memory_order_relaxed);
+        })) {
         TrackedObjectCount = 0U;
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
     }
@@ -1039,127 +1040,126 @@ void ProjectTrackedObjectsLocked(
         pass.nativeHeight,
         pass.clipWidth,
         pass.clipHeight);
-    __try {
-        if (GetUnitByIdAndType == nullptr || GetUnitMode == nullptr
-                || GetObjectInteractType == nullptr
-                || GetObjectRuntimeFlagsC8 == nullptr
-                || GetUnitClientX == nullptr || GetUnitClientY == nullptr
-                || GetUnitRoom == nullptr
-                || GetDrlgRoomLevelId == nullptr) {
-            return;
-        }
-        for (std::size_t index = 0U;
-                index < TrackedObjectCount
-                && count < ProjectedSnapshots.size();
-                ++index) {
-            const auto& tracked = TrackedObjects[index];
-            if (!WantsTrackedObject(mask, tracked.kind)) continue;
-            void* const unit = GetUnitByIdAndType(tracked.unitId, UnitObject);
-            if (!IsAlignedPointer(unit)) continue;
-            const auto unitMode = GetUnitMode(unit);
-            auto* const activeRoom = static_cast<std::uint8_t*>(
-                GetUnitRoom(unit));
-            if (!IsAlignedPointer(activeRoom)) continue;
-            auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
-                activeRoom + ActiveRoomDrlgRoomOffset);
-            if (!IsAlignedPointer(drlgRoom)
-                    || GetDrlgRoomLevelId(drlgRoom)
-                        != pass.currentLevelId) {
-                continue;
+    if (!RuffnecKk::SehCall([&] {
+            if (GetUnitByIdAndType == nullptr || GetUnitMode == nullptr
+                    || GetObjectInteractType == nullptr
+                    || GetObjectRuntimeFlagsC8 == nullptr
+                    || GetUnitClientX == nullptr || GetUnitClientY == nullptr
+                    || GetUnitRoom == nullptr
+                    || GetDrlgRoomLevelId == nullptr) {
+                return;
             }
-            const auto interactType = GetObjectInteractType(unit);
-            const bool isShrine = tracked.kind == AutomapPoiKind::ShrineIcon;
-            auto runtimeKind = tracked.kind;
-            if (tracked.kind == AutomapPoiKind::Chest) {
-                runtimeKind = IsSparklyChestRuntimeFlags(
-                        GetObjectRuntimeFlagsC8(unit))
-                    ? AutomapPoiKind::SuperChest
-                    : AutomapPoiKind::Chest;
-            }
-            const auto unitClientX = GetUnitClientX(unit);
-            const auto unitClientY = GetUnitClientY(unit);
-            std::uint8_t stateFlags{};
-            if (runtimeKind == AutomapPoiKind::Chest
-                    || runtimeKind == AutomapPoiKind::SuperChest) {
-                if (IsLockedChestInteractType(interactType)) {
-                    stateFlags = static_cast<std::uint8_t>(
-                        stateFlags | AutomapPoiStateLocked);
-                }
-                if (IsTrappedChestInteractType(interactType)) {
-                    stateFlags = static_cast<std::uint8_t>(
-                        stateFlags | AutomapPoiStateTrapped);
-                }
-                if (auto* const preset = MatchSpecialChestPresetLocked(
-                        pass.currentLevelId,
-                        unitClientX,
-                        unitClientY)) {
-                    preset->stateFlags = stateFlags;
-                    if (unitMode != ObjectModeNeutral) {
-                        preset->consumed = true;
-                    }
-                    // The retained preset owns this physical marker. Never
-                    // draw a second ordinary live chest over its star marker.
+            for (std::size_t index = 0U;
+                    index < TrackedObjectCount
+                    && count < ProjectedSnapshots.size();
+                    ++index) {
+                const auto& tracked = TrackedObjects[index];
+                if (!WantsTrackedObject(mask, tracked.kind)) continue;
+                void* const unit = GetUnitByIdAndType(tracked.unitId, UnitObject);
+                if (!IsAlignedPointer(unit)) continue;
+                const auto unitMode = GetUnitMode(unit);
+                auto* const activeRoom = static_cast<std::uint8_t*>(
+                    GetUnitRoom(unit));
+                if (!IsAlignedPointer(activeRoom)) continue;
+                auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
+                    activeRoom + ActiveRoomDrlgRoomOffset);
+                if (!IsAlignedPointer(drlgRoom)
+                        || GetDrlgRoomLevelId(drlgRoom)
+                            != pass.currentLevelId) {
                     continue;
                 }
-            }
-            if (unitMode != ObjectModeNeutral) continue;
-            if (isShrine
-                    && (Catalog == nullptr
-                        || Catalog->FindShrineByInteractType(interactType)
-                            == nullptr)) {
-                continue;
-            }
-            if ((runtimeKind == AutomapPoiKind::Chest
-                    || runtimeKind == AutomapPoiKind::SuperChest)
-                    && !HasCollection(mask, CollectionForKind(runtimeKind))) {
-                continue;
-            }
-            NavigationNativePoint projected{};
-            if (!ProjectPoint(
-                    pass,
-                    unitClientX,
-                    unitClientY,
-                    projected)) {
-                ProjectionRejected.fetch_add(1U, std::memory_order_relaxed);
-                continue;
-            }
-            const auto sourceId = isShrine
-                ? static_cast<std::int32_t>(interactType)
-                : tracked.classId;
-            const auto publish = [&](AutomapPoiKind kind) noexcept {
-                if (count >= ProjectedSnapshots.size()) return false;
-                ProjectedSnapshots[count++] = {
-                    .stableId =
-                        (static_cast<std::uint64_t>(tracked.unitId) << 8U)
-                            | static_cast<std::uint8_t>(kind),
-                    .sessionGeneration = SessionGeneration,
-                    .revision = Revision,
-                    .levelId = LevelId,
-                    .x = projected.x,
-                    .y = projected.y,
-                    .nativeWidth = pass.nativeWidth,
-                    .nativeHeight = pass.nativeHeight,
-                    .nativeViewportScale = nativeViewportScale,
-                    .sourceId = sourceId,
-                    .kind = kind,
-                    .stateFlags = stateFlags,
-                };
-                return true;
-            };
-            if (!isShrine && !publish(runtimeKind)) break;
-            if (isShrine
-                    && WasNativeShrineRenderedRecentlyLocked(tracked.unitId)
-                    && AutomapPoiWithinSubtileDistance(
-                        pass.playerClientX,
-                        pass.playerClientY,
+                const auto interactType = GetObjectInteractType(unit);
+                const bool isShrine = tracked.kind == AutomapPoiKind::ShrineIcon;
+                auto runtimeKind = tracked.kind;
+                if (tracked.kind == AutomapPoiKind::Chest) {
+                    runtimeKind = IsSparklyChestRuntimeFlags(
+                            GetObjectRuntimeFlagsC8(unit))
+                        ? AutomapPoiKind::SuperChest
+                        : AutomapPoiKind::Chest;
+                }
+                const auto unitClientX = GetUnitClientX(unit);
+                const auto unitClientY = GetUnitClientY(unit);
+                std::uint8_t stateFlags{};
+                if (runtimeKind == AutomapPoiKind::Chest
+                        || runtimeKind == AutomapPoiKind::SuperChest) {
+                    if (IsLockedChestInteractType(interactType)) {
+                        stateFlags = static_cast<std::uint8_t>(
+                            stateFlags | AutomapPoiStateLocked);
+                    }
+                    if (IsTrappedChestInteractType(interactType)) {
+                        stateFlags = static_cast<std::uint8_t>(
+                            stateFlags | AutomapPoiStateTrapped);
+                    }
+                    if (auto* const preset = MatchSpecialChestPresetLocked(
+                            pass.currentLevelId,
+                            unitClientX,
+                            unitClientY)) {
+                        preset->stateFlags = stateFlags;
+                        if (unitMode != ObjectModeNeutral) {
+                            preset->consumed = true;
+                        }
+                        // The retained preset owns this physical marker. Never
+                        // draw a second ordinary live chest over its star marker.
+                        continue;
+                    }
+                }
+                if (unitMode != ObjectModeNeutral) continue;
+                if (isShrine
+                        && (Catalog == nullptr
+                            || Catalog->FindShrineByInteractType(interactType)
+                                == nullptr)) {
+                    continue;
+                }
+                if ((runtimeKind == AutomapPoiKind::Chest
+                        || runtimeKind == AutomapPoiKind::SuperChest)
+                        && !HasCollection(mask, CollectionForKind(runtimeKind))) {
+                    continue;
+                }
+                NavigationNativePoint projected{};
+                if (!ProjectPoint(
+                        pass,
                         unitClientX,
                         unitClientY,
-                        NativeShrineLabelProximitySubtiles)) {
-                (void)publish(AutomapPoiKind::ShrineLabel);
+                        projected)) {
+                    ProjectionRejected.fetch_add(1U, std::memory_order_relaxed);
+                    continue;
+                }
+                const auto sourceId = isShrine
+                    ? static_cast<std::int32_t>(interactType)
+                    : tracked.classId;
+                const auto publish = [&](AutomapPoiKind kind) noexcept {
+                    if (count >= ProjectedSnapshots.size()) return false;
+                    ProjectedSnapshots[count++] = {
+                        .stableId =
+                            (static_cast<std::uint64_t>(tracked.unitId) << 8U)
+                                | static_cast<std::uint8_t>(kind),
+                        .sessionGeneration = SessionGeneration,
+                        .revision = Revision,
+                        .levelId = LevelId,
+                        .x = projected.x,
+                        .y = projected.y,
+                        .nativeWidth = pass.nativeWidth,
+                        .nativeHeight = pass.nativeHeight,
+                        .nativeViewportScale = nativeViewportScale,
+                        .sourceId = sourceId,
+                        .kind = kind,
+                        .stateFlags = stateFlags,
+                    };
+                    return true;
+                };
+                if (!isShrine && !publish(runtimeKind)) break;
+                if (isShrine
+                        && WasNativeShrineRenderedRecentlyLocked(tracked.unitId)
+                        && AutomapPoiWithinSubtileDistance(
+                            pass.playerClientX,
+                            pass.playerClientY,
+                            unitClientX,
+                            unitClientY,
+                            NativeShrineLabelProximitySubtiles)) {
+                    (void)publish(AutomapPoiKind::ShrineLabel);
+                }
             }
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
     }
 }
@@ -1885,62 +1885,62 @@ auto PublishNativeAutomapSpecialChests(
 }
 
 [[nodiscard]] auto IsRenderedObjectUnitUnchecked(void* unit) noexcept -> bool {
-    __try {
-        return IsAlignedPointer(unit)
-            && *reinterpret_cast<const std::uint32_t*>(
-                static_cast<const std::uint8_t*>(unit) + UnitTypeOffset)
-                == UnitObject;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            { sehResult = IsAlignedPointer(unit)
+                && *reinterpret_cast<const std::uint32_t*>(
+                    static_cast<const std::uint8_t*>(unit) + UnitTypeOffset)
+                    == UnitObject; return; }
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
         return false;
     }
+    return sehResult;
 }
 
 void RecordRenderedNativeShrineUnchecked(void* unit) noexcept {
-    __try {
-        if (Catalog == nullptr
-                || GetUnitId == nullptr
-                || GetUnitMode == nullptr
-                || GetUnitMode(unit) != ObjectModeNeutral) {
-            return;
-        }
-        AutomapPoiKind kind{};
-        if (!ClassifyObject(ReadNativeUnitClassId(unit), kind)
-                || kind != AutomapPoiKind::ShrineIcon) {
-            return;
-        }
-        const auto unitId = GetUnitId(unit);
-        if (unitId == UINT32_MAX) return;
-        const auto now = static_cast<std::uint64_t>(GetTickCount64());
-        std::size_t oldestIndex{};
-        auto oldestTick = (std::numeric_limits<std::uint64_t>::max)();
-        for (std::size_t index = 0U;
-                index < VisibleNativeShrineCount;
-                ++index) {
-            auto& visible = VisibleNativeShrines[index];
-            if (visible.unitId == unitId) {
-                visible.observedTick = now;
+    if (!RuffnecKk::SehCall([&] {
+            if (Catalog == nullptr
+                    || GetUnitId == nullptr
+                    || GetUnitMode == nullptr
+                    || GetUnitMode(unit) != ObjectModeNeutral) {
                 return;
             }
-            if (visible.observedTick < oldestTick) {
-                oldestTick = visible.observedTick;
-                oldestIndex = index;
+            AutomapPoiKind kind{};
+            if (!ClassifyObject(ReadNativeUnitClassId(unit), kind)
+                    || kind != AutomapPoiKind::ShrineIcon) {
+                return;
             }
-        }
-        if (VisibleNativeShrineCount < VisibleNativeShrines.size()) {
-            VisibleNativeShrines[VisibleNativeShrineCount++] = {
-                .unitId = unitId,
-                .observedTick = now,
-            };
-        } else {
-            VisibleNativeShrines[oldestIndex] = {
-                .unitId = unitId,
-                .observedTick = now,
-            };
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            const auto unitId = GetUnitId(unit);
+            if (unitId == UINT32_MAX) return;
+            const auto now = static_cast<std::uint64_t>(GetTickCount64());
+            std::size_t oldestIndex{};
+            auto oldestTick = (std::numeric_limits<std::uint64_t>::max)();
+            for (std::size_t index = 0U;
+                    index < VisibleNativeShrineCount;
+                    ++index) {
+                auto& visible = VisibleNativeShrines[index];
+                if (visible.unitId == unitId) {
+                    visible.observedTick = now;
+                    return;
+                }
+                if (visible.observedTick < oldestTick) {
+                    oldestTick = visible.observedTick;
+                    oldestIndex = index;
+                }
+            }
+            if (VisibleNativeShrineCount < VisibleNativeShrines.size()) {
+                VisibleNativeShrines[VisibleNativeShrineCount++] = {
+                    .unitId = unitId,
+                    .observedTick = now,
+                };
+            } else {
+                VisibleNativeShrines[oldestIndex] = {
+                    .unitId = unitId,
+                    .observedTick = now,
+                };
+            }
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
     }
 }

@@ -10,6 +10,8 @@
 
 #include <windows.h>
 
+#include <RuffnecKk/seh_call.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -343,42 +345,44 @@ void RememberFailedRequestLocked(const RequestKey& key) noexcept {
         const void* levelPointer,
         NativeLevelWitness& output) noexcept -> bool {
     output = {};
-    __try {
-        const auto* const level = static_cast<const std::uint8_t*>(
-            levelPointer);
-        output.originSubtileX =
-            *reinterpret_cast<const std::int32_t*>(
-                level + LevelPositionXOffset) * SubtilesPerGameTile;
-        output.originSubtileY =
-            *reinterpret_cast<const std::int32_t*>(
-                level + LevelPositionYOffset) * SubtilesPerGameTile;
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            const auto* const level = static_cast<const std::uint8_t*>(
+                levelPointer);
+            output.originSubtileX =
+                *reinterpret_cast<const std::int32_t*>(
+                    level + LevelPositionXOffset) * SubtilesPerGameTile;
+            output.originSubtileY =
+                *reinterpret_cast<const std::int32_t*>(
+                    level + LevelPositionYOffset) * SubtilesPerGameTile;
 
-        auto* room = *reinterpret_cast<std::uint8_t* const*>(
-            level + LevelFirstRoomOffset);
-        while (room != nullptr && output.roomCount < output.rooms.size()) {
-            const RoomRectangle rectangle{
-                .x = *reinterpret_cast<const std::int32_t*>(
-                    room + DrlgRoomTileXOffset),
-                .y = *reinterpret_cast<const std::int32_t*>(
-                    room + DrlgRoomTileYOffset),
-                .width = *reinterpret_cast<const std::int32_t*>(
-                    room + DrlgRoomWidthOffset),
-                .height = *reinterpret_cast<const std::int32_t*>(
-                    room + DrlgRoomHeightOffset),
-            };
-            if (rectangle.x < 0 || rectangle.y < 0
-                || rectangle.width <= 0 || rectangle.height <= 0) {
-                return false;
+            auto* room = *reinterpret_cast<std::uint8_t* const*>(
+                level + LevelFirstRoomOffset);
+            while (room != nullptr && output.roomCount < output.rooms.size()) {
+                const RoomRectangle rectangle{
+                    .x = *reinterpret_cast<const std::int32_t*>(
+                        room + DrlgRoomTileXOffset),
+                    .y = *reinterpret_cast<const std::int32_t*>(
+                        room + DrlgRoomTileYOffset),
+                    .width = *reinterpret_cast<const std::int32_t*>(
+                        room + DrlgRoomWidthOffset),
+                    .height = *reinterpret_cast<const std::int32_t*>(
+                        room + DrlgRoomHeightOffset),
+                };
+                if (rectangle.x < 0 || rectangle.y < 0
+                    || rectangle.width <= 0 || rectangle.height <= 0) {
+                    { sehResult = false; return; }
+                }
+                output.rooms[output.roomCount++] = rectangle;
+                room = *reinterpret_cast<std::uint8_t* const*>(
+                    room + DrlgRoomNextOffset);
             }
-            output.rooms[output.roomCount++] = rectangle;
-            room = *reinterpret_cast<std::uint8_t* const*>(
-                room + DrlgRoomNextOffset);
-        }
-        return room == nullptr && output.roomCount != 0U;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+            { sehResult = room == nullptr && output.roomCount != 0U; return; }
+        })) {
         output = {};
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto CaptureRequest(

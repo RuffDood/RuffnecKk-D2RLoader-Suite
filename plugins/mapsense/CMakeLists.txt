@@ -268,7 +268,7 @@ if(BUILD_TESTING)
         WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
         RUFFNECKK_MAPSENSE_ENABLE_GPS_COLLISION_PROBE=0)
     target_link_libraries(ruffneckk_mapsense_gps_collision_probe_tests PRIVATE
-        D2RLPlugin::D2RLPlugin bcrypt)
+        D2RLPlugin::D2RLPlugin RuffnecKk::SehCall bcrypt)
     if(MSVC)
         target_compile_options(ruffneckk_mapsense_gps_collision_probe_tests PRIVATE
             /W4 /permissive- /EHsc /utf-8

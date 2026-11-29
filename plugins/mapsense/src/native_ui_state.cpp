@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <RuffnecKk/seh_call.hpp>
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -117,18 +119,17 @@ auto RefreshNativeUiPanelVisibilityOnUiThread() noexcept -> bool {
     }
 
     bool visible{};
-    __try {
-        for (const auto* const name : QuestPanelNames) {
-            auto* const panel = FindTopLevelPanel(name);
-            if (panel != nullptr
-                && *(static_cast<const volatile std::uint8_t*>(panel)
-                    + WidgetVisibleOffset) != 0U) {
-                visible = true;
-                break;
+    if (!RuffnecKk::SehCall([&] {
+            for (const auto* const name : QuestPanelNames) {
+                auto* const panel = FindTopLevelPanel(name);
+                if (panel != nullptr
+                    && *(static_cast<const volatile std::uint8_t*>(panel)
+                        + WidgetVisibleOffset) != 0U) {
+                    visible = true;
+                    break;
+                }
             }
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+        })) {
         QuestVisibilityKnown.store(false, std::memory_order_release);
         QuestPanelVisible.store(false, std::memory_order_release);
         QuestVisibilityTick.store(0U, std::memory_order_release);
@@ -164,19 +165,21 @@ auto AcquireNativeUiStateStatus(
     }
 
     std::array<std::uint8_t, NativeUiStateCount> states{};
-    __try {
-        for (std::size_t state = 0U; state < states.size(); ++state) {
-            states[state] = UiStateTable[state];
-            if (states[state] > 1U) {
-                ReadFailures.fetch_add(1U, std::memory_order_relaxed);
-                return false;
+    bool statesValid = true;
+    if (!RuffnecKk::SehCall([&] {
+            for (std::size_t state = 0U; state < states.size(); ++state) {
+                states[state] = UiStateTable[state];
+                if (states[state] > 1U) {
+                    ReadFailures.fetch_add(1U, std::memory_order_relaxed);
+                    statesValid = false;
+                    return;
+                }
             }
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+        })) {
         ReadFailures.fetch_add(1U, std::memory_order_relaxed);
         return false;
     }
+    if (!statesValid) return false;
 
     const auto nativeActiveMask = NativeUiStateMask(states);
     const auto currentTick = static_cast<std::uint64_t>(GetTickCount64());

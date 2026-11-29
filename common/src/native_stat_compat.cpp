@@ -1,4 +1,5 @@
 #include <RuffnecKk/native_stat_compat.hpp>
+#include <RuffnecKk/seh_call.hpp>
 
 #include <windows.h>
 
@@ -285,12 +286,9 @@ template <typename Value>
         if (cursor < region || region > (std::numeric_limits<std::uintptr_t>::max)() - information.RegionSize) return false;
         cursor = (std::min)(end, region + information.RegionSize);
     }
-    __try {
+    return RuffnecKk::SehCall([&] {
         std::memcpy(output, reinterpret_cast<const void*>(address), size);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 [[nodiscard]] auto ImageRange(std::uintptr_t base, AddressRange& range) noexcept -> bool {
@@ -313,16 +311,21 @@ template <typename Value>
     if (functionSize == 0 || functionSize > (std::numeric_limits<std::uint32_t>::max)() - functionRva) return false;
     std::uintptr_t functionAddress{};
     if (!At(imageBase, functionRva, functionAddress)) return false;
-    __try {
-        DWORD64 resolvedBase{};
-        const auto* entry = RtlLookupFunctionEntry(static_cast<DWORD64>(functionAddress), &resolvedBase, nullptr);
-        if (!hasUnwind) return entry == nullptr;
-        return entry != nullptr && resolvedBase == imageBase && entry->BeginAddress == functionRva
-            && entry->EndAddress == functionRva + static_cast<std::uint32_t>(functionSize)
-            && entry->UnwindData == unwindRva;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool valid{};
+    if (!RuffnecKk::SehCall([&] {
+            DWORD64 resolvedBase{};
+            const auto* entry = RtlLookupFunctionEntry(static_cast<DWORD64>(functionAddress), &resolvedBase, nullptr);
+            if (!hasUnwind) {
+                valid = entry == nullptr;
+                return;
+            }
+            valid = entry != nullptr && resolvedBase == imageBase && entry->BeginAddress == functionRva
+                && entry->EndAddress == functionRva + static_cast<std::uint32_t>(functionSize)
+                && entry->UnwindData == unwindRva;
+        })) {
         return false;
     }
+    return valid;
 }
 
 [[nodiscard]] auto ValidateCurrentExecutable(void*, std::uintptr_t address) noexcept -> bool {

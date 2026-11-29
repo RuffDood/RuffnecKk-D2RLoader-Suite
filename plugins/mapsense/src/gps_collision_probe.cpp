@@ -3,6 +3,8 @@
 #include <D2RLPlugin/api.h>
 
 #include <windows.h>
+
+#include <RuffnecKk/seh_call.hpp>
 #include <bcrypt.h>
 
 #include <algorithm>
@@ -90,22 +92,16 @@ std::atomic<NativeGridFn> FreeGrid{};
 // access faults from crossing C++ objects that require stack unwinding.
 [[nodiscard]] auto CopyNativeMemory(
         void* destination, const void* source, std::size_t size) noexcept -> bool {
-    __try {
+    return RuffnecKk::SehCall([&] {
         std::memcpy(destination, source, size);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 [[nodiscard]] auto InvokeNativeGrid(
         GpsCollisionProbeGridFn function, void* room) noexcept -> bool {
-    __try {
+    return RuffnecKk::SehCall([&] {
         function(room);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+    });
 }
 
 struct NativeCollisionGridView final {

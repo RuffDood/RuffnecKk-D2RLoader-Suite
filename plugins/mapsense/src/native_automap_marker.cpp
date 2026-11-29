@@ -15,6 +15,8 @@
 
 #include <windows.h>
 
+#include <RuffnecKk/seh_call.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -382,59 +384,62 @@ auto IsRecent(
         void* player,
         std::int32_t& levelId,
         bool& inTown) noexcept -> bool {
-    __try {
-        if (!IsAlignedPointer(player)) return false;
-        if (GetUnitRoom == nullptr || GetDrlgRoomLevelId == nullptr
-            || IsRoomInTown == nullptr) {
-            return false;
-        }
-        auto* const activeRoom = static_cast<std::uint8_t*>(
-            GetUnitRoom(player));
-        if (!IsAlignedPointer(activeRoom)) return false;
-        auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
-            activeRoom + ActiveRoomDrlgRoomOffset);
-        if (!IsAlignedPointer(drlgRoom)) return false;
-        const auto candidate = GetDrlgRoomLevelId(drlgRoom);
-        if (candidate <= 0 || candidate > MaximumSupportedLevelId) {
-            return false;
-        }
-        levelId = candidate;
-        inTown = IsRoomInTown(activeRoom) != 0;
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (!IsAlignedPointer(player)) { sehResult = false; return; }
+            if (GetUnitRoom == nullptr || GetDrlgRoomLevelId == nullptr
+                || IsRoomInTown == nullptr) {
+                { sehResult = false; return; }
+            }
+            auto* const activeRoom = static_cast<std::uint8_t*>(
+                GetUnitRoom(player));
+            if (!IsAlignedPointer(activeRoom)) { sehResult = false; return; }
+            auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
+                activeRoom + ActiveRoomDrlgRoomOffset);
+            if (!IsAlignedPointer(drlgRoom)) { sehResult = false; return; }
+            const auto candidate = GetDrlgRoomLevelId(drlgRoom);
+            if (candidate <= 0 || candidate > MaximumSupportedLevelId) {
+                { sehResult = false; return; }
+            }
+            levelId = candidate;
+            inTown = IsRoomInTown(activeRoom) != 0;
+            { sehResult = true; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] __declspec(noinline) auto TryReadNavigationPlayerSubtile(
         void* player,
         NavigationNativePoint& output) noexcept -> bool {
-    __try {
-        if (!IsAlignedPointer(player) || GetDynamicPath == nullptr
-            || PathGetX == nullptr || PathGetY == nullptr) {
-            return false;
-        }
-        // The admitted accessors own the dynamic-path world-subtile contract
-        // (+0x02/+0x06); do not substitute static-path field offsets here.
-        void* const playerPath = GetDynamicPath(player);
-        if (!IsAlignedPointer(playerPath)) return false;
-        const auto playerSubtileX = PathGetX(playerPath);
-        const auto playerSubtileY = PathGetY(playerPath);
-        constexpr auto MaximumPathCoordinate = static_cast<std::int32_t>(
-            (std::numeric_limits<std::uint16_t>::max)());
-        if (playerSubtileX < 0 || playerSubtileX > MaximumPathCoordinate
-            || playerSubtileY < 0 || playerSubtileY > MaximumPathCoordinate) {
-            return false;
-        }
-        output = {
-            .x = playerSubtileX,
-            .y = playerSubtileY,
-        };
-        return true;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (!IsAlignedPointer(player) || GetDynamicPath == nullptr
+                || PathGetX == nullptr || PathGetY == nullptr) {
+                { sehResult = false; return; }
+            }
+            // The admitted accessors own the dynamic-path world-subtile contract
+            // (+0x02/+0x06); do not substitute static-path field offsets here.
+            void* const playerPath = GetDynamicPath(player);
+            if (!IsAlignedPointer(playerPath)) { sehResult = false; return; }
+            const auto playerSubtileX = PathGetX(playerPath);
+            const auto playerSubtileY = PathGetY(playerPath);
+            constexpr auto MaximumPathCoordinate = static_cast<std::int32_t>(
+                (std::numeric_limits<std::uint16_t>::max)());
+            if (playerSubtileX < 0 || playerSubtileX > MaximumPathCoordinate
+                || playerSubtileY < 0 || playerSubtileY > MaximumPathCoordinate) {
+                { sehResult = false; return; }
+            }
+            output = {
+                .x = playerSubtileX,
+                .y = playerSubtileY,
+            };
+            { sehResult = true; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 auto ProjectNavigationClient(
@@ -442,28 +447,29 @@ auto ProjectNavigationClient(
         std::int32_t clientX,
         std::int32_t clientY,
         NavigationNativePoint& output) noexcept -> bool {
-    __try {
-        if (borrowedAutomapContext == nullptr
-            || ProjectClientToAutomap == nullptr) {
-            return false;
-        }
-        NativePoint projected{};
-        const auto packedClientCoordinates =
-            static_cast<std::uint64_t>(static_cast<std::uint32_t>(clientX))
-            | (static_cast<std::uint64_t>(
-                static_cast<std::uint32_t>(clientY)) << 32U);
-        if (ProjectClientToAutomap(
-                borrowedAutomapContext,
-                &projected,
-                packedClientCoordinates) != &projected) {
-            return false;
-        }
-        output = {.x = projected.x, .y = projected.y};
-        return true;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (borrowedAutomapContext == nullptr
+                || ProjectClientToAutomap == nullptr) {
+                { sehResult = false; return; }
+            }
+            NativePoint projected{};
+            const auto packedClientCoordinates =
+                static_cast<std::uint64_t>(static_cast<std::uint32_t>(clientX))
+                | (static_cast<std::uint64_t>(
+                    static_cast<std::uint32_t>(clientY)) << 32U);
+            if (ProjectClientToAutomap(
+                    borrowedAutomapContext,
+                    &projected,
+                    packedClientCoordinates) != &projected) {
+                { sehResult = false; return; }
+            }
+            output = {.x = projected.x, .y = projected.y};
+            { sehResult = true; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 void MixNavigationDiagnosticValue(
@@ -586,136 +592,137 @@ void LogNavigationProjectionDiagnostic(
 }
 
 [[nodiscard]] auto TryGetLocalPlayerPass(void* unit) noexcept -> void* {
-    __try {
-        if (unit == nullptr || GetLocalDataContext == nullptr
-            || GetLocalPlayer == nullptr) {
-            return nullptr;
-        }
-        const auto localDataContext = GetLocalDataContext();
-        if (localDataContext < 0 || localDataContext >= 8) return nullptr;
-        void* const player = GetLocalPlayer(localDataContext);
-        return player == unit ? player : nullptr;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+    void* sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (unit == nullptr || GetLocalDataContext == nullptr
+                || GetLocalPlayer == nullptr) {
+                { sehResult = nullptr; return; }
+            }
+            const auto localDataContext = GetLocalDataContext();
+            if (localDataContext < 0 || localDataContext >= 8) { sehResult = nullptr; return; }
+            void* const player = GetLocalPlayer(localDataContext);
+            { sehResult = player == unit ? player : nullptr; return; }
+        })) {
         return nullptr;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto IsObservedLocalPlayerAlive(void* player) noexcept -> bool {
-    __try {
-        return player != nullptr && GetUnitMode != nullptr
-            && Detail::IsLocalPlayerAliveMode(GetUnitMode(player));
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            { sehResult = player != nullptr && GetUnitMode != nullptr
+                && Detail::IsLocalPlayerAliveMode(GetUnitMode(player)); return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 void ObserveNavigationPlayerPass(
         void* player,
         void* automapContext) noexcept {
     NativeNavigationObservationAttempts.fetch_add(1U, std::memory_order_relaxed);
-    __try {
-        if (player == nullptr || automapContext == nullptr
-            || GetNativeHeight == nullptr || GetNativeWidth == nullptr
-            || GetUnitClientX == nullptr || GetUnitClientY == nullptr
-            || ProjectClientToAutomap == nullptr) {
-            NativeNavigationMissingDependencies.fetch_add(
-                1U, std::memory_order_relaxed);
-            return;
-        }
+    if (!RuffnecKk::SehCall([&] {
+            if (player == nullptr || automapContext == nullptr
+                || GetNativeHeight == nullptr || GetNativeWidth == nullptr
+                || GetUnitClientX == nullptr || GetUnitClientY == nullptr
+                || ProjectClientToAutomap == nullptr) {
+                NativeNavigationMissingDependencies.fetch_add(
+                    1U, std::memory_order_relaxed);
+                return;
+            }
 
-        std::int32_t currentLevelId{UnknownNavigationLevelId};
-        bool inTown{};
-        if (!TryReadCurrentLevelId(player, currentLevelId, inTown)) {
-            NativeNavigationLevelReadFailures.fetch_add(
-                1U, std::memory_order_relaxed);
-            return;
-        }
+            std::int32_t currentLevelId{UnknownNavigationLevelId};
+            bool inTown{};
+            if (!TryReadCurrentLevelId(player, currentLevelId, inTown)) {
+                NativeNavigationLevelReadFailures.fetch_add(
+                    1U, std::memory_order_relaxed);
+                return;
+            }
 
-        const auto nativeWidth = GetNativeWidth();
-        const auto nativeHeight = GetNativeHeight();
-        if (nativeWidth <= 0 || nativeHeight <= 0
-            || nativeWidth > 32768 || nativeHeight > 32768) {
-            NativeNavigationViewportFailures.fetch_add(
-                1U, std::memory_order_relaxed);
-        }
-        // Player-origin observation is independent of valid render dimensions.
-        // The engine and downstream viewport/POI consumers reject dimensions
-        // where their own projection work requires them.
-        const auto* const contextBytes = static_cast<const std::uint8_t*>(
-            automapContext);
-        const auto* const diagnosticContext = DiagnosticContext;
-        const auto playerClientX = GetUnitClientX(player);
-        const auto playerClientY = GetUnitClientY(player);
-        NavigationNativePoint playerSubtile{};
-        const bool hasPlayerSubtile = TryReadNavigationPlayerSubtile(
-            player, playerSubtile);
-        const NavigationAutomapPass pass{
-            .currentLevelId = currentLevelId,
-            .inTown = inTown,
-            .playerClientX = playerClientX,
-            .playerClientY = playerClientY,
-            .hasPlayerSubtile = hasPlayerSubtile,
-            .playerSubtile = playerSubtile,
-            .nativeWidth = nativeWidth,
-            .nativeHeight = nativeHeight,
-            .clipLeft = *reinterpret_cast<const std::int32_t*>(
-                contextBytes + AutomapClipLeftOffset),
-            .clipTop = *reinterpret_cast<const std::int32_t*>(
-                contextBytes + AutomapClipTopOffset),
-            .clipWidth = *reinterpret_cast<const std::int32_t*>(
-                contextBytes + AutomapClipWidthOffset),
-            .clipHeight = *reinterpret_cast<const std::int32_t*>(
-                contextBytes + AutomapClipHeightOffset),
-            .projectClient = ProjectNavigationClient,
-            .borrowedAutomapContext = automapContext,
-            .diagnostic = diagnosticContext != nullptr
-                ? LogNavigationProjectionDiagnostic
-                : nullptr,
-            .diagnosticUserData = const_cast<D2RL::PluginContext*>(
-                diagnosticContext),
-        };
-        NativeAutomapViewportSnapshot viewport{
-            .nativeWidth = pass.nativeWidth,
-            .nativeHeight = pass.nativeHeight,
-            .clipLeft = pass.clipLeft,
-            .clipTop = pass.clipTop,
-            .clipWidth = pass.clipWidth,
-            .clipHeight = pass.clipHeight,
-            .observedTick = static_cast<std::uint64_t>(GetTickCount64()),
-            .epoch = Epoch.load(std::memory_order_acquire),
-        };
-        NativeAutomapClipBounds clipBounds{};
-        if (TryResolveNativeAutomapClipBounds(viewport, clipBounds)
-            && !NativeAutomapViewportLock.test_and_set(
-                std::memory_order_acquire)) {
-            PublishedNativeAutomapViewport = viewport;
-            NativeAutomapViewportLock.clear(std::memory_order_release);
-        }
-        RunNativeAutomapObservation(pass, [&]() noexcept {
-            const auto observation = ObserveNavigationAutomapPass(pass);
-            ObserveNativeAutomapPoiPass(NativeAutomapPoiPass{
+            const auto nativeWidth = GetNativeWidth();
+            const auto nativeHeight = GetNativeHeight();
+            if (nativeWidth <= 0 || nativeHeight <= 0
+                || nativeWidth > 32768 || nativeHeight > 32768) {
+                NativeNavigationViewportFailures.fetch_add(
+                    1U, std::memory_order_relaxed);
+            }
+            // Player-origin observation is independent of valid render dimensions.
+            // The engine and downstream viewport/POI consumers reject dimensions
+            // where their own projection work requires them.
+            const auto* const contextBytes = static_cast<const std::uint8_t*>(
+                automapContext);
+            const auto* const diagnosticContext = DiagnosticContext;
+            const auto playerClientX = GetUnitClientX(player);
+            const auto playerClientY = GetUnitClientY(player);
+            NavigationNativePoint playerSubtile{};
+            const bool hasPlayerSubtile = TryReadNavigationPlayerSubtile(
+                player, playerSubtile);
+            const NavigationAutomapPass pass{
                 .currentLevelId = currentLevelId,
                 .inTown = inTown,
-                .playerClientX = pass.playerClientX,
-                .playerClientY = pass.playerClientY,
+                .playerClientX = playerClientX,
+                .playerClientY = playerClientY,
+                .hasPlayerSubtile = hasPlayerSubtile,
+                .playerSubtile = playerSubtile,
                 .nativeWidth = nativeWidth,
                 .nativeHeight = nativeHeight,
+                .clipLeft = *reinterpret_cast<const std::int32_t*>(
+                    contextBytes + AutomapClipLeftOffset),
+                .clipTop = *reinterpret_cast<const std::int32_t*>(
+                    contextBytes + AutomapClipTopOffset),
+                .clipWidth = *reinterpret_cast<const std::int32_t*>(
+                    contextBytes + AutomapClipWidthOffset),
+                .clipHeight = *reinterpret_cast<const std::int32_t*>(
+                    contextBytes + AutomapClipHeightOffset),
+                .projectClient = ProjectNavigationClient,
+                .borrowedAutomapContext = automapContext,
+                .diagnostic = diagnosticContext != nullptr
+                    ? LogNavigationProjectionDiagnostic
+                    : nullptr,
+                .diagnosticUserData = const_cast<D2RL::PluginContext*>(
+                    diagnosticContext),
+            };
+            NativeAutomapViewportSnapshot viewport{
+                .nativeWidth = pass.nativeWidth,
+                .nativeHeight = pass.nativeHeight,
                 .clipLeft = pass.clipLeft,
                 .clipTop = pass.clipTop,
                 .clipWidth = pass.clipWidth,
                 .clipHeight = pass.clipHeight,
-                .projectClient = pass.projectClient,
-                .borrowedAutomapContext = automapContext,
-            });
-            return observation;
-        }, LevelObservedCallback.load(std::memory_order_acquire),
-            LevelObservedUserData.load(std::memory_order_acquire));
-        NativeNavigationCoordinatedPasses.fetch_add(
-            1U, std::memory_order_relaxed);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+                .observedTick = static_cast<std::uint64_t>(GetTickCount64()),
+                .epoch = Epoch.load(std::memory_order_acquire),
+            };
+            NativeAutomapClipBounds clipBounds{};
+            if (TryResolveNativeAutomapClipBounds(viewport, clipBounds)
+                && !NativeAutomapViewportLock.test_and_set(
+                    std::memory_order_acquire)) {
+                PublishedNativeAutomapViewport = viewport;
+                NativeAutomapViewportLock.clear(std::memory_order_release);
+            }
+            RunNativeAutomapObservation(pass, [&]() noexcept {
+                const auto observation = ObserveNavigationAutomapPass(pass);
+                ObserveNativeAutomapPoiPass(NativeAutomapPoiPass{
+                    .currentLevelId = currentLevelId,
+                    .inTown = inTown,
+                    .playerClientX = pass.playerClientX,
+                    .playerClientY = pass.playerClientY,
+                    .nativeWidth = nativeWidth,
+                    .nativeHeight = nativeHeight,
+                    .clipLeft = pass.clipLeft,
+                    .clipTop = pass.clipTop,
+                    .clipWidth = pass.clipWidth,
+                    .clipHeight = pass.clipHeight,
+                    .projectClient = pass.projectClient,
+                    .borrowedAutomapContext = automapContext,
+                });
+                return observation;
+            }, LevelObservedCallback.load(std::memory_order_acquire),
+                LevelObservedUserData.load(std::memory_order_acquire));
+            NativeNavigationCoordinatedPasses.fetch_add(
+                1U, std::memory_order_relaxed);
+        })) {
         // Navigation is an optional observer. A bad transient native object
         // suppresses this pulse without affecting D2R or monster markers.
         NativeNavigationFaults.fetch_add(1U, std::memory_order_relaxed);
@@ -828,79 +835,80 @@ constexpr auto NextObservationState(std::uint64_t state) noexcept
         std::uint64_t currentTick,
         std::uint64_t epoch,
         MonsterScanContext& output) noexcept -> bool {
-    __try {
-        if (!IsAlignedPointer(player) || automapContext == nullptr
-            || GetNativeHeight == nullptr || GetNativeWidth == nullptr
-            || GetDynamicPath == nullptr || PathGetX == nullptr
-            || PathGetY == nullptr || GetUnitDataContext == nullptr
-            || GetDataTablesForContext == nullptr) {
-            return false;
-        }
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (!IsAlignedPointer(player) || automapContext == nullptr
+                || GetNativeHeight == nullptr || GetNativeWidth == nullptr
+                || GetDynamicPath == nullptr || PathGetX == nullptr
+                || PathGetY == nullptr || GetUnitDataContext == nullptr
+                || GetDataTablesForContext == nullptr) {
+                { sehResult = false; return; }
+            }
 
-        const auto dataContext = GetUnitDataContext(player);
-        if (dataContext >= Detail::NativeDataContextCount) return false;
-        const auto* const dataTables = GetDataTablesForContext(dataContext);
-        if (!IsAlignedPointer(dataTables)) return false;
-        const auto monStatsRecordCount =
-            *reinterpret_cast<const std::uint64_t*>(
-                dataTables + DataTablesMonStatsCountOffset);
-        if (monStatsRecordCount == 0U
-            || monStatsRecordCount
-                > Detail::MaximumMonStatsRecordCount) {
-            return false;
-        }
+            const auto dataContext = GetUnitDataContext(player);
+            if (dataContext >= Detail::NativeDataContextCount) { sehResult = false; return; }
+            const auto* const dataTables = GetDataTablesForContext(dataContext);
+            if (!IsAlignedPointer(dataTables)) { sehResult = false; return; }
+            const auto monStatsRecordCount =
+                *reinterpret_cast<const std::uint64_t*>(
+                    dataTables + DataTablesMonStatsCountOffset);
+            if (monStatsRecordCount == 0U
+                || monStatsRecordCount
+                    > Detail::MaximumMonStatsRecordCount) {
+                { sehResult = false; return; }
+            }
 
-        void* const playerPath = GetDynamicPath(player);
-        if (!IsAlignedPointer(playerPath)) return false;
-        const auto playerSubtileX = PathGetX(playerPath);
-        const auto playerSubtileY = PathGetY(playerPath);
-        constexpr auto MaximumPathCoordinate = static_cast<std::int32_t>(
-            (std::numeric_limits<std::uint16_t>::max)());
-        if (playerSubtileX < 0 || playerSubtileX > MaximumPathCoordinate
-            || playerSubtileY < 0 || playerSubtileY > MaximumPathCoordinate) {
-            return false;
-        }
+            void* const playerPath = GetDynamicPath(player);
+            if (!IsAlignedPointer(playerPath)) { sehResult = false; return; }
+            const auto playerSubtileX = PathGetX(playerPath);
+            const auto playerSubtileY = PathGetY(playerPath);
+            constexpr auto MaximumPathCoordinate = static_cast<std::int32_t>(
+                (std::numeric_limits<std::uint16_t>::max)());
+            if (playerSubtileX < 0 || playerSubtileX > MaximumPathCoordinate
+                || playerSubtileY < 0 || playerSubtileY > MaximumPathCoordinate) {
+                { sehResult = false; return; }
+            }
 
-        const auto nativeWidth = GetNativeWidth();
-        const auto nativeHeight = GetNativeHeight();
-        if (nativeWidth <= 0 || nativeHeight <= 0
-            || nativeWidth > 32768 || nativeHeight > 32768) {
-            return false;
-        }
+            const auto nativeWidth = GetNativeWidth();
+            const auto nativeHeight = GetNativeHeight();
+            if (nativeWidth <= 0 || nativeHeight <= 0
+                || nativeWidth > 32768 || nativeHeight > 32768) {
+                { sehResult = false; return; }
+            }
 
-        const auto* const contextBytes = static_cast<const std::uint8_t*>(
-            automapContext);
-        const auto clipLeft = *reinterpret_cast<const std::int32_t*>(
-            contextBytes + AutomapClipLeftOffset);
-        const auto clipTop = *reinterpret_cast<const std::int32_t*>(
-            contextBytes + AutomapClipTopOffset);
-        const auto clipWidth = *reinterpret_cast<const std::int32_t*>(
-            contextBytes + AutomapClipWidthOffset);
-        const auto clipHeight = *reinterpret_cast<const std::int32_t*>(
-            contextBytes + AutomapClipHeightOffset);
-        if (clipWidth <= 0 || clipHeight <= 0) return false;
+            const auto* const contextBytes = static_cast<const std::uint8_t*>(
+                automapContext);
+            const auto clipLeft = *reinterpret_cast<const std::int32_t*>(
+                contextBytes + AutomapClipLeftOffset);
+            const auto clipTop = *reinterpret_cast<const std::int32_t*>(
+                contextBytes + AutomapClipTopOffset);
+            const auto clipWidth = *reinterpret_cast<const std::int32_t*>(
+                contextBytes + AutomapClipWidthOffset);
+            const auto clipHeight = *reinterpret_cast<const std::int32_t*>(
+                contextBytes + AutomapClipHeightOffset);
+            if (clipWidth <= 0 || clipHeight <= 0) { sehResult = false; return; }
 
-        output = {
-            .automapContext = automapContext,
-            .monStatsRecordCount = monStatsRecordCount,
-            .playerSubtileX = static_cast<std::uint16_t>(playerSubtileX),
-            .playerSubtileY = static_cast<std::uint16_t>(playerSubtileY),
-            .dataContext = dataContext,
-            .nativeWidth = nativeWidth,
-            .nativeHeight = nativeHeight,
-            .clipLeft = clipLeft,
-            .clipTop = clipTop,
-            .clipWidth = clipWidth,
-            .clipHeight = clipHeight,
-            .currentTick = currentTick,
-            .epoch = epoch,
-        };
-        return true;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            output = {
+                .automapContext = automapContext,
+                .monStatsRecordCount = monStatsRecordCount,
+                .playerSubtileX = static_cast<std::uint16_t>(playerSubtileX),
+                .playerSubtileY = static_cast<std::uint16_t>(playerSubtileY),
+                .dataContext = dataContext,
+                .nativeWidth = nativeWidth,
+                .nativeHeight = nativeHeight,
+                .clipLeft = clipLeft,
+                .clipTop = clipTop,
+                .clipWidth = clipWidth,
+                .clipHeight = clipHeight,
+                .currentTick = currentTick,
+                .epoch = epoch,
+            };
+            { sehResult = true; return; }
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
         return false;
     }
+    return sehResult;
 }
 
 void RecordRefreshDistanceBand(
@@ -934,231 +942,233 @@ auto DiscoverTrackedMonster(
         void* unit,
         const MonsterScanContext& scan,
         TrackedMonster& tracked) noexcept -> bool {
-    __try {
-        if (!IsAlignedPointer(unit)
-            || !UnitStatAdapter.IsBound(
-                RuffnecKk::NativeStatCompat::Helper::GetUnitStat)
-            || !UnitStatAdapter.IsBound(
-                RuffnecKk::NativeStatCompat::Helper::GetUnitAlignment)
-            || GetUnitId == nullptr
-            || GetUnitDataContext == nullptr || GetUnitMode == nullptr
-            || GetDynamicPath == nullptr
-            || PathGetX == nullptr || PathGetY == nullptr
-            || GetMonStatsRecord == nullptr) {
-            return false;
-        }
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (!IsAlignedPointer(unit)
+                || !UnitStatAdapter.IsBound(
+                    RuffnecKk::NativeStatCompat::Helper::GetUnitStat)
+                || !UnitStatAdapter.IsBound(
+                    RuffnecKk::NativeStatCompat::Helper::GetUnitAlignment)
+                || GetUnitId == nullptr
+                || GetUnitDataContext == nullptr || GetUnitMode == nullptr
+                || GetDynamicPath == nullptr
+                || PathGetX == nullptr || PathGetY == nullptr
+                || GetMonStatsRecord == nullptr) {
+                { sehResult = false; return; }
+            }
 
-        UnitsObserved.fetch_add(1U, std::memory_order_relaxed);
-        auto* const unitBytes = static_cast<std::uint8_t*>(unit);
-        if (*reinterpret_cast<const std::uint32_t*>(
-                unitBytes + UnitTypeOffset) != UnitMonster) {
-            return false;
-        }
-        MonstersObserved.fetch_add(1U, std::memory_order_relaxed);
+            UnitsObserved.fetch_add(1U, std::memory_order_relaxed);
+            auto* const unitBytes = static_cast<std::uint8_t*>(unit);
+            if (*reinterpret_cast<const std::uint32_t*>(
+                    unitBytes + UnitTypeOffset) != UnitMonster) {
+                { sehResult = false; return; }
+            }
+            MonstersObserved.fetch_add(1U, std::memory_order_relaxed);
 
-        const auto mode = GetUnitMode(unit);
-        if (mode == MonsterModeDeath || mode == MonsterModeDead) {
-            ModeRejected.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
+            const auto mode = GetUnitMode(unit);
+            if (mode == MonsterModeDeath || mode == MonsterModeDead) {
+                ModeRejected.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
 
-        // UnitMonster also covers mercenaries and asynchronous ambient actors.
-        // D2R's native automap rejects those actors before consulting MonStats.
-        const auto unitFlags = *reinterpret_cast<const std::uint32_t*>(
-            unitBytes + UnitFlagsOffset);
-        if (!Detail::IsEnemyMarkerUnitEligible(unitFlags)) {
-            UnitFlagRejected.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
+            // UnitMonster also covers mercenaries and asynchronous ambient actors.
+            // D2R's native automap rejects those actors before consulting MonStats.
+            const auto unitFlags = *reinterpret_cast<const std::uint32_t*>(
+                unitBytes + UnitFlagsOffset);
+            if (!Detail::IsEnemyMarkerUnitEligible(unitFlags)) {
+                UnitFlagRejected.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
 
-        const auto classId = ReadNativeUnitClassId(unit);
-        const auto unitDataContext = GetUnitDataContext(unit);
-        if (!Detail::IsMonStatsLookupSafe(
+            const auto classId = ReadNativeUnitClassId(unit);
+            const auto unitDataContext = GetUnitDataContext(unit);
+            if (!Detail::IsMonStatsLookupSafe(
+                    scan.dataContext,
+                    unitDataContext,
+                    classId,
+                    scan.monStatsRecordCount)) {
+                MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            const auto* const monStats = GetMonStatsRecord(
                 scan.dataContext,
-                unitDataContext,
-                classId,
-                scan.monStatsRecordCount)) {
-            MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        const auto* const monStats = GetMonStatsRecord(
-            scan.dataContext,
-            classId);
-        if (monStats == nullptr) {
-            MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        const auto monStatsFlags = *reinterpret_cast<const std::uint32_t*>(
-            monStats + MonStatsFlagsOffset);
-        if (!Detail::IsEnemyMarkerClassEligible(monStatsFlags)) {
-            ClassRejected.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
+                classId);
+            if (monStats == nullptr) {
+                MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            const auto monStatsFlags = *reinterpret_cast<const std::uint32_t*>(
+                monStats + MonStatsFlagsOffset);
+            if (!Detail::IsEnemyMarkerClassEligible(monStatsFlags)) {
+                ClassRejected.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
 
-        // Use the dedicated native alignment getter. Generic GetUnitStat
-        // returns zero for a missing stat, which is indistinguishable from
-        // Evil and previously admitted NPCs and scenery actors by accident.
-        if (!Detail::IsEnemyMarkerAlignmentEligible(
-                UnitStatAdapter.GetUnitAlignment(unit))) {
-            AlignmentRejected.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        HostilesObserved.fetch_add(1U, std::memory_order_relaxed);
+            // Use the dedicated native alignment getter. Generic GetUnitStat
+            // returns zero for a missing stat, which is indistinguishable from
+            // Evil and previously admitted NPCs and scenery actors by accident.
+            if (!Detail::IsEnemyMarkerAlignmentEligible(
+                    UnitStatAdapter.GetUnitAlignment(unit))) {
+                AlignmentRejected.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            HostilesObserved.fetch_add(1U, std::memory_order_relaxed);
 
-        auto* const monsterData = *reinterpret_cast<const std::uint8_t* const*>(
-            unitBytes + UnitTypeDataOffset);
-        if (monsterData == nullptr) {
-            MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        tracked.rank = Detail::ClassifyMonsterRankFlags(
-            monsterData[MonsterRankFlagsOffset]);
-        tracked.classId = classId;
-        tracked.superUniqueIndex = tracked.rank == MonsterRank::SuperUnique
-                && GetSuperUniqueIndex != nullptr
-            ? GetSuperUniqueIndex(unit)
-            : -1;
+            auto* const monsterData = *reinterpret_cast<const std::uint8_t* const*>(
+                unitBytes + UnitTypeDataOffset);
+            if (monsterData == nullptr) {
+                MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            tracked.rank = Detail::ClassifyMonsterRankFlags(
+                monsterData[MonsterRankFlagsOffset]);
+            tracked.classId = classId;
+            tracked.superUniqueIndex = tracked.rank == MonsterRank::SuperUnique
+                    && GetSuperUniqueIndex != nullptr
+                ? GetSuperUniqueIndex(unit)
+                : -1;
 
-        void* const unitPath = GetDynamicPath(unit);
-        if (!IsAlignedPointer(unitPath)) {
-            MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        const auto unitSubtileX = PathGetX(unitPath);
-        const auto unitSubtileY = PathGetY(unitPath);
-        constexpr auto MaximumPathCoordinate = static_cast<std::int32_t>(
-            (std::numeric_limits<std::uint16_t>::max)());
-        if (unitSubtileX < 0 || unitSubtileX > MaximumPathCoordinate
-            || unitSubtileY < 0 || unitSubtileY > MaximumPathCoordinate) {
-            MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        const auto distanceSquared = Detail::SquaredWorldSubtileDistance(
-            static_cast<std::uint16_t>(unitSubtileX),
-            static_cast<std::uint16_t>(unitSubtileY),
-            scan.playerSubtileX,
-            scan.playerSubtileY);
-        UpdateMaximum(MaximumHostileDistanceSquared, distanceSquared);
-        RecordHostileDistanceBand(distanceSquared);
+            void* const unitPath = GetDynamicPath(unit);
+            if (!IsAlignedPointer(unitPath)) {
+                MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            const auto unitSubtileX = PathGetX(unitPath);
+            const auto unitSubtileY = PathGetY(unitPath);
+            constexpr auto MaximumPathCoordinate = static_cast<std::int32_t>(
+                (std::numeric_limits<std::uint16_t>::max)());
+            if (unitSubtileX < 0 || unitSubtileX > MaximumPathCoordinate
+                || unitSubtileY < 0 || unitSubtileY > MaximumPathCoordinate) {
+                MetadataFaults.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            const auto distanceSquared = Detail::SquaredWorldSubtileDistance(
+                static_cast<std::uint16_t>(unitSubtileX),
+                static_cast<std::uint16_t>(unitSubtileY),
+                scan.playerSubtileX,
+                scan.playerSubtileY);
+            UpdateMaximum(MaximumHostileDistanceSquared, distanceSquared);
+            RecordHostileDistanceBand(distanceSquared);
 
-        tracked.unitId = GetUnitId(unit);
-        if (tracked.unitId == UINT32_MAX) return false;
-        if (ImmunityCollectionEnabled.load(std::memory_order_acquire)) {
-            tracked.immunityMask = Detail::BuildMonsterImmunityMask(
-                std::array<std::int32_t, 6>{
-                UnitStatAdapter.GetUnitStat(
-                    unit, PhysicalResistanceStatId, NativeBaseStatLayer),
-                UnitStatAdapter.GetUnitStat(
-                    unit, FireResistanceStatId, NativeBaseStatLayer),
-                UnitStatAdapter.GetUnitStat(
-                    unit, ColdResistanceStatId, NativeBaseStatLayer),
-                UnitStatAdapter.GetUnitStat(
-                    unit, LightningResistanceStatId, NativeBaseStatLayer),
-                UnitStatAdapter.GetUnitStat(
-                    unit, PoisonResistanceStatId, NativeBaseStatLayer),
-                UnitStatAdapter.GetUnitStat(
-                    unit, MagicResistanceStatId, NativeBaseStatLayer),
-            });
-        }
-        return true;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            tracked.unitId = GetUnitId(unit);
+            if (tracked.unitId == UINT32_MAX) { sehResult = false; return; }
+            if (ImmunityCollectionEnabled.load(std::memory_order_acquire)) {
+                tracked.immunityMask = Detail::BuildMonsterImmunityMask(
+                    std::array<std::int32_t, 6>{
+                    UnitStatAdapter.GetUnitStat(
+                        unit, PhysicalResistanceStatId, NativeBaseStatLayer),
+                    UnitStatAdapter.GetUnitStat(
+                        unit, FireResistanceStatId, NativeBaseStatLayer),
+                    UnitStatAdapter.GetUnitStat(
+                        unit, ColdResistanceStatId, NativeBaseStatLayer),
+                    UnitStatAdapter.GetUnitStat(
+                        unit, LightningResistanceStatId, NativeBaseStatLayer),
+                    UnitStatAdapter.GetUnitStat(
+                        unit, PoisonResistanceStatId, NativeBaseStatLayer),
+                    UnitStatAdapter.GetUnitStat(
+                        unit, MagicResistanceStatId, NativeBaseStatLayer),
+                });
+            }
+            { sehResult = true; return; }
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
         return false;
     }
+    return sehResult;
 }
 
 auto RefreshTrackedMonster(
         const TrackedMonster& tracked,
         const MonsterScanContext& scan,
         Candidate& candidate) noexcept -> bool {
-    __try {
-        if (GetUnitByIdAndType == nullptr || GetUnitMode == nullptr
-            || GetDynamicPath == nullptr || PathGetX == nullptr
-            || PathGetY == nullptr || GetUnitClientX == nullptr
-            || GetUnitClientY == nullptr
-            || ProjectClientToAutomap == nullptr) {
-            return false;
-        }
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (GetUnitByIdAndType == nullptr || GetUnitMode == nullptr
+                || GetDynamicPath == nullptr || PathGetX == nullptr
+                || PathGetY == nullptr || GetUnitClientX == nullptr
+                || GetUnitClientY == nullptr
+                || ProjectClientToAutomap == nullptr) {
+                { sehResult = false; return; }
+            }
 
-        void* const unit = GetUnitByIdAndType(
-            tracked.unitId,
-            UnitMonster);
-        if (!IsAlignedPointer(unit)) {
-            TrackedIdsMissing.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        TrackedIdsResolved.fetch_add(1U, std::memory_order_relaxed);
+            void* const unit = GetUnitByIdAndType(
+                tracked.unitId,
+                UnitMonster);
+            if (!IsAlignedPointer(unit)) {
+                TrackedIdsMissing.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            TrackedIdsResolved.fetch_add(1U, std::memory_order_relaxed);
 
-        const auto mode = GetUnitMode(unit);
-        if (mode == MonsterModeDeath || mode == MonsterModeDead) return false;
+            const auto mode = GetUnitMode(unit);
+            if (mode == MonsterModeDeath || mode == MonsterModeDead) { sehResult = false; return; }
 
-        void* const unitPath = GetDynamicPath(unit);
-        if (!IsAlignedPointer(unitPath)) return false;
-        const auto unitSubtileX = PathGetX(unitPath);
-        const auto unitSubtileY = PathGetY(unitPath);
-        constexpr auto MaximumPathCoordinate = static_cast<std::int32_t>(
-            (std::numeric_limits<std::uint16_t>::max)());
-        if (unitSubtileX < 0 || unitSubtileX > MaximumPathCoordinate
-            || unitSubtileY < 0 || unitSubtileY > MaximumPathCoordinate) {
-            return false;
-        }
+            void* const unitPath = GetDynamicPath(unit);
+            if (!IsAlignedPointer(unitPath)) { sehResult = false; return; }
+            const auto unitSubtileX = PathGetX(unitPath);
+            const auto unitSubtileY = PathGetY(unitPath);
+            constexpr auto MaximumPathCoordinate = static_cast<std::int32_t>(
+                (std::numeric_limits<std::uint16_t>::max)());
+            if (unitSubtileX < 0 || unitSubtileX > MaximumPathCoordinate
+                || unitSubtileY < 0 || unitSubtileY > MaximumPathCoordinate) {
+                { sehResult = false; return; }
+            }
 
-        const auto distanceSquared = Detail::SquaredWorldSubtileDistance(
-            static_cast<std::uint16_t>(unitSubtileX),
-            static_cast<std::uint16_t>(unitSubtileY),
-            scan.playerSubtileX,
-            scan.playerSubtileY);
-        const auto unitX = GetUnitClientX(unit);
-        const auto unitY = GetUnitClientY(unit);
-        NativePoint projected{};
-        const auto packedClientCoordinates =
-            static_cast<std::uint64_t>(static_cast<std::uint32_t>(unitX))
-            | (static_cast<std::uint64_t>(
-                static_cast<std::uint32_t>(unitY)) << 32U);
-        if (ProjectClientToAutomap(
-                scan.automapContext,
-                &projected,
-                packedClientCoordinates) != &projected) {
-            ProjectionRejected.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
+            const auto distanceSquared = Detail::SquaredWorldSubtileDistance(
+                static_cast<std::uint16_t>(unitSubtileX),
+                static_cast<std::uint16_t>(unitSubtileY),
+                scan.playerSubtileX,
+                scan.playerSubtileY);
+            const auto unitX = GetUnitClientX(unit);
+            const auto unitY = GetUnitClientY(unit);
+            NativePoint projected{};
+            const auto packedClientCoordinates =
+                static_cast<std::uint64_t>(static_cast<std::uint32_t>(unitX))
+                | (static_cast<std::uint64_t>(
+                    static_cast<std::uint32_t>(unitY)) << 32U);
+            if (ProjectClientToAutomap(
+                    scan.automapContext,
+                    &projected,
+                    packedClientCoordinates) != &projected) {
+                ProjectionRejected.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
 
-        if (projected.x < scan.clipLeft || projected.y < scan.clipTop
-            || static_cast<std::int64_t>(projected.x)
-                >= static_cast<std::int64_t>(scan.clipLeft) + scan.clipWidth
-            || static_cast<std::int64_t>(projected.y)
-                >= static_cast<std::int64_t>(scan.clipTop) + scan.clipHeight) {
-            NativeClipRejected.fetch_add(1U, std::memory_order_relaxed);
-            RecordRefreshDistanceBand(
-                ClipRejectedByDistanceBand,
-                distanceSquared);
-            return false;
-        }
+            if (projected.x < scan.clipLeft || projected.y < scan.clipTop
+                || static_cast<std::int64_t>(projected.x)
+                    >= static_cast<std::int64_t>(scan.clipLeft) + scan.clipWidth
+                || static_cast<std::int64_t>(projected.y)
+                    >= static_cast<std::int64_t>(scan.clipTop) + scan.clipHeight) {
+                NativeClipRejected.fetch_add(1U, std::memory_order_relaxed);
+                RecordRefreshDistanceBand(
+                    ClipRejectedByDistanceBand,
+                    distanceSquared);
+                { sehResult = false; return; }
+            }
 
-        RecordRefreshDistanceBand(AcceptedByDistanceBand, distanceSquared);
+            RecordRefreshDistanceBand(AcceptedByDistanceBand, distanceSquared);
 
-        candidate = {
-            .unitId = tracked.unitId,
-            .classId = tracked.classId,
-            .superUniqueIndex = tracked.superUniqueIndex,
-            .x = projected.x,
-            .y = projected.y,
-            .nativeWidth = scan.nativeWidth,
-            .nativeHeight = scan.nativeHeight,
-            .rank = tracked.rank,
-            .immunityMask = tracked.immunityMask,
-            .distanceSquared = distanceSquared,
-            .observedTick = scan.currentTick,
-            .epoch = scan.epoch,
-        };
-        UpdateMaximum(MaximumAcceptedDistanceSquared, distanceSquared);
-        return true;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            candidate = {
+                .unitId = tracked.unitId,
+                .classId = tracked.classId,
+                .superUniqueIndex = tracked.superUniqueIndex,
+                .x = projected.x,
+                .y = projected.y,
+                .nativeWidth = scan.nativeWidth,
+                .nativeHeight = scan.nativeHeight,
+                .rank = tracked.rank,
+                .immunityMask = tracked.immunityMask,
+                .distanceSquared = distanceSquared,
+                .observedTick = scan.currentTick,
+                .epoch = scan.epoch,
+            };
+            UpdateMaximum(MaximumAcceptedDistanceSquared, distanceSquared);
+            { sehResult = true; return; }
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
         return false;
     }
+    return sehResult;
 }
 
 auto BeginObservationFrame(
@@ -1217,64 +1227,63 @@ auto BeginObservationFrame(
 void DiscoverClientMonsterTable(const MonsterScanContext& scan) noexcept {
     const auto started = PerformanceCounterMicroseconds();
     bool complete = true;
-    __try {
-        if (Base == nullptr) return;
-        auto** const buckets = reinterpret_cast<void**>(
-            Base + ClientUnitHashTableRva + UnitHashTypeStride);
-        MonsterTableScans.fetch_add(1U, std::memory_order_relaxed);
-        DiscoveryScratch.clear();
+    if (Base == nullptr) return;
+    if (!RuffnecKk::SehCall([&] {
+            auto** const buckets = reinterpret_cast<void**>(
+                Base + ClientUnitHashTableRva + UnitHashTypeStride);
+            MonsterTableScans.fetch_add(1U, std::memory_order_relaxed);
+            DiscoveryScratch.clear();
 
-        std::size_t totalUnits{};
-        for (std::size_t bucketIndex = 0U;
-                bucketIndex < UnitHashBucketCount;
-                ++bucketIndex) {
-            MonsterBucketsVisited.fetch_add(1U, std::memory_order_relaxed);
-            void* unit = buckets[bucketIndex];
-            std::size_t bucketUnits{};
-            while (unit != nullptr) {
-                if (!IsAlignedPointer(unit)) {
-                    AccessFaults.fetch_add(1U, std::memory_order_relaxed);
-                    break;
-                }
-                if (totalUnits >= MaximumUnitsPerMonsterTableScan
-                    || bucketUnits >= MaximumUnitsPerMonsterBucket) {
-                    MonsterTraversalLimits.fetch_add(
-                        1U,
-                        std::memory_order_relaxed);
-                    complete = false;
-                    break;
-                }
+            std::size_t totalUnits{};
+            for (std::size_t bucketIndex = 0U;
+                    bucketIndex < UnitHashBucketCount;
+                    ++bucketIndex) {
+                MonsterBucketsVisited.fetch_add(1U, std::memory_order_relaxed);
+                void* unit = buckets[bucketIndex];
+                std::size_t bucketUnits{};
+                while (unit != nullptr) {
+                    if (!IsAlignedPointer(unit)) {
+                        AccessFaults.fetch_add(1U, std::memory_order_relaxed);
+                        break;
+                    }
+                    if (totalUnits >= MaximumUnitsPerMonsterTableScan
+                        || bucketUnits >= MaximumUnitsPerMonsterBucket) {
+                        MonsterTraversalLimits.fetch_add(
+                            1U,
+                            std::memory_order_relaxed);
+                        complete = false;
+                        break;
+                    }
 
-                auto* const unitBytes = static_cast<std::uint8_t*>(unit);
-                void* const next = *reinterpret_cast<void**>(
-                    unitBytes + UnitHashNextOffset);
-                ++totalUnits;
-                ++bucketUnits;
+                    auto* const unitBytes = static_cast<std::uint8_t*>(unit);
+                    void* const next = *reinterpret_cast<void**>(
+                        unitBytes + UnitHashNextOffset);
+                    ++totalUnits;
+                    ++bucketUnits;
 
-                TrackedMonster tracked{};
-                if (DiscoverTrackedMonster(unit, scan, tracked)) {
-                    DiscoveryScratch.push_back(tracked);
-                }
+                    TrackedMonster tracked{};
+                    if (DiscoverTrackedMonster(unit, scan, tracked)) {
+                        DiscoveryScratch.push_back(tracked);
+                    }
 
-                if (next == unit) {
-                    MonsterTraversalLimits.fetch_add(
-                        1U,
-                        std::memory_order_relaxed);
-                    break;
+                    if (next == unit) {
+                        MonsterTraversalLimits.fetch_add(
+                            1U,
+                            std::memory_order_relaxed);
+                        break;
+                    }
+                    unit = next;
                 }
-                unit = next;
+                if (!complete) break;
             }
-            if (!complete) break;
-        }
-        if (complete
-            && Epoch.load(std::memory_order_acquire) == scan.epoch) {
-            TrackedMonsters.swap(DiscoveryScratch);
-            TrackedMonsterCount.store(
-                static_cast<std::uint64_t>(TrackedMonsters.size()),
-                std::memory_order_release);
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            if (complete
+                && Epoch.load(std::memory_order_acquire) == scan.epoch) {
+                TrackedMonsters.swap(DiscoveryScratch);
+                TrackedMonsterCount.store(
+                    static_cast<std::uint64_t>(TrackedMonsters.size()),
+                    std::memory_order_release);
+            }
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
     }
     const auto finished = PerformanceCounterMicroseconds();

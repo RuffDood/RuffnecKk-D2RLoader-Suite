@@ -5,6 +5,8 @@
 
 #include <windows.h>
 
+#include <RuffnecKk/seh_call.hpp>
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -714,29 +716,28 @@ void ObserveNativeAutomapMissilePlayerPass(
     bool complete = true;
     frame.identities.Reset();
 
-    __try {
-        complete = ScanNativeMissileTable(
-            ClientUnitHashTableRva,
-            NativeMissileTableSource::Client,
-            pass,
-            frame,
-            published,
-            clientPublished,
-            scanEpoch,
-            sequence);
-        if (complete) {
+    if (!RuffnecKk::SehCall([&] {
             complete = ScanNativeMissileTable(
-                ServerUnitHashTableRva,
-                NativeMissileTableSource::Server,
+                ClientUnitHashTableRva,
+                NativeMissileTableSource::Client,
                 pass,
                 frame,
                 published,
-                serverPublished,
+                clientPublished,
                 scanEpoch,
                 sequence);
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            if (complete) {
+                complete = ScanNativeMissileTable(
+                    ServerUnitHashTableRva,
+                    NativeMissileTableSource::Server,
+                    pass,
+                    frame,
+                    published,
+                    serverPublished,
+                    scanEpoch,
+                    sequence);
+            }
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
         complete = false;
     }

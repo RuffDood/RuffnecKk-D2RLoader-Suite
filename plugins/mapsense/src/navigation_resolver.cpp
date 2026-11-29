@@ -11,6 +11,8 @@
 
 #include <windows.h>
 
+#include <RuffnecKk/seh_call.hpp>
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -1454,63 +1456,65 @@ struct StaticPoiRoomLeaseSet final {
         void* level,
         StaticPoiRoomLeaseSet& leases) noexcept -> bool {
     leases = {};
-    __try {
-        if (dataContext >= 8U || !IsAlignedPointer(level)) return false;
-        auto* const sourceLevel = static_cast<std::uint8_t*>(level);
-        auto* room = *reinterpret_cast<std::uint8_t**>(
-            sourceLevel + LevelFirstRoomOffset);
-        if (room == nullptr
-            || HasCycleOrExceedsLimitUnchecked(
-                room,
-                DrlgRoomNextOffset,
-                MaximumRoomsPerLevel)) {
-            return false;
-        }
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (dataContext >= 8U || !IsAlignedPointer(level)) { sehResult = false; return; }
+            auto* const sourceLevel = static_cast<std::uint8_t*>(level);
+            auto* room = *reinterpret_cast<std::uint8_t**>(
+                sourceLevel + LevelFirstRoomOffset);
+            if (room == nullptr
+                || HasCycleOrExceedsLimitUnchecked(
+                    room,
+                    DrlgRoomNextOffset,
+                    MaximumRoomsPerLevel)) {
+                { sehResult = false; return; }
+            }
 
-        bool complete = true;
-        std::size_t roomCount{};
-        while (room != nullptr && roomCount < MaximumRoomsPerLevel) {
-            if (!IsAlignedPointer(room)
-                || *reinterpret_cast<std::uint8_t**>(
-                    room + DrlgRoomLevelOffset) != sourceLevel) {
-                return false;
-            }
-            const auto flags = *reinterpret_cast<const std::uint32_t*>(
-                room + DrlgRoomVisibilityFlagsOffset);
-            auto selectionFlags = flags;
-            const auto levelId = *reinterpret_cast<const std::int32_t*>(
-                sourceLevel + LevelIdOffset);
-            if (!Detail::AllowsWaypointLabelForLevel(levelId)) {
-                selectionFlags &= ~StaticPoiRoomWaypointMask;
-            }
-            const auto action = SelectStaticPoiRoomAction(
-                selectionFlags,
-                *reinterpret_cast<void**>(
-                    room + DrlgRoomRoomTileOffset) != nullptr,
-                (flags & StaticPoiRoomPresetUnitsAddedMask) != 0U
-                    && *reinterpret_cast<void**>(
-                        room + DrlgRoomPresetUnitOffset) != nullptr,
-                *reinterpret_cast<void**>(
-                    room + DrlgRoomActiveRoomOffset) != nullptr);
-            if (action == StaticPoiRoomAction::Materialize) {
-                StaticClientRoomLease lease{};
-                if (!PrepareStaticClientRoom(dataContext, room, lease)) {
-                    complete = false;
-                } else if (lease.owned) {
-                    if (leases.count >= leases.leases.size()) return false;
-                    leases.leases[leases.count++] = lease;
+            bool complete = true;
+            std::size_t roomCount{};
+            while (room != nullptr && roomCount < MaximumRoomsPerLevel) {
+                if (!IsAlignedPointer(room)
+                    || *reinterpret_cast<std::uint8_t**>(
+                        room + DrlgRoomLevelOffset) != sourceLevel) {
+                    { sehResult = false; return; }
                 }
-            } else if (action == StaticPoiRoomAction::Wait) {
-                complete = false;
+                const auto flags = *reinterpret_cast<const std::uint32_t*>(
+                    room + DrlgRoomVisibilityFlagsOffset);
+                auto selectionFlags = flags;
+                const auto levelId = *reinterpret_cast<const std::int32_t*>(
+                    sourceLevel + LevelIdOffset);
+                if (!Detail::AllowsWaypointLabelForLevel(levelId)) {
+                    selectionFlags &= ~StaticPoiRoomWaypointMask;
+                }
+                const auto action = SelectStaticPoiRoomAction(
+                    selectionFlags,
+                    *reinterpret_cast<void**>(
+                        room + DrlgRoomRoomTileOffset) != nullptr,
+                    (flags & StaticPoiRoomPresetUnitsAddedMask) != 0U
+                        && *reinterpret_cast<void**>(
+                            room + DrlgRoomPresetUnitOffset) != nullptr,
+                    *reinterpret_cast<void**>(
+                        room + DrlgRoomActiveRoomOffset) != nullptr);
+                if (action == StaticPoiRoomAction::Materialize) {
+                    StaticClientRoomLease lease{};
+                    if (!PrepareStaticClientRoom(dataContext, room, lease)) {
+                        complete = false;
+                    } else if (lease.owned) {
+                        if (leases.count >= leases.leases.size()) { sehResult = false; return; }
+                        leases.leases[leases.count++] = lease;
+                    }
+                } else if (action == StaticPoiRoomAction::Wait) {
+                    complete = false;
+                }
+                room = *reinterpret_cast<std::uint8_t**>(
+                    room + DrlgRoomNextOffset);
+                ++roomCount;
             }
-            room = *reinterpret_cast<std::uint8_t**>(
-                room + DrlgRoomNextOffset);
-            ++roomCount;
-        }
-        return room == nullptr && complete;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+            { sehResult = room == nullptr && complete; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto ReleaseStaticPoiRooms(
@@ -2430,117 +2434,119 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
         std::span<const std::int32_t> customTargetLevelIds,
         const NavigationRoutingOptions& routing,
         CandidateBatch& batch) noexcept -> bool {
-    __try {
-        if (GetLocalDataContext == nullptr || GetLocalPlayer == nullptr
-            || GetDrlgRoomFromActiveRoom == nullptr
-            || GetCollisionGrid == nullptr
-            || GetFirstUnitInRoom == nullptr
-            || IsRoomInTown == nullptr
-            || GetUnitDataContext == nullptr
-            || GetUnitClientCoordX == nullptr
-            || GetUnitClientCoordY == nullptr
-            || GetUnitRoom == nullptr
-            || GetNextUnitInRoom == nullptr
-            || GetUnitType == nullptr
-            || GetDrlgRoomLevelId == nullptr
-            || GetHoradricStaffTombLevelId == nullptr
-            || GetQuestState == nullptr
-            || GetLevelVis == nullptr
-            || GetLevelWarp == nullptr
-            || GetObjectsTxtRecordCount == nullptr
-            || GetObjectsTxtRecord == nullptr
-            || FindWaypointRoomAndCoordinates == nullptr) {
-            return false;
-        }
-        ClientLevelView current{};
-        if (!ResolveCurrentClientLevelView(current)
-            || current.dataContext >= 8U) {
-            return false;
-        }
-        auto* const activeRoom = static_cast<std::uint8_t*>(
-            current.activeRoom);
-        auto* const level = static_cast<std::uint8_t*>(current.level);
-        if (!IsAlignedPointer(activeRoom)
-            || !IsAlignedPointer(level)
-            || !IsAlignedPointer(current.drlg)) {
-            return false;
-        }
-        const auto levelId = current.levelId;
-        if (levelId <= 0 || levelId > MaximumSupportedLevelId
-            || (expectedLevelId != UnknownNavigationLevelId
-                && expectedLevelId != levelId)) {
-            return false;
-        }
-        batch.levelId = levelId;
-        batch.inTown = IsRoomInTown(activeRoom) != 0;
-
-        if (!batch.inTown) {
-            // Correct-tomb selection retains its existing quest-state witness.
-            // Mod routes are prepared below from the loaded direct Vis links.
-            if (!PrepareCanyonCorrectTombUnchecked(current, batch)) {
-                return false;
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (GetLocalDataContext == nullptr || GetLocalPlayer == nullptr
+                || GetDrlgRoomFromActiveRoom == nullptr
+                || GetCollisionGrid == nullptr
+                || GetFirstUnitInRoom == nullptr
+                || IsRoomInTown == nullptr
+                || GetUnitDataContext == nullptr
+                || GetUnitClientCoordX == nullptr
+                || GetUnitClientCoordY == nullptr
+                || GetUnitRoom == nullptr
+                || GetNextUnitInRoom == nullptr
+                || GetUnitType == nullptr
+                || GetDrlgRoomLevelId == nullptr
+                || GetHoradricStaffTombLevelId == nullptr
+                || GetQuestState == nullptr
+                || GetLevelVis == nullptr
+                || GetLevelWarp == nullptr
+                || GetObjectsTxtRecordCount == nullptr
+                || GetObjectsTxtRecord == nullptr
+                || FindWaypointRoomAndCoordinates == nullptr) {
+                { sehResult = false; return; }
             }
-        }
-        if (!InitializeRequestedTargetLevelsUnchecked(
-                current, customTargetLevelIds, routing, batch)) return false;
-        // Waypoint labels are object POIs, not navigation lines. Town owners
-        // resolve to a complete empty entry; non-town levels keep the exact
-        // generated preset independently of the navigation-line policy.
-        if (!ResolveExactWaypointUnchecked(
-                current.dataContext,
-                level,
-                levelId,
-                RoomMaterializationPolicy::CurrentLevel,
-                batch)) {
-            return false;
-        }
-        if (!ResolveOutdoorVisibilityLinksUnchecked(
-                current,
-                levelId,
-                RoomMaterializationPolicy::CurrentLevel,
-                VisibilityTargetResolution::Initialize,
-                batch)) {
-            return false;
-        }
-
-        auto* room = *reinterpret_cast<std::uint8_t**>(
-            level + LevelFirstRoomOffset);
-        if (HasCycleOrExceedsLimitUnchecked(
-                room,
-                DrlgRoomNextOffset,
-                MaximumRoomsPerLevel)) {
-            batch.traversalLimited = true;
-            return false;
-        }
-        std::size_t roomCount{};
-        while (room != nullptr && roomCount < MaximumRoomsPerLevel) {
-            if (!IsAlignedPointer(room)
-                || *reinterpret_cast<std::uint8_t**>(
-                    room + DrlgRoomLevelOffset) != level) {
-                return false;
+            ClientLevelView current{};
+            if (!ResolveCurrentClientLevelView(current)
+                || current.dataContext >= 8U) {
+                { sehResult = false; return; }
             }
-            if (!ResolveRoomTileExitsUnchecked(
+            auto* const activeRoom = static_cast<std::uint8_t*>(
+                current.activeRoom);
+            auto* const level = static_cast<std::uint8_t*>(current.level);
+            if (!IsAlignedPointer(activeRoom)
+                || !IsAlignedPointer(level)
+                || !IsAlignedPointer(current.drlg)) {
+                { sehResult = false; return; }
+            }
+            const auto levelId = current.levelId;
+            if (levelId <= 0 || levelId > MaximumSupportedLevelId
+                || (expectedLevelId != UnknownNavigationLevelId
+                    && expectedLevelId != levelId)) {
+                { sehResult = false; return; }
+            }
+            batch.levelId = levelId;
+            batch.inTown = IsRoomInTown(activeRoom) != 0;
+
+            if (!batch.inTown) {
+                // Correct-tomb selection retains its existing quest-state witness.
+                // Mod routes are prepared below from the loaded direct Vis links.
+                if (!PrepareCanyonCorrectTombUnchecked(current, batch)) {
+                    { sehResult = false; return; }
+                }
+            }
+            if (!InitializeRequestedTargetLevelsUnchecked(
+                    current, customTargetLevelIds, routing, batch)) { sehResult = false; return; }
+            // Waypoint labels are object POIs, not navigation lines. Town owners
+            // resolve to a complete empty entry; non-town levels keep the exact
+            // generated preset independently of the navigation-line policy.
+            if (!ResolveExactWaypointUnchecked(
                     current.dataContext,
-                    room,
+                    level,
                     levelId,
                     RoomMaterializationPolicy::CurrentLevel,
                     batch)) {
-                return false;
+                { sehResult = false; return; }
             }
-            auto* const nextRoom = *reinterpret_cast<std::uint8_t**>(
-                room + DrlgRoomNextOffset);
-            room = nextRoom;
-            ++roomCount;
-            ++batch.roomCount;
-        }
-        if (room != nullptr) batch.traversalLimited = true;
-        if (batch.traversalLimited) return false;
-        FinalizeExitCandidates(batch);
-        FinalizeCanyonCorrectTomb(batch);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+            if (!ResolveOutdoorVisibilityLinksUnchecked(
+                    current,
+                    levelId,
+                    RoomMaterializationPolicy::CurrentLevel,
+                    VisibilityTargetResolution::Initialize,
+                    batch)) {
+                { sehResult = false; return; }
+            }
+
+            auto* room = *reinterpret_cast<std::uint8_t**>(
+                level + LevelFirstRoomOffset);
+            if (HasCycleOrExceedsLimitUnchecked(
+                    room,
+                    DrlgRoomNextOffset,
+                    MaximumRoomsPerLevel)) {
+                batch.traversalLimited = true;
+                { sehResult = false; return; }
+            }
+            std::size_t roomCount{};
+            while (room != nullptr && roomCount < MaximumRoomsPerLevel) {
+                if (!IsAlignedPointer(room)
+                    || *reinterpret_cast<std::uint8_t**>(
+                        room + DrlgRoomLevelOffset) != level) {
+                    { sehResult = false; return; }
+                }
+                if (!ResolveRoomTileExitsUnchecked(
+                        current.dataContext,
+                        room,
+                        levelId,
+                        RoomMaterializationPolicy::CurrentLevel,
+                        batch)) {
+                    { sehResult = false; return; }
+                }
+                auto* const nextRoom = *reinterpret_cast<std::uint8_t**>(
+                    room + DrlgRoomNextOffset);
+                room = nextRoom;
+                ++roomCount;
+                ++batch.roomCount;
+            }
+            if (room != nullptr) batch.traversalLimited = true;
+            if (batch.traversalLimited) { sehResult = false; return; }
+            FinalizeExitCandidates(batch);
+            FinalizeCanyonCorrectTomb(batch);
+            { sehResult = true; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto AppendPhysicalExitLabels(
@@ -2612,137 +2618,138 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
     waypointOutputCount = 0U;
     levelCount = 0U;
     pendingCount = 0U;
-    __try {
-        ClientLevelView current{};
-        if (!ResolveCurrentClientLevelView(current)
-                || current.dataContext >= 8U
-                || !IsAlignedPointer(current.drlg)) {
-            return false;
-        }
-        auto* const drlg = static_cast<std::uint8_t*>(current.drlg);
-        auto* level = *reinterpret_cast<std::uint8_t**>(
-            drlg + DrlgFirstLevelOffset);
-        if (HasCycleOrExceedsLimitUnchecked(
-                level,
-                LevelNextOffset,
-                MaximumLevelsPerDrlg)) {
-            return false;
-        }
-        std::array<std::uint8_t*, MaximumLevelsPerDrlg> levels{};
-        std::size_t linkedLevelCount{};
-        while (level != nullptr
-                && linkedLevelCount < levels.size()) {
-            if (!IsAlignedPointer(level)
-                    || *reinterpret_cast<std::uint8_t**>(
-                        level + LevelDrlgOffset) != drlg) {
-                return false;
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            ClientLevelView current{};
+            if (!ResolveCurrentClientLevelView(current)
+                    || current.dataContext >= 8U
+                    || !IsAlignedPointer(current.drlg)) {
+                { sehResult = false; return; }
             }
-            levels[linkedLevelCount++] = level;
-            level = *reinterpret_cast<std::uint8_t**>(
-                level + LevelNextOffset);
-        }
-        if (level != nullptr) return false;
-
-        for (std::size_t levelIndex = 0U;
-                levelIndex < linkedLevelCount;
-                ++levelIndex) {
-            auto* const sourceLevel = levels[levelIndex];
-            const auto sourceLevelId = *reinterpret_cast<const std::int32_t*>(
-                sourceLevel + LevelIdOffset);
-            if (sourceLevelId <= 0
-                    || sourceLevelId > MaximumSupportedLevelId) {
-                return false;
-            }
-            auto* room = *reinterpret_cast<std::uint8_t**>(
-                sourceLevel + LevelFirstRoomOffset);
-            if (room == nullptr) {
-                ++pendingCount;
-                continue;
-            }
-
-            CandidateBatch batch{};
-            batch.levelId = sourceLevelId;
-            if (!ResolveExactWaypointUnchecked(
-                    current.dataContext,
-                    sourceLevel,
-                    sourceLevelId,
-                    RoomMaterializationPolicy::Passive,
-                    batch)) {
-                return false;
-            }
-            ClientLevelView source = current;
-            source.level = sourceLevel;
-            source.levelId = sourceLevelId;
-            if (!ResolveOutdoorVisibilityLinksUnchecked(
-                    source,
-                    sourceLevelId,
-                    RoomMaterializationPolicy::Passive,
-                    VisibilityTargetResolution::LinkedOnly,
-                    batch)) {
-                return false;
-            }
+            auto* const drlg = static_cast<std::uint8_t*>(current.drlg);
+            auto* level = *reinterpret_cast<std::uint8_t**>(
+                drlg + DrlgFirstLevelOffset);
             if (HasCycleOrExceedsLimitUnchecked(
-                    room,
-                    DrlgRoomNextOffset,
-                    MaximumRoomsPerLevel)) {
-                return false;
+                    level,
+                    LevelNextOffset,
+                    MaximumLevelsPerDrlg)) {
+                { sehResult = false; return; }
             }
-            std::size_t roomCount{};
-            while (room != nullptr
-                    && roomCount < MaximumRoomsPerLevel) {
-                if (!IsAlignedPointer(room)
+            std::array<std::uint8_t*, MaximumLevelsPerDrlg> levels{};
+            std::size_t linkedLevelCount{};
+            while (level != nullptr
+                    && linkedLevelCount < levels.size()) {
+                if (!IsAlignedPointer(level)
                         || *reinterpret_cast<std::uint8_t**>(
-                            room + DrlgRoomLevelOffset) != sourceLevel
-                        || !ResolveRoomTileExitsUnchecked(
-                            current.dataContext,
-                            room,
-                            sourceLevelId,
-                            RoomMaterializationPolicy::Passive,
-                            batch)) {
-                    return false;
+                            level + LevelDrlgOffset) != drlg) {
+                    { sehResult = false; return; }
                 }
-                room = *reinterpret_cast<std::uint8_t**>(
-                    room + DrlgRoomNextOffset);
-                ++roomCount;
+                levels[linkedLevelCount++] = level;
+                level = *reinterpret_cast<std::uint8_t**>(
+                    level + LevelNextOffset);
             }
-            if (room != nullptr || batch.traversalLimited) {
-                return false;
-            }
-            const auto pendingExits = batch.pendingCollisionRoomCount != 0U
-                || batch.pendingRoomTileRoomCount != 0U
-                || batch.pendingVisibilityTargetCount != 0U;
-            const auto publication = Detail::MakePassivePoiPublicationPolicy(
-                pendingExits,
-                batch.pendingWaypoint);
-            pendingCount += batch.pendingCollisionRoomCount
-                + batch.pendingRoomTileRoomCount
-                + batch.pendingVisibilityTargetCount;
-            ++levelCount;
-            if (batch.pendingWaypoint) ++pendingCount;
-            if (publication.publishWaypoint) {
-                if (waypointOutputCount >= waypointOutput.size()) return false;
-                auto& resolution = waypointOutput[waypointOutputCount++];
-                resolution = {
-                    .levelId = sourceLevelId,
-                    .hasWaypoint = batch.hasWaypoint,
-                };
-                if (batch.hasWaypoint
-                        && !CopyWaypointLabelDefinition(
-                            batch,
-                            resolution.definition)) {
-                    return false;
+            if (level != nullptr) { sehResult = false; return; }
+
+            for (std::size_t levelIndex = 0U;
+                    levelIndex < linkedLevelCount;
+                    ++levelIndex) {
+                auto* const sourceLevel = levels[levelIndex];
+                const auto sourceLevelId = *reinterpret_cast<const std::int32_t*>(
+                    sourceLevel + LevelIdOffset);
+                if (sourceLevelId <= 0
+                        || sourceLevelId > MaximumSupportedLevelId) {
+                    { sehResult = false; return; }
+                }
+                auto* room = *reinterpret_cast<std::uint8_t**>(
+                    sourceLevel + LevelFirstRoomOffset);
+                if (room == nullptr) {
+                    ++pendingCount;
+                    continue;
+                }
+
+                CandidateBatch batch{};
+                batch.levelId = sourceLevelId;
+                if (!ResolveExactWaypointUnchecked(
+                        current.dataContext,
+                        sourceLevel,
+                        sourceLevelId,
+                        RoomMaterializationPolicy::Passive,
+                        batch)) {
+                    { sehResult = false; return; }
+                }
+                ClientLevelView source = current;
+                source.level = sourceLevel;
+                source.levelId = sourceLevelId;
+                if (!ResolveOutdoorVisibilityLinksUnchecked(
+                        source,
+                        sourceLevelId,
+                        RoomMaterializationPolicy::Passive,
+                        VisibilityTargetResolution::LinkedOnly,
+                        batch)) {
+                    { sehResult = false; return; }
+                }
+                if (HasCycleOrExceedsLimitUnchecked(
+                        room,
+                        DrlgRoomNextOffset,
+                        MaximumRoomsPerLevel)) {
+                    { sehResult = false; return; }
+                }
+                std::size_t roomCount{};
+                while (room != nullptr
+                        && roomCount < MaximumRoomsPerLevel) {
+                    if (!IsAlignedPointer(room)
+                            || *reinterpret_cast<std::uint8_t**>(
+                                room + DrlgRoomLevelOffset) != sourceLevel
+                            || !ResolveRoomTileExitsUnchecked(
+                                current.dataContext,
+                                room,
+                                sourceLevelId,
+                                RoomMaterializationPolicy::Passive,
+                                batch)) {
+                        { sehResult = false; return; }
+                    }
+                    room = *reinterpret_cast<std::uint8_t**>(
+                        room + DrlgRoomNextOffset);
+                    ++roomCount;
+                }
+                if (room != nullptr || batch.traversalLimited) {
+                    { sehResult = false; return; }
+                }
+                const auto pendingExits = batch.pendingCollisionRoomCount != 0U
+                    || batch.pendingRoomTileRoomCount != 0U
+                    || batch.pendingVisibilityTargetCount != 0U;
+                const auto publication = Detail::MakePassivePoiPublicationPolicy(
+                    pendingExits,
+                    batch.pendingWaypoint);
+                pendingCount += batch.pendingCollisionRoomCount
+                    + batch.pendingRoomTileRoomCount
+                    + batch.pendingVisibilityTargetCount;
+                ++levelCount;
+                if (batch.pendingWaypoint) ++pendingCount;
+                if (publication.publishWaypoint) {
+                    if (waypointOutputCount >= waypointOutput.size()) { sehResult = false; return; }
+                    auto& resolution = waypointOutput[waypointOutputCount++];
+                    resolution = {
+                        .levelId = sourceLevelId,
+                        .hasWaypoint = batch.hasWaypoint,
+                    };
+                    if (batch.hasWaypoint
+                            && !CopyWaypointLabelDefinition(
+                                batch,
+                                resolution.definition)) {
+                        { sehResult = false; return; }
+                    }
+                }
+                if (publication.publishExitLabels
+                        && !AppendPhysicalExitLabels(batch, output, outputCount)) {
+                    { sehResult = false; return; }
                 }
             }
-            if (publication.publishExitLabels
-                    && !AppendPhysicalExitLabels(batch, output, outputCount)) {
-                return false;
-            }
-        }
-        return true;
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            { sehResult = true; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto CollectInitializedLevelPoiDefinitionsUnchecked(
@@ -2763,81 +2770,81 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
     hasWaypoint = false;
     pendingWaypoint = false;
     pendingExits = false;
-    __try {
-        if (dataContext >= 8U || !IsAlignedPointer(level)) return false;
-        auto* const sourceLevel = static_cast<std::uint8_t*>(level);
-        auto* const drlg = *reinterpret_cast<std::uint8_t**>(
-            sourceLevel + LevelDrlgOffset);
-        sourceLevelId = *reinterpret_cast<const std::int32_t*>(
-            sourceLevel + LevelIdOffset);
-        if (!IsAlignedPointer(drlg) || sourceLevelId <= 0
-                || sourceLevelId > MaximumSupportedLevelId) {
-            return false;
-        }
-        auto* room = *reinterpret_cast<std::uint8_t**>(
-            sourceLevel + LevelFirstRoomOffset);
-        if (room == nullptr || HasCycleOrExceedsLimitUnchecked(
-                room,
-                DrlgRoomNextOffset,
-                MaximumRoomsPerLevel)) {
-            return false;
-        }
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (dataContext >= 8U || !IsAlignedPointer(level)) { sehResult = false; return; }
+            auto* const sourceLevel = static_cast<std::uint8_t*>(level);
+            auto* const drlg = *reinterpret_cast<std::uint8_t**>(
+                sourceLevel + LevelDrlgOffset);
+            sourceLevelId = *reinterpret_cast<const std::int32_t*>(
+                sourceLevel + LevelIdOffset);
+            if (!IsAlignedPointer(drlg) || sourceLevelId <= 0
+                    || sourceLevelId > MaximumSupportedLevelId) {
+                { sehResult = false; return; }
+            }
+            auto* room = *reinterpret_cast<std::uint8_t**>(
+                sourceLevel + LevelFirstRoomOffset);
+            if (room == nullptr || HasCycleOrExceedsLimitUnchecked(
+                    room,
+                    DrlgRoomNextOffset,
+                    MaximumRoomsPerLevel)) {
+                { sehResult = false; return; }
+            }
 
-        CandidateBatch batch{};
-        batch.levelId = sourceLevelId;
-        if (!ResolveExactWaypointUnchecked(
-                dataContext,
-                sourceLevel,
-                sourceLevelId,
-                RoomMaterializationPolicy::Passive,
-                batch)) {
-            return false;
-        }
-        if (batch.hasWaypoint) {
-            if (!CopyWaypointLabelDefinition(batch, waypointOutput)) {
-                return false;
+            CandidateBatch batch{};
+            batch.levelId = sourceLevelId;
+            if (!ResolveExactWaypointUnchecked(
+                    dataContext,
+                    sourceLevel,
+                    sourceLevelId,
+                    RoomMaterializationPolicy::Passive,
+                    batch)) {
+                { sehResult = false; return; }
             }
-            hasWaypoint = true;
-        }
-        const ClientLevelView source{
-            .dataContext = dataContext,
-            .levelId = sourceLevelId,
-            .drlg = drlg,
-            .level = sourceLevel,
-        };
-        if (!ResolveOutdoorVisibilityLinksUnchecked(
-                source,
-                sourceLevelId,
-                RoomMaterializationPolicy::Passive,
-                VisibilityTargetResolution::LinkedOnly,
-                batch)) {
-            return false;
-        }
-        std::size_t roomCount{};
-        while (room != nullptr && roomCount < MaximumRoomsPerLevel) {
-            if (!IsAlignedPointer(room)
-                    || *reinterpret_cast<std::uint8_t**>(
-                        room + DrlgRoomLevelOffset) != sourceLevel
-                    || !ResolveRoomTileExitsUnchecked(
-                        dataContext,
-                        room,
-                        sourceLevelId,
-                        RoomMaterializationPolicy::Passive,
-                        batch)) {
-                return false;
+            if (batch.hasWaypoint) {
+                if (!CopyWaypointLabelDefinition(batch, waypointOutput)) {
+                    { sehResult = false; return; }
+                }
+                hasWaypoint = true;
             }
-            room = *reinterpret_cast<std::uint8_t**>(
-                room + DrlgRoomNextOffset);
-            ++roomCount;
-        }
-        if (room != nullptr || batch.traversalLimited) return false;
-        pendingWaypoint = batch.pendingWaypoint;
-        pendingExits = batch.pendingCollisionRoomCount != 0U
-            || batch.pendingRoomTileRoomCount != 0U
-            || batch.pendingVisibilityTargetCount != 0U;
-        return AppendPhysicalExitLabels(batch, output, outputCount);
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            const ClientLevelView source{
+                .dataContext = dataContext,
+                .levelId = sourceLevelId,
+                .drlg = drlg,
+                .level = sourceLevel,
+            };
+            if (!ResolveOutdoorVisibilityLinksUnchecked(
+                    source,
+                    sourceLevelId,
+                    RoomMaterializationPolicy::Passive,
+                    VisibilityTargetResolution::LinkedOnly,
+                    batch)) {
+                { sehResult = false; return; }
+            }
+            std::size_t roomCount{};
+            while (room != nullptr && roomCount < MaximumRoomsPerLevel) {
+                if (!IsAlignedPointer(room)
+                        || *reinterpret_cast<std::uint8_t**>(
+                            room + DrlgRoomLevelOffset) != sourceLevel
+                        || !ResolveRoomTileExitsUnchecked(
+                            dataContext,
+                            room,
+                            sourceLevelId,
+                            RoomMaterializationPolicy::Passive,
+                            batch)) {
+                    { sehResult = false; return; }
+                }
+                room = *reinterpret_cast<std::uint8_t**>(
+                    room + DrlgRoomNextOffset);
+                ++roomCount;
+            }
+            if (room != nullptr || batch.traversalLimited) { sehResult = false; return; }
+            pendingWaypoint = batch.pendingWaypoint;
+            pendingExits = batch.pendingCollisionRoomCount != 0U
+                || batch.pendingRoomTileRoomCount != 0U
+                || batch.pendingVisibilityTargetCount != 0U;
+            { sehResult = AppendPhysicalExitLabels(batch, output, outputCount); return; }
+        })) {
         outputCount = 0U;
         sourceLevelId = UnknownNavigationLevelId;
         waypointOutput = {};
@@ -2846,6 +2853,7 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
         pendingExits = false;
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto ValidateRuntime(
@@ -4007,45 +4015,47 @@ auto DiscoverProgressiveRevealLevelTargets(
         || GetLevelVis == nullptr) {
         return false;
     }
-    __try {
-        void* levelPointer{};
-        if (!ResolveClientLevelById(current, levelId, levelPointer)
-            || !IsAlignedPointer(levelPointer)) {
-            return false;
-        }
-        auto* const level = static_cast<std::uint8_t*>(levelPointer);
-        if (*reinterpret_cast<std::uint8_t**>(
-                level + LevelDrlgOffset) != current.drlg
-            || *reinterpret_cast<const std::int32_t*>(
-                level + LevelIdOffset) != levelId) {
-            return false;
-        }
-        auto* const vis = GetLevelVis(current.dataContext, level);
-        if (vis == nullptr) return false;
-        for (std::size_t slot = 0U;
-                slot < ProgressiveRevealVisCapacity;
-                ++slot) {
-            const auto targetLevelId = vis[slot];
-            if (targetLevelId <= 0
-                || targetLevelId > MaximumSupportedLevelId
-                || targetLevelId == levelId) {
-                continue;
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            void* levelPointer{};
+            if (!ResolveClientLevelById(current, levelId, levelPointer)
+                || !IsAlignedPointer(levelPointer)) {
+                { sehResult = false; return; }
             }
-            bool duplicate{};
-            for (std::size_t index = 0U; index < targetCount; ++index) {
-                if (targets[index] == targetLevelId) {
-                    duplicate = true;
-                    break;
+            auto* const level = static_cast<std::uint8_t*>(levelPointer);
+            if (*reinterpret_cast<std::uint8_t**>(
+                    level + LevelDrlgOffset) != current.drlg
+                || *reinterpret_cast<const std::int32_t*>(
+                    level + LevelIdOffset) != levelId) {
+                { sehResult = false; return; }
+            }
+            auto* const vis = GetLevelVis(current.dataContext, level);
+            if (vis == nullptr) { sehResult = false; return; }
+            for (std::size_t slot = 0U;
+                    slot < ProgressiveRevealVisCapacity;
+                    ++slot) {
+                const auto targetLevelId = vis[slot];
+                if (targetLevelId <= 0
+                    || targetLevelId > MaximumSupportedLevelId
+                    || targetLevelId == levelId) {
+                    continue;
                 }
+                bool duplicate{};
+                for (std::size_t index = 0U; index < targetCount; ++index) {
+                    if (targets[index] == targetLevelId) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (duplicate) continue;
+                if (targetCount >= targets.size()) { sehResult = false; return; }
+                targets[targetCount++] = targetLevelId;
             }
-            if (duplicate) continue;
-            if (targetCount >= targets.size()) return false;
-            targets[targetCount++] = targetLevelId;
-        }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+            { sehResult = true; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 auto CaptureProgressiveRevealLevelPoiDefinitions(
