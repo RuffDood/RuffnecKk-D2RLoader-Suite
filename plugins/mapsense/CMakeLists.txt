@@ -90,7 +90,7 @@ add_library(ruffneckk_mapsense SHARED
     src/gps_route_artifact.cpp
     $<$<BOOL:${RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS}>:src/gps_route_coordinator.cpp>
     $<$<BOOL:${RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS}>:src/gps_route_provider.cpp>
-    $<$<BOOL:${RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS}>:src/gps_route_serve_client.cpp>
+    src/gps_route_serve_client.cpp
     src/imgui_settings_panel.cpp
     src/localized_fonts.cpp
     src/txt_mode.cpp

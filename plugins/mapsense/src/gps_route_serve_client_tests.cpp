@@ -5,6 +5,8 @@
 //   route-error  answers every route with status 1 "StartBlocked"
 //   crash-route  exits with code 3 when a route arrives
 //   hang-route   never answers a route
+//   hang-atlas   answers routes, never answers labels/geometry/atlas
+//   serve1       fork.3's helper: identity "serve 1", routes only
 //   old          exits with code 1 at once (a helper without `serve`)
 // "<exe> job-child" starts a client, prints the helper pid and exits without shutting it down.
 
@@ -70,8 +72,10 @@ auto RunFakeHelper() -> int {
         std::vector<std::uint8_t> payload(length);
         if (length != 0U && !ReadExact(in, payload.data(), length)) return 0;
         if (kind == 1U) {
-            const char identity[] = "RuffnecKkMapSenseMapgen 1.0.2-fork.1 serve 1";
-            Reply(out, id, 0U, identity, sizeof(identity) - 1U);
+            const char* identity = std::strcmp(mode, "serve1") == 0
+                ? "RuffnecKkMapSenseMapgen 1.0.2-fork.1 serve 1"
+                : "RuffnecKkMapSenseMapgen 1.0.2-fork.2 serve 2";
+            Reply(out, id, 0U, identity, static_cast<std::uint32_t>(std::strlen(identity)));
         } else if (kind == 3U) {
             Reply(out, id, 0U, nullptr, 0U);
             return 0;
@@ -79,8 +83,24 @@ auto RunFakeHelper() -> int {
             Reply(out, id, 1U, "StartBlocked", 12U);
         } else if (std::strcmp(mode, "crash-route") == 0) {
             ExitProcess(3U);
-        } else if (std::strcmp(mode, "hang-route") == 0) {
+        } else if (std::strcmp(mode, "hang-route") == 0 && kind == 2U) {
             Sleep(INFINITE);
+        } else if (std::strcmp(mode, "hang-atlas") == 0 && kind >= 4U) {
+            Sleep(INFINITE);
+        } else if (kind >= 4U) {
+            // labels: text; geometry/atlas: u32 text length, text, binary
+            const char text[] = "MS1 H 3\n";
+            std::vector<std::uint8_t> body;
+            if (kind == 4U) {
+                body.assign(text, text + sizeof(text) - 1U);
+            } else {
+                const std::uint32_t length = sizeof(text) - 1U;
+                body.resize(4U);
+                std::memcpy(body.data(), &length, 4U);
+                body.insert(body.end(), text, text + length);
+                body.insert(body.end(), payload.begin(), payload.end());
+            }
+            Reply(out, id, 0U, body.data(), static_cast<std::uint32_t>(body.size()));
         } else {
             std::vector<std::uint8_t> body{'M', 'S', 'R', '2'};
             body.insert(body.end(), payload.begin(), payload.end());
@@ -249,6 +269,7 @@ void TestCrashFallback() {
     Expect(client.GetCounters().processesStarted == 3U, "restarted for each request");
     Expect(d.outcome == Outcome::Unavailable && client.GetCounters().unavailable, "after 3 failures in a row the one-shot path takes over");
     Expect(log.size() == 3U, "one log line per failure, none per later request");
+    Expect(!client.GetCounters().atlasUnavailable, "route failures leave label/atlas requests on serve");
 }
 
 void TestOldHelper() {
@@ -262,7 +283,12 @@ void TestOldHelper() {
     const auto second = client.Route(MakeRequest(2U), 5'000U);
     Expect(first.outcome == Outcome::Unavailable && second.outcome == Outcome::Unavailable,
         "a helper without serve means the one-shot path");
-    Expect(client.GetCounters().processesStarted == 1U && log.size() == 1U, "tried once, logged once");
+    AtlasRequest atlas{};
+    atlas.seed = 1U;
+    atlas.act = 2;
+    Expect(client.Atlas(Kind::Labels, atlas, 5'000U, nullptr).outcome == Outcome::Unavailable,
+        "... for label requests too");
+    Expect(client.GetCounters().processesStarted == 1U && log.size() == 2U, "tried once, one line per category");
 }
 
 void TestTimeoutAndStop() {
@@ -290,6 +316,68 @@ void TestTimeoutAndStop() {
     CloseHandle(setter);
     Expect(stopResult.outcome == Outcome::Stopped, "the stop event ends a wait");
     CloseHandle(stop);
+}
+
+void TestAtlasAndSharing() {
+    SetMode("serve");
+    Client client;
+    client.Configure(SelfPath(), nullptr, {});
+    AtlasRequest atlas{};
+    atlas.seed = 1786498217U;
+    atlas.difficulty = 2U;
+    atlas.act = 3;
+    atlas.levelId = 103;
+    atlas.excelRoots = {L"C:\\mods\\..\\mods\\data\\global\\excel"};
+    const auto labels = client.Atlas(Kind::Labels, atlas, 5'000U, nullptr);
+    Expect(labels.outcome == Outcome::Route && std::string(labels.bytes.begin(), labels.bytes.end()) == "MS1 H 3\n",
+        "a labels request returns the helper's text");
+    const auto geometry = client.Atlas(Kind::Atlas, atlas, 5'000U, nullptr);
+    std::string text;
+    std::vector<std::uint8_t> binary;
+    std::vector<std::uint8_t> payload;
+    (void)EncodeAtlasPayload(atlas, payload);
+    Expect(geometry.outcome == Outcome::Route && SplitAtlasResponse(geometry.bytes, text, binary)
+            && text == "MS1 H 3\n" && binary == payload, "an atlas response splits into text and bytes");
+    Expect(payload.size() == 20U + 2U + std::strlen("C:\\mods\\data\\global\\excel"),
+        "roots are sent in normal form (same spelling as routes)");
+    const auto route = client.Route(MakeRequest(1U), 5'000U);
+    Expect(route.outcome == Outcome::Route && client.GetCounters().processesStarted == 1U,
+        "routes and atlas requests share one helper");
+    client.Shutdown();
+
+    SetMode("serve1");
+    Client older;
+    older.Configure(SelfPath(), nullptr, {});
+    Expect(older.Route(MakeRequest(1U), 5'000U).outcome == Outcome::Route, "fork.3's helper still serves routes");
+    Expect(older.Atlas(Kind::Labels, atlas, 5'000U, nullptr).outcome == Outcome::Unavailable
+            && older.GetCounters().atlasUnavailable && !older.GetCounters().unavailable,
+        "... and label requests fall back to one-shot alone");
+    older.Shutdown();
+
+    // A hung label request holds the helper: a route waits at most its own deadline (Busy) and
+    // the helper is not killed for it; the label request then times out and the helper restarts.
+    SetMode("hang-atlas");
+    Client shared;
+    shared.Configure(SelfPath(), nullptr, {});
+    (void)shared.Route(MakeRequest(1U), 5'000U);
+    struct Arg { Client* client; AtlasRequest* atlas; Result result; } arg{&shared, &atlas, {}};
+    const HANDLE labelThread = CreateThread(nullptr, 0U, [](void* p) -> DWORD {
+        auto* const a = static_cast<Arg*>(p);
+        a->result = a->client->Atlas(Kind::Geometry, *a->atlas, 1'500U, nullptr);
+        return 0U;
+    }, &arg, 0U, nullptr);
+    Sleep(200U);
+    const auto started = GetTickCount64();
+    const auto busy = shared.Route(MakeRequest(2U), 400U);
+    const auto waited = GetTickCount64() - started;
+    WaitForSingleObject(labelThread, INFINITE);
+    CloseHandle(labelThread);
+    Expect(busy.outcome == Outcome::Busy && waited < 1'000U, "a route never waits past its own deadline");
+    Expect(arg.result.outcome == Outcome::HelperFailed && std::strcmp(arg.result.stage, "serve-timeout") == 0,
+        "the hung label request times out");
+    Expect(shared.Route(MakeRequest(3U), 5'000U).outcome == Outcome::Route && shared.GetCounters().processesStarted == 2U,
+        "the next route gets a fresh helper");
+    shared.Shutdown();
 }
 
 void TestJobKillsHelper() {
@@ -353,6 +441,7 @@ int main(int argc, char** argv) {
     TestCrashFallback();
     TestOldHelper();
     TestTimeoutAndStop();
+    TestAtlasAndSharing();
     TestJobKillsHelper();
     std::printf("%s (%d failures)\n", Failures == 0 ? "PASS" : "FAILED", Failures);
     return Failures == 0 ? 0 : 1;

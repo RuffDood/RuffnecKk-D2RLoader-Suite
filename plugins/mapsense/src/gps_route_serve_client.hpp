@@ -1,7 +1,8 @@
 #pragma once
 
-// Client for `RuffnecKkMapSenseMapgen.exe serve` (MapSense Fork stage 3): one long-lived helper per
-// session instead of one process per GPS replan.
+// Client for `RuffnecKkMapSenseMapgen.exe serve`: one long-lived helper per session instead of one
+// process per GPS replan (MapSense Fork stage 3) or per label/geometry/atlas run (stage 4). Routes
+// and atlas requests share the helper and its cache; one request is in flight at a time.
 //
 // The helper starts on the first route request, inside a job object that kills it when the job
 // handle closes, so it never outlives the game. Requests and responses are framed (see
@@ -9,13 +10,18 @@
 // calling (route worker) thread and wakes only for I/O, helper exit, the stop event or the request
 // deadline; there is no polling and no timer.
 //
-// A helper that dies or times out is killed and started again at the next request. After
-// MaximumConsecutiveHelperFailures failures in a row, or when the helper does not answer the
-// version handshake (an older helper without `serve`), the client reports Unavailable for the rest
-// of its life and the caller uses the one-shot helper path instead.
+// Requests are serialised by a mutex the caller waits for together with its stop event, bounded by
+// its own deadline: a request that cannot get the helper in time returns Busy (the helper is not
+// touched). A helper that dies or times out is killed and started again at the next request. Each
+// category (routes, atlas) counts its own consecutive failures; after
+// MaximumConsecutiveHelperFailures that category reports Unavailable for the rest of the session and
+// the caller uses its one-shot helper path. A helper without `serve` (handshake fails) makes both
+// categories Unavailable; a helper whose serve version lacks atlas requests (fork.3's "serve 1")
+// keeps routes and makes only atlas Unavailable.
 
 #include <windows.h>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -32,9 +38,11 @@ inline constexpr std::uint32_t MaximumResponsePayload = 4U * 1'024U * 1'024U;
 inline constexpr unsigned MaximumConsecutiveHelperFailures = 3U;
 inline constexpr DWORD HandshakeTimeoutMilliseconds = 10'000U;
 inline constexpr std::string_view HelperIdentityPrefix = "RuffnecKkMapSenseMapgen ";
-inline constexpr std::string_view ServeCapability = " serve 1";
+inline constexpr std::string_view ServeCapability = " serve ";
+inline constexpr unsigned RouteServeVersion = 1U;
+inline constexpr unsigned AtlasServeVersion = 2U;
 
-enum class Kind : std::uint16_t { Ping = 1U, Route = 2U, Shutdown = 3U };
+enum class Kind : std::uint16_t { Ping = 1U, Route = 2U, Shutdown = 3U, Labels = 4U, Geometry = 5U, Atlas = 6U };
 enum class Status : std::uint16_t { Ok = 0U, Failed = 1U, Malformed = 2U };
 
 struct RouteRequest final {
@@ -52,6 +60,16 @@ struct RouteRequest final {
     std::vector<std::filesystem::path> tileRoots;
 };
 
+// labels / geometry / atlas (the helper's `labels`, `geometry-binary`, `atlas-binary`).
+struct AtlasRequest final {
+    std::uint32_t seed{};
+    std::uint32_t difficulty{};
+    std::int32_t act{};
+    std::int32_t levelId{};
+    std::vector<std::filesystem::path> excelRoots;
+    std::vector<std::filesystem::path> tileRoots;
+};
+
 struct ResponseHeader final {
     Status status{};
     std::uint32_t id{};
@@ -63,16 +81,24 @@ struct ResponseHeader final {
     std::vector<std::uint8_t>& frame) noexcept -> bool;
 [[nodiscard]] auto EncodeRoutePayload(const RouteRequest& request,
     std::vector<std::uint8_t>& payload) noexcept -> bool;
+[[nodiscard]] auto EncodeAtlasPayload(const AtlasRequest& request,
+    std::vector<std::uint8_t>& payload) noexcept -> bool;
+// geometry/atlas responses: u32 text length, text, MSA1 bytes.
+[[nodiscard]] auto SplitAtlasResponse(std::span<const std::uint8_t> body, std::string& text,
+    std::vector<std::uint8_t>& binary) noexcept -> bool;
 [[nodiscard]] auto DecodeResponseHeader(std::span<const std::uint8_t> bytes,
     ResponseHeader& header) noexcept -> bool;
 
 enum class Outcome {
-    Route,          // bytes holds the MSR artifact
-    RouteFailed,    // the helper answered with an error (no route); text holds its error name
+    Route,          // success: bytes holds the response (MSR artifact / label text / atlas)
+    RouteFailed,    // the helper answered with an error; text holds its error name
     HelperFailed,   // helper died, timed out or broke the protocol; it restarts at the next request
-    Unavailable,    // serve mode is off for this client: use the one-shot path
+    Unavailable,    // serve mode is off for this category: use the one-shot path
     Stopped,        // the stop event was set
+    Busy,           // another request held the helper until this request's deadline
 };
+
+enum class Category : std::size_t { Route = 0U, Atlas = 1U };
 
 struct Result final {
     Outcome outcome{Outcome::HelperFailed};
@@ -86,7 +112,9 @@ struct Counters final {
     std::uint64_t processesStarted{};
     std::uint64_t requests{};
     std::uint64_t helperFailures{};
-    bool unavailable{};
+    std::uint64_t busy{};
+    bool unavailable{};       // routes
+    bool atlasUnavailable{};  // labels / geometry / atlas
 };
 
 using LogFn = std::function<void(bool warning, const std::string& message)>;
@@ -98,9 +126,13 @@ public:
     Client(const Client&) = delete;
     auto operator=(const Client&) -> Client& = delete;
 
-    // stopEvent: a manual-reset event the owner sets to abandon any wait; may be null.
+    // stopEvent: the default manual-reset event that abandons waits (each call may pass its own).
     void Configure(std::filesystem::path helperPath, HANDLE stopEvent, LogFn log) noexcept;
     [[nodiscard]] auto Route(const RouteRequest& request, DWORD timeoutMilliseconds) noexcept -> Result;
+    [[nodiscard]] auto Route(const RouteRequest& request, DWORD timeoutMilliseconds, HANDLE stopEvent) noexcept -> Result;
+    // kind: Labels, Geometry or Atlas.
+    [[nodiscard]] auto Atlas(Kind kind, const AtlasRequest& request, DWORD timeoutMilliseconds,
+        HANDLE stopEvent) noexcept -> Result;
     // Asks the helper to exit, waits up to graceMilliseconds, then terminates it.
     void Shutdown(DWORD graceMilliseconds = 1'000U) noexcept;
     // Back to the initial state (after Shutdown): serve mode allowed again.
@@ -111,6 +143,17 @@ public:
 
 private:
     enum class Io { Ok, Broken, HelperExit, Timeout, Stopped };
+    struct CategoryState {
+        unsigned consecutiveFailures{};
+        bool unavailable{};
+    };
+
+    [[nodiscard]] auto Call(Category category, Kind kind, std::span<const std::uint8_t> payload,
+        DWORD timeoutMilliseconds, HANDLE stopEvent) noexcept -> Result;
+    [[nodiscard]] auto CallLocked(Category category, Kind kind, std::span<const std::uint8_t> payload,
+        ULONGLONG deadline) noexcept -> Result;
+    void CountFailure(Category category, Result& result, const char* what) noexcept;
+    void MarkUnavailable(Category category, const char* why) noexcept;
 
     [[nodiscard]] auto Start(Result& result) noexcept -> bool;
     [[nodiscard]] auto Exchange(Kind kind, std::span<const std::uint8_t> payload,
@@ -124,7 +167,9 @@ private:
     void Log(bool warning, const std::string& message) const noexcept;
 
     std::filesystem::path helperPath_;
-    HANDLE stopEvent_{};
+    HANDLE defaultStopEvent_{};
+    HANDLE stopEvent_{};  // the current call's
+    HANDLE lock_{};
     LogFn log_;
     HANDLE job_{};
     HANDLE process_{};
@@ -133,10 +178,16 @@ private:
     HANDLE fromHelper_{};
     HANDLE ioEvent_{};
     std::uint32_t nextId_{1U};
-    unsigned consecutiveFailures_{};
-    bool unavailable_{};
+    unsigned serveVersion_{};
+    std::array<CategoryState, 2U> categories_{};
     bool jobWarningLogged_{};
     Counters counters_{};
 };
+
+// One helper per process, shared by the route and label providers. The first Acquire configures
+// it; the last Release shuts the helper down.
+[[nodiscard]] auto SharedClient() noexcept -> Client&;
+void AcquireSharedClient(const std::filesystem::path& helperPath, LogFn log) noexcept;
+void ReleaseSharedClient(DWORD graceMilliseconds = 1'000U) noexcept;
 
 } // namespace RuffnecKk::MapSense::RouteServe

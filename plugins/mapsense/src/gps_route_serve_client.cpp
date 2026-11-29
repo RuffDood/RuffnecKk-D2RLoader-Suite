@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 namespace RuffnecKk::MapSense::RouteServe {
 namespace {
@@ -49,6 +50,9 @@ void PutU64(std::vector<std::uint8_t>& out, std::uint64_t value) {
 
 std::atomic_uint32_t PipeSerial{};
 
+[[nodiscard]] auto PutRoots(const RouteRequest*, const std::vector<std::filesystem::path>& excel,
+    const std::vector<std::filesystem::path>& tiles, std::vector<std::uint8_t>& payload) -> bool;
+
 } // namespace
 
 auto EncodeFrame(Kind kind, std::uint32_t id, std::span<const std::uint8_t> payload,
@@ -86,18 +90,59 @@ auto EncodeRoutePayload(const RouteRequest& request, std::vector<std::uint8_t>& 
         payload.push_back(static_cast<std::uint8_t>(request.excelRoots.size()));
         payload.push_back(static_cast<std::uint8_t>(request.tileRoots.size()));
         PutU16(payload, 0U);
-        std::string utf8;
-        for (const auto* roots : {&request.excelRoots, &request.tileRoots}) {
-            for (const auto& root : *roots) {
-                if (!ToUtf8(root, utf8) || utf8.size() > 0xFFFFU) return false;
-                PutU16(payload, static_cast<std::uint16_t>(utf8.size()));
-                payload.insert(payload.end(), utf8.begin(), utf8.end());
-            }
-        }
-        return true;
+        return PutRoots(&request, request.excelRoots, request.tileRoots, payload);
     } catch (...) {
         return false;
     }
+}
+
+namespace {
+
+[[nodiscard]] auto PutRoots(const RouteRequest*, const std::vector<std::filesystem::path>& excel,
+        const std::vector<std::filesystem::path>& tiles, std::vector<std::uint8_t>& payload) -> bool {
+    std::string utf8;
+    for (const auto* roots : {&excel, &tiles}) {
+        for (const auto& root : *roots) {
+            // Same spelling for routes and atlas requests, so the helper keeps one table set.
+            if (!ToUtf8(root.lexically_normal(), utf8) || utf8.size() > 0xFFFFU) return false;
+            PutU16(payload, static_cast<std::uint16_t>(utf8.size()));
+            payload.insert(payload.end(), utf8.begin(), utf8.end());
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+auto EncodeAtlasPayload(const AtlasRequest& request, std::vector<std::uint8_t>& payload) noexcept -> bool {
+    if (request.excelRoots.size() > 255U || request.tileRoots.size() > 255U) return false;
+    try {
+        payload.clear();
+        PutU32(payload, request.seed);
+        PutU32(payload, request.difficulty);
+        PutU32(payload, static_cast<std::uint32_t>(request.act));
+        PutU32(payload, static_cast<std::uint32_t>(request.levelId));
+        payload.push_back(static_cast<std::uint8_t>(request.excelRoots.size()));
+        payload.push_back(static_cast<std::uint8_t>(request.tileRoots.size()));
+        PutU16(payload, 0U);
+        return PutRoots(nullptr, request.excelRoots, request.tileRoots, payload);
+    } catch (...) {
+        return false;
+    }
+}
+
+auto SplitAtlasResponse(std::span<const std::uint8_t> body, std::string& text,
+        std::vector<std::uint8_t>& binary) noexcept -> bool {
+    if (body.size() < 4U) return false;
+    const auto length = GetU32(body.data());
+    if (length > body.size() - 4U) return false;
+    try {
+        text.assign(reinterpret_cast<const char*>(body.data() + 4), length);
+        binary.assign(body.begin() + 4 + length, body.end());
+    } catch (...) {
+        return false;
+    }
+    return true;
 }
 
 auto DecodeResponseHeader(std::span<const std::uint8_t> bytes, ResponseHeader& header) noexcept -> bool {
@@ -115,12 +160,14 @@ auto DecodeResponseHeader(std::span<const std::uint8_t> bytes, ResponseHeader& h
 
 Client::~Client() {
     Shutdown(0U);
+    if (lock_ != nullptr) CloseHandle(lock_);
 }
 
 void Client::Configure(std::filesystem::path helperPath, HANDLE stopEvent, LogFn log) noexcept {
     helperPath_ = std::move(helperPath);
-    stopEvent_ = stopEvent;
+    defaultStopEvent_ = stopEvent;
     log_ = std::move(log);
+    if (lock_ == nullptr) lock_ = CreateMutexW(nullptr, FALSE, nullptr);
 }
 
 void Client::Log(bool warning, const std::string& message) const noexcept {
@@ -350,42 +397,105 @@ void Client::FailHelper(Result& result, const char* stage, Io io) noexcept {
     Kill();
 }
 
-auto Client::Route(const RouteRequest& request, DWORD timeoutMilliseconds) noexcept -> Result {
+namespace {
+
+[[nodiscard]] constexpr auto CategoryName(Category category) noexcept -> const char* {
+    return category == Category::Route ? "MapSense GPS route" : "MapSense external labels";
+}
+
+[[nodiscard]] constexpr auto CategoryFallback(Category category) noexcept -> const char* {
+    return category == Category::Route ? "GPS uses one helper process per route"
+                                       : "labels and atlases use one helper process per run";
+}
+
+} // namespace
+
+void Client::MarkUnavailable(Category category, const char* why) noexcept {
+    auto& state = categories_[static_cast<std::size_t>(category)];
+    if (state.unavailable) return;
+    state.unavailable = true;
+    if (category == Category::Route) counters_.unavailable = true;
+    else counters_.atlasUnavailable = true;
+    char message[320]{};
+    std::snprintf(message, sizeof(message), "%s: %s; %s for the rest of this session.",
+        CategoryName(category), why, CategoryFallback(category));
+    Log(true, message);
+}
+
+void Client::CountFailure(Category category, Result& result, const char* what) noexcept {
+    ++counters_.helperFailures;
+    auto& state = categories_[static_cast<std::size_t>(category)];
+    ++state.consecutiveFailures;
+    char message[256]{};
+    if (state.consecutiveFailures >= MaximumConsecutiveHelperFailures) {
+        std::snprintf(message, sizeof(message), "the helper failed %u times in a row (%s)",
+            state.consecutiveFailures, result.stage);
+        MarkUnavailable(category, message);
+        return;
+    }
+    std::snprintf(message, sizeof(message), "%s: the helper %s (%s, failure %u); it restarts at the next request.",
+        CategoryName(category), what, result.stage, state.consecutiveFailures);
+    Log(true, message);
+}
+
+auto Client::Call(Category category, Kind kind, std::span<const std::uint8_t> payload,
+        DWORD timeoutMilliseconds, HANDLE stopEvent) noexcept -> Result {
     Result result{};
-    if (unavailable_) {
+    if (categories_[static_cast<std::size_t>(category)].unavailable) {
+        result.outcome = Outcome::Unavailable;
+        return result;
+    }
+    const auto deadline = GetTickCount64() + timeoutMilliseconds;
+    if (lock_ == nullptr) lock_ = CreateMutexW(nullptr, FALSE, nullptr);
+    const HANDLE stop = stopEvent != nullptr ? stopEvent : defaultStopEvent_;
+    const HANDLE waits[2]{lock_, stop};
+    const DWORD wait = WaitForMultipleObjects(stop != nullptr ? 2U : 1U, waits, FALSE, timeoutMilliseconds);
+    if (wait == WAIT_OBJECT_0 + 1U) {
+        result.outcome = Outcome::Stopped;
+        return result;
+    }
+    if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED_0) {
+        ++counters_.busy;
+        result.outcome = Outcome::Busy;
+        result.stage = "serve-busy";
+        return result;
+    }
+    stopEvent_ = stop;
+    result = CallLocked(category, kind, payload, deadline);
+    stopEvent_ = nullptr;
+    ReleaseMutex(lock_);
+    return result;
+}
+
+auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8_t> payload,
+        ULONGLONG deadline) noexcept -> Result {
+    Result result{};
+    auto& state = categories_[static_cast<std::size_t>(category)];
+    if (state.unavailable) {  // another caller gave up while this one waited
         result.outcome = Outcome::Unavailable;
         return result;
     }
     ++counters_.requests;
-    const auto deadline = GetTickCount64() + timeoutMilliseconds;
     if (process_ != nullptr && WaitForSingleObject(process_, 0U) == WAIT_OBJECT_0) {
         // The helper ended between requests (crash or killed from outside): start a new one now
         // instead of failing this request.
         DWORD exitCode{};
         GetExitCodeProcess(process_, &exitCode);
-        char message[192]{};
-        std::snprintf(message, sizeof(message),
-            "MapSense GPS route: the route helper had exited (code %lu); starting it again.",
-            static_cast<unsigned long>(exitCode));
-        Log(true, message);
-        ++counters_.helperFailures;
         Kill();
-        if (++consecutiveFailures_ >= MaximumConsecutiveHelperFailures) {
-            unavailable_ = true;
-            counters_.unavailable = true;
-            Log(true, "MapSense GPS route: the route helper keeps exiting; GPS uses one helper process per route for the rest of this session.");
+        result.stage = "serve-helper-exit";
+        char what[64]{};
+        std::snprintf(what, sizeof(what), "had exited (code %lu)", static_cast<unsigned long>(exitCode));
+        CountFailure(category, result, what);
+        if (state.unavailable) {
             result.outcome = Outcome::Unavailable;
             return result;
         }
+        result = {};
     }
     if (process_ == nullptr) {
         if (!Start(result)) {
-            ++counters_.helperFailures;
-            if (++consecutiveFailures_ >= MaximumConsecutiveHelperFailures) {
-                unavailable_ = true;
-                counters_.unavailable = true;
-                Log(true, "MapSense GPS route: the route helper could not be started repeatedly; GPS uses one helper process per route for the rest of this session.");
-            }
+            CountFailure(category, result, "could not be started");
+            if (state.unavailable) result.outcome = Outcome::Unavailable;
             return result;
         }
         // Version handshake: an older helper has no `serve` and exits.
@@ -394,66 +504,95 @@ auto Client::Route(const RouteRequest& request, DWORD timeoutMilliseconds) noexc
         const auto handshakeDeadline = GetTickCount64() + HandshakeTimeoutMilliseconds;
         const bool answered = Exchange(Kind::Ping, {}, handshakeDeadline, header, body, result);
         const std::string_view identity(reinterpret_cast<const char*>(body.data()), body.size());
-        if (!answered || header.status != Status::Ok
-            || identity.substr(0U, HelperIdentityPrefix.size()) != HelperIdentityPrefix
-            || identity.find(ServeCapability) == std::string_view::npos) {
+        const auto capability = identity.find(ServeCapability);
+        serveVersion_ = 0U;
+        if (answered && header.status == Status::Ok
+            && identity.substr(0U, HelperIdentityPrefix.size()) == HelperIdentityPrefix
+            && capability != std::string_view::npos) {
+            for (auto at = capability + ServeCapability.size();
+                    at < identity.size() && identity[at] >= '0' && identity[at] <= '9'; ++at) {
+                serveVersion_ = serveVersion_ * 10U + static_cast<unsigned>(identity[at] - '0');
+            }
+        }
+        if (serveVersion_ == 0U) {
             if (result.outcome == Outcome::Stopped) return result;
             Kill();
-            unavailable_ = true;
-            counters_.unavailable = true;
-            Log(true, "MapSense GPS route: the route helper has no serve mode (older helper?); GPS uses one helper process per route.");
+            MarkUnavailable(Category::Route, "the helper has no serve mode (older helper?)");
+            MarkUnavailable(Category::Atlas, "the helper has no serve mode (older helper?)");
             result = {};
             result.outcome = Outcome::Unavailable;
             return result;
         }
         try {
-            Log(false, "MapSense GPS route: route helper started (" + std::string(identity) + ", pid "
+            Log(false, "MapSense helper: started (" + std::string(identity) + ", pid "
                 + std::to_string(processId_) + ").");
         } catch (...) {
         }
     }
-
-    std::vector<std::uint8_t> payload;
-    if (!EncodeRoutePayload(request, payload)) {
-        result.outcome = Outcome::RouteFailed;
-        result.stage = "serve-request";
-        result.text = "InvalidRequestEncoding";
+    if (serveVersion_ < (category == Category::Route ? RouteServeVersion : AtlasServeVersion)) {
+        MarkUnavailable(category, "the helper's serve mode is too old for these requests");
+        result = {};
+        result.outcome = Outcome::Unavailable;
         return result;
     }
+
     ResponseHeader header{};
-    if (!Exchange(Kind::Route, payload, deadline, header, result.bytes, result)) {
+    if (!Exchange(kind, payload, deadline, header, result.bytes, result)) {
         if (result.outcome == Outcome::HelperFailed) {
-            ++counters_.helperFailures;
-            const bool giveUp = ++consecutiveFailures_ >= MaximumConsecutiveHelperFailures;
-            char message[256]{};
-            if (giveUp) {
-                std::snprintf(message, sizeof(message),
-                    "MapSense GPS route: the route helper failed %u times in a row (%s); GPS uses one helper process per route for the rest of this session.",
-                    consecutiveFailures_, result.stage);
-            } else {
-                std::snprintf(message, sizeof(message),
-                    "MapSense GPS route: the route helper stopped (%s, failure %u); it restarts at the next route.",
-                    result.stage, consecutiveFailures_);
-            }
-            Log(true, message);
-            if (giveUp) {
-                unavailable_ = true;
-                counters_.unavailable = true;
-            }
+            CountFailure(category, result, "stopped");
+            if (state.unavailable) result.outcome = Outcome::HelperFailed;
         }
         result.bytes.clear();
         return result;
     }
-    consecutiveFailures_ = 0U;
+    state.consecutiveFailures = 0U;
     if (header.status == Status::Ok) {
         result.outcome = Outcome::Route;
         result.stage = "serve";
         return result;
     }
     result.outcome = Outcome::RouteFailed;
-    result.stage = header.status == Status::Malformed ? "serve-malformed" : "serve-route";
+    result.stage = header.status == Status::Malformed ? "serve-malformed" : "serve-request-failed";
     result.text.assign(result.bytes.begin(), result.bytes.end());
     result.bytes.clear();
+    return result;
+}
+
+auto Client::Route(const RouteRequest& request, DWORD timeoutMilliseconds) noexcept -> Result {
+    return Route(request, timeoutMilliseconds, nullptr);
+}
+
+auto Client::Route(const RouteRequest& request, DWORD timeoutMilliseconds, HANDLE stopEvent) noexcept -> Result {
+    std::vector<std::uint8_t> payload;
+    if (!EncodeRoutePayload(request, payload)) {
+        Result result{};
+        result.outcome = Outcome::RouteFailed;
+        result.stage = "serve-request";
+        result.text = "InvalidRequestEncoding";
+        return result;
+    }
+    auto result = Call(Category::Route, Kind::Route, payload, timeoutMilliseconds, stopEvent);
+    if (result.outcome == Outcome::RouteFailed && std::strcmp(result.stage, "serve-request-failed") == 0) {
+        result.stage = "serve-route";
+    }
+    return result;
+}
+
+auto Client::Atlas(Kind kind, const AtlasRequest& request, DWORD timeoutMilliseconds,
+        HANDLE stopEvent) noexcept -> Result {
+    std::vector<std::uint8_t> payload;
+    if ((kind != Kind::Labels && kind != Kind::Geometry && kind != Kind::Atlas)
+        || !EncodeAtlasPayload(request, payload)) {
+        Result result{};
+        result.outcome = Outcome::RouteFailed;
+        result.stage = "serve-request";
+        result.text = "InvalidRequestEncoding";
+        return result;
+    }
+    auto result = Call(Category::Atlas, kind, payload, timeoutMilliseconds, stopEvent);
+    if (result.outcome == Outcome::RouteFailed && std::strcmp(result.stage, "serve-request-failed") == 0) {
+        result.stage = kind == Kind::Labels ? "serve-labels" : kind == Kind::Geometry ? "serve-geometry" : "serve-atlas";
+    }
     return result;
 }
 
@@ -473,9 +612,33 @@ void Client::Shutdown(DWORD graceMilliseconds) noexcept {
 }
 
 void Client::ResetAvailability() noexcept {
-    unavailable_ = false;
-    consecutiveFailures_ = 0U;
+    categories_ = {};
     counters_.unavailable = false;
+    counters_.atlasUnavailable = false;
+}
+
+namespace {
+std::mutex SharedMutex;
+unsigned SharedUsers{};
+} // namespace
+
+auto SharedClient() noexcept -> Client& {
+    static Client client;
+    return client;
+}
+
+void AcquireSharedClient(const std::filesystem::path& helperPath, LogFn log) noexcept {
+    std::scoped_lock lock(SharedMutex);
+    if (SharedUsers++ == 0U) {
+        SharedClient().Configure(helperPath, nullptr, std::move(log));
+        SharedClient().ResetAvailability();
+    }
+}
+
+void ReleaseSharedClient(DWORD graceMilliseconds) noexcept {
+    std::scoped_lock lock(SharedMutex);
+    if (SharedUsers == 0U) return;
+    if (--SharedUsers == 0U) SharedClient().Shutdown(graceMilliseconds);
 }
 
 } // namespace RuffnecKk::MapSense::RouteServe

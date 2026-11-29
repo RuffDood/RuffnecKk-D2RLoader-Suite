@@ -64,10 +64,10 @@ std::vector<GpsRouteProviderPath> Published{};
 std::filesystem::path HelperPath;
 std::filesystem::path OutputRoot;
 HANDLE ActiveChildProcess{};
-// Stage 3: one long-lived `serve` helper per session; the one-shot helper below
-// (RunRouteHelper) remains the fallback.
-RouteServe::Client ServeClient;
+// Stage 3/4: one long-lived `serve` helper per session, shared with the label provider
+// (RouteServe::SharedClient); the one-shot helper below (RunRouteHelper) remains the fallback.
 HANDLE ServeStopEvent{};
+bool ServeClientAcquired{};
 
 class UniqueHandle final {
 public:
@@ -412,7 +412,8 @@ void WorkerMain() noexcept {
         if (fingerprintReady) {
             RouteServe::Result served{};
             try {
-                served = ServeClient.Route(MakeServeRequest(request), RouteTimeoutMilliseconds);
+                served = RouteServe::SharedClient().Route(
+                    MakeServeRequest(request), RouteTimeoutMilliseconds, ServeStopEvent);
             } catch (...) {
                 served.outcome = RouteServe::Outcome::RouteFailed;
                 served.stage = "serve-request";
@@ -427,6 +428,7 @@ void WorkerMain() noexcept {
                 continue;
             case RouteServe::Outcome::RouteFailed:
             case RouteServe::Outcome::HelperFailed:
+            case RouteServe::Outcome::Busy:
                 try {
                     serveStage = served.text.empty()
                         ? std::string(served.stage)
@@ -705,14 +707,14 @@ auto InitializeGpsRouteProvider(
             ServeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
         }
         if (ServeStopEvent != nullptr) ResetEvent(ServeStopEvent);
-        ServeClient.ResetAvailability();
-        ServeClient.Configure(HelperPath, ServeStopEvent,
+        RouteServe::AcquireSharedClient(HelperPath,
             [](bool warning, const std::string& message) {
                 const auto* const context = Context;
                 if (context == nullptr) return;
                 if (warning) context->LogWarn(message.c_str());
                 else context->LogInfo(message.c_str());
             });
+        ServeClientAcquired = true;
         Worker.Start(WorkerMain);
         Active.store(true, std::memory_order_release);
     } catch (...) {
@@ -737,8 +739,9 @@ void ShutdownGpsRouteProvider() noexcept {
     if (ServeStopEvent != nullptr) SetEvent(ServeStopEvent);
     StateCondition.notify_all();
     if (Worker.joinable()) Worker.join();
-    // The worker has stopped: ask the serve helper to exit, then end it.
-    ServeClient.Shutdown(1'000U);
+    // The worker has stopped: release the shared helper (the last user shuts it down).
+    if (ServeClientAcquired) RouteServe::ReleaseSharedClient(1'000U);
+    ServeClientAcquired = false;
     {
         std::scoped_lock lock(StateMutex);
         StopRequested = false;
