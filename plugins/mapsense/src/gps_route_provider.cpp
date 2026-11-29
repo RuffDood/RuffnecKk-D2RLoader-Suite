@@ -67,6 +67,7 @@ HANDLE ActiveChildProcess{};
 // Stage 3: one long-lived `serve` helper per session; the one-shot helper below
 // (RunRouteHelper) remains the fallback.
 RouteServe::Client ServeClient;
+HANDLE ServeStopEvent{};
 
 class UniqueHandle final {
 public:
@@ -700,8 +701,12 @@ auto InitializeGpsRouteProvider(
         Failed.clear();
         Published.clear();
         ActiveChildProcess = nullptr;
+        if (ServeStopEvent == nullptr) {
+            ServeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        }
+        if (ServeStopEvent != nullptr) ResetEvent(ServeStopEvent);
         ServeClient.ResetAvailability();
-        ServeClient.Configure(HelperPath, nullptr,
+        ServeClient.Configure(HelperPath, ServeStopEvent,
             [](bool warning, const std::string& message) {
                 const auto* const context = Context;
                 if (context == nullptr) return;
@@ -729,8 +734,11 @@ void ShutdownGpsRouteProvider() noexcept {
         Published.clear();
         CancelActiveChildLocked();
     }
+    if (ServeStopEvent != nullptr) SetEvent(ServeStopEvent);
     StateCondition.notify_all();
     if (Worker.joinable()) Worker.join();
+    // The worker has stopped: ask the serve helper to exit, then end it.
+    ServeClient.Shutdown(1'000U);
     {
         std::scoped_lock lock(StateMutex);
         StopRequested = false;
