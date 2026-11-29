@@ -234,6 +234,7 @@ struct ExternalPhysicalSeamAnchor final {
 struct ExternalLabelProviderCounters final {
     std::uint64_t requests{};
     std::uint64_t processesStarted{};
+    std::uint64_t helperWaitWakeups{};
     std::uint64_t atlasesPublished{};
     std::uint64_t staleResponses{};
     std::uint64_t failedResponses{};

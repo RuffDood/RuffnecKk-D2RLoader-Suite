@@ -1,6 +1,7 @@
 #include "process_lifetime_worker.hpp"
 #include "external_label_provider.hpp"
 #include "helper_failure_diagnostics.hpp"
+#include "helper_pipe_wait.hpp"
 
 #include "external_atlas_cache.hpp"
 #include "mapsense_data_catalog.hpp"
@@ -217,6 +218,7 @@ std::atomic<std::shared_ptr<const ExternalAtlasGeometrySnapshot>>
 
 std::atomic_uint64_t Requests{};
 std::atomic_uint64_t ProcessesStarted{};
+std::atomic_uint64_t HelperWaitWakeups{};
 std::atomic_uint64_t AtlasesPublished{};
 std::atomic_uint64_t StaleResponses{};
 std::atomic_uint64_t FailedResponses{};
@@ -423,29 +425,6 @@ void RememberFailedRequestLocked(const RequestKey& key) noexcept {
     return true;
 }
 
-[[nodiscard]] auto ReadAvailablePipe(
-        HANDLE pipe,
-        std::string& output) noexcept -> bool {
-    for (;;) {
-        DWORD available{};
-        if (!PeekNamedPipe(pipe, nullptr, 0U, nullptr, &available, nullptr)) {
-            const auto error = GetLastError();
-            return error == ERROR_BROKEN_PIPE;
-        }
-        if (available == 0U) return true;
-        std::array<char, 8'192U> buffer{};
-        const auto requested = static_cast<DWORD>(std::min<std::size_t>(
-            buffer.size(), available));
-        DWORD read{};
-        if (!ReadFile(pipe, buffer.data(), requested, &read, nullptr)) {
-            return GetLastError() == ERROR_BROKEN_PIPE;
-        }
-        if (read == 0U) return true;
-        if (output.size() > MaximumResponseBytes - read) return false;
-        output.append(buffer.data(), read);
-    }
-}
-
 void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperation operation,
         const char* stage, DWORD windowsError, bool hasExitCode, DWORD exitCode,
         bool timedOut, std::wstring_view command, std::wstring_view workingDirectory,
@@ -568,37 +547,13 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     }
 
     const auto started = GetTickCount64();
-    bool success = true;
-    const char* failureStage = "process-exit";
-    DWORD failureWindowsError{};
-    for (;;) {
-        if (!ReadAvailablePipe(readPipe.Get(), output)) {
-            failureStage = "read-output-or-response-limit";
-            success = false;
-            break;
-        }
-        const auto wait = WaitForSingleObject(process.Get(), 5U);
-        if (wait == WAIT_OBJECT_0) {
-            success = ReadAvailablePipe(readPipe.Get(), output);
-            if (!success) failureStage = "drain-output-or-response-limit";
-            break;
-        }
-        if (wait == WAIT_FAILED) {
-            failureStage = "wait-process";
-            failureWindowsError = GetLastError();
-            success = false;
-            break;
-        }
-        if (GetTickCount64() - started
-            > ExternalLabelProviderOperationTimeoutMilliseconds(operation)) {
-            result.timedOut = true;
-            failureStage = "timeout";
-            TerminateProcess(process.Get(), ERROR_TIMEOUT);
-            WaitForSingleObject(process.Get(), 1'000U);
-            success = false;
-            break;
-        }
-    }
+    const auto waited = Detail::WaitForHelperOutput(process.Get(), readPipe.Get(), output,
+        MaximumResponseBytes, started, ExternalLabelProviderOperationTimeoutMilliseconds(operation));
+    bool success = waited.success;
+    const char* failureStage = waited.failureStage;
+    DWORD failureWindowsError = waited.windowsError;
+    result.timedOut = waited.timedOut;
+    HelperWaitWakeups.fetch_add(waited.wakeups, std::memory_order_relaxed);
     bool cancellationRequested{};
     {
         std::scoped_lock lock(StateMutex);
@@ -1872,6 +1827,7 @@ auto GetExternalLabelProviderCounters() noexcept
     return {
         .requests = Requests.load(std::memory_order_relaxed),
         .processesStarted = ProcessesStarted.load(std::memory_order_relaxed),
+        .helperWaitWakeups = HelperWaitWakeups.load(std::memory_order_relaxed),
         .atlasesPublished = AtlasesPublished.load(std::memory_order_relaxed),
         .staleResponses = StaleResponses.load(std::memory_order_relaxed),
         .failedResponses = FailedResponses.load(std::memory_order_relaxed),

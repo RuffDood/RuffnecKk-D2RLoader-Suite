@@ -314,6 +314,17 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME ruffneckk.mapsense.gpu COMMAND ruffneckk_mapsense_gpu_tests)
 
+    add_executable(ruffneckk_mapsense_helper_pipe_wait_tests src/helper_pipe_wait_tests.cpp)
+    target_compile_features(ruffneckk_mapsense_helper_pipe_wait_tests PRIVATE cxx_std_20)
+    target_compile_definitions(ruffneckk_mapsense_helper_pipe_wait_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    if(MSVC)
+        target_compile_options(ruffneckk_mapsense_helper_pipe_wait_tests PRIVATE
+            /W4 /permissive- /EHsc /utf-8
+            $<$<BOOL:${RUFFNECKK_SUITE_WARNINGS_AS_ERRORS}>:/WX>)
+    endif()
+    add_test(NAME ruffneckk.mapsense.helper-pipe-wait
+        COMMAND ruffneckk_mapsense_helper_pipe_wait_tests)
+
     add_executable(ruffneckk_mapsense_gps_route_tests
         src/gps_route_artifact.cpp
         src/gps_route_provider.cpp
