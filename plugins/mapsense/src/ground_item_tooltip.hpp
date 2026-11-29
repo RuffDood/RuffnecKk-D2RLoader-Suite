@@ -88,6 +88,32 @@ bool SamePoint(POINT a, POINT b) noexcept {
     return a.x == b.x && a.y == b.y;
 }
 
+// The hit test runs once per ground label per frame. Under Wine a cursor query is a
+// display-server round trip while the pointer is still, so one answer serves every label
+// tested within the same millisecond. Call with SnapshotMutex held.
+struct CursorSample {
+    POINT point{};
+    LONGLONG taken{};
+    bool valid{};
+};
+CursorSample HitTestCursor;
+
+bool HitTestCursorLocked(POINT& out) noexcept {
+    static const LONGLONG lifetime = [] {
+        LARGE_INTEGER frequency{};
+        return QueryPerformanceFrequency(&frequency) ? frequency.QuadPart / 1000 : 0;
+    }();
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    if (!HitTestCursor.valid || now.QuadPart - HitTestCursor.taken >= lifetime
+        || now.QuadPart < HitTestCursor.taken) {
+        HitTestCursor.valid = GetCursorPos(&HitTestCursor.point) != FALSE;
+        HitTestCursor.taken = now.QuadPart;
+    }
+    out = HitTestCursor.point;
+    return HitTestCursor.valid;
+}
+
 void ReleaseString(const NativeString& result) noexcept {
     if (!result.data || result.data == result.inlineData
         || (result.capacity & InlineStorage) != 0) return;
@@ -139,17 +165,22 @@ bool __fastcall ObserveHit(void* labels, const void* record, bool selected) noex
     if (!Enabled.load(std::memory_order_acquire) || selected)
         return Original(labels, record, selected);
     POINT before{};
-    const bool haveBefore = GetCursorPos(&before) != FALSE;
+    bool haveBefore{};
     std::uint64_t epoch{};
     {
         const std::lock_guard lock(SnapshotMutex);
+        haveBefore = HitTestCursorLocked(before);
         epoch = Epoch;
     }
     const auto handled = Original(labels, record, selected);
     if (!haveBefore || !Enabled.load(std::memory_order_acquire)) return handled;
 
     POINT cursor{};
-    if (!GetCursorPos(&cursor) || !SamePoint(before, cursor)) return handled;
+    {
+        const std::lock_guard lock(SnapshotMutex);
+        if (!HitTestCursorLocked(cursor)) return handled;
+    }
+    if (!SamePoint(before, cursor)) return handled;
     const auto id = ReadField(record, 0x10);
     const auto client = At<ContextFn>(LocalContext)();
     // A handled miss can clear native selection and still return true.
@@ -253,27 +284,38 @@ void SetPreference(bool enabled) noexcept {
     UpdateEnablementLocked();
 }
 
-bool HasFreshTooltip() noexcept {
+// Asks for the cursor only when there is a recent tooltip to place; `cursor` is then the
+// screen position this frame draws at.
+bool HasFreshTooltip(POINT& cursor) noexcept {
     if (!Enabled.load(std::memory_order_acquire)) return false;
-    POINT cursor{};
+    {
+        const std::lock_guard lock(SnapshotMutex);
+        if (Current.text.empty() || GetTickCount64() - Current.seen > MaximumAge)
+            return false;
+    }
     if (!GetCursorPos(&cursor)) return false;
     const std::lock_guard lock(SnapshotMutex);
     return !Current.text.empty() && GetTickCount64() - Current.seen <= MaximumAge
         && SamePoint(Current.cursor, cursor);
 }
 
+bool HasFreshTooltip() noexcept {
+    POINT cursor{};
+    return HasFreshTooltip(cursor);
+}
+
 void Draw(const D2RL::PluginContext* context,
           const D2RL::ThreadServiceV1* threadService) noexcept {
-    if (!HasFreshTooltip()) return;
+    POINT screen{};
+    if (!HasFreshTooltip(screen)) return;
     const auto window = GetD3D12ImGuiHostStatus().gameWindow;
     if (!window || GetForegroundWindow() != window) return;
     // Validate even if pickup removed the label and no further hit test runs.
     RequestValidation(context, threadService);
     const auto* viewport = ImGui::GetMainViewport();
     const std::lock_guard lock(SnapshotMutex);
-    POINT screen{};
     if (Current.text.empty() || GetTickCount64() - Current.seen > MaximumAge
-        || !GetCursorPos(&screen) || !SamePoint(Current.cursor, screen)
+        || !SamePoint(Current.cursor, screen)
         || !ScreenToClient(window, &screen)) return;
     const ImVec2 cursor{viewport->Pos.x + static_cast<float>(screen.x),
                         viewport->Pos.y + static_cast<float>(screen.y)};
