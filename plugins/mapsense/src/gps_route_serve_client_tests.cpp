@@ -113,10 +113,10 @@ auto RunFakeHelper() -> int {
             if (kind == 4U) {
                 body.assign(text, text + sizeof(text) - 1U);
             } else {
-                const std::uint32_t length = sizeof(text) - 1U;
+                const std::uint32_t textLength = sizeof(text) - 1U;
                 body.resize(4U);
-                std::memcpy(body.data(), &length, 4U);
-                body.insert(body.end(), text, text + length);
+                std::memcpy(body.data(), &textLength, 4U);
+                body.insert(body.end(), text, text + textLength);
                 body.insert(body.end(), payload.begin(), payload.end());
             }
             Reply(out, id, 0U, body.data(), static_cast<std::uint32_t>(body.size()));
