@@ -39,6 +39,26 @@ fn appendRouteInteger(
     try output.appendSlice(allocator, &bytes);
 }
 
+/// Buffered stderr for the one-shot label/geometry commands: the same bytes
+/// std.debug.print wrote before, flushed when the command returns (also on error,
+/// before Zig reports the error).
+const StderrOutput = struct {
+    threaded: std.Io.Threaded = std.Io.Threaded.init_single_threaded,
+    buffer: [4096]u8 = undefined,
+    file_writer: ?std.Io.File.Writer = null,
+
+    fn writer(self: *StderrOutput) *std.Io.Writer {
+        if (self.file_writer == null) {
+            self.file_writer = std.Io.File.stderr().writerStreaming(self.threaded.io(), &self.buffer);
+        }
+        return &self.file_writer.?.interface;
+    }
+
+    fn flush(self: *StderrOutput) void {
+        if (self.file_writer) |*file_writer| file_writer.interface.flush() catch {};
+    }
+};
+
 /// Builds the MSR1/MSR2 route bytes from an environment that already holds the
 /// request's tables. Shared by the one-shot `route-binary`/`route-follow-binary`
 /// commands and the `serve` loop, so both produce the same bytes.
@@ -576,26 +596,34 @@ fn appendSignedLe(
     try appendUnsignedLe(U, output, allocator, @bitCast(value));
 }
 
-fn writeGeometryBinaryWithContext(
+const GeometryStats = struct {
+    level_count: u32,
+    cell_count: u32,
+    digest: u64,
+    started: u64,
+};
+
+/// Builds the MSA1 geometry bytes into `output`. Shared by `geometry-binary`,
+/// `atlas-binary` and `serve`.
+fn buildGeometryBinaryWithContext(
     allocator: std.mem.Allocator,
     ctx: *drlg.Ctx,
     seed: u32,
     difficulty_value: u32,
     act_no: i32,
     scope_level_id: i32,
-    output_path: []const u8,
-) !void {
+    output: *std.ArrayListUnmanaged(u8),
+) !GeometryStats {
     const difficulty: drlg.Difficulty = switch (difficulty_value) {
         0 => .normal,
         1 => .nightmare,
         2 => .hell,
         else => return error.InvalidDifficulty,
     };
-    if (act_no < 0 or act_no >= 5 or scope_level_id < 0 or output_path.len == 0) {
+    if (act_no < 0 or act_no >= 5 or scope_level_id < 0) {
         return error.InvalidGeometryRequest;
     }
     const started = performanceCounter();
-    const frequency = performanceFrequency();
     var result = try render.generateActAutomapGeometry(
         ctx,
         allocator,
@@ -646,65 +674,106 @@ fn writeGeometryBinaryWithContext(
         ) catch return error.GeometryTooLarge,
     ) catch return error.GeometryTooLarge;
     if (total_size > 16 * 1_024 * 1_024) return error.GeometryTooLarge;
-    var output: std.ArrayListUnmanaged(u8) = .empty;
-    defer output.deinit(allocator);
+    output.clearRetainingCapacity();
     try output.ensureTotalCapacity(allocator, total_size);
     try output.appendSlice(allocator, "MSA1");
-    try appendUnsignedLe(u16, &output, allocator, 3); // protocol version
+    try appendUnsignedLe(u16, output, allocator, 3); // protocol version
     try appendUnsignedLe(
         u16,
-        &output,
+        output,
         allocator,
         if (scope_level_id == 0) 1 else 2,
     );
-    try appendUnsignedLe(u32, &output, allocator, seed);
+    try appendUnsignedLe(u32, output, allocator, seed);
     try output.append(allocator, @intCast(difficulty_value));
     try output.append(allocator, @intCast(act_no));
-    try appendUnsignedLe(u16, &output, allocator, 0);
-    try appendSignedLe(i32, &output, allocator, scope_level_id);
-    try appendUnsignedLe(u32, &output, allocator, level_count);
-    try appendUnsignedLe(u32, &output, allocator, cell_count);
-    try appendUnsignedLe(u64, &output, allocator, digest);
+    try appendUnsignedLe(u16, output, allocator, 0);
+    try appendSignedLe(i32, output, allocator, scope_level_id);
+    try appendUnsignedLe(u32, output, allocator, level_count);
+    try appendUnsignedLe(u32, output, allocator, cell_count);
+    try appendUnsignedLe(u64, output, allocator, digest);
     for (result.levels) |level| {
         const selected = if (scope_level_id == 0)
             isStandardCampaignLevel(act_no, level.level_id)
         else
             level.level_id == scope_level_id;
         if (!selected) continue;
-        try appendSignedLe(i32, &output, allocator, level.level_id);
+        try appendSignedLe(i32, output, allocator, level.level_id);
         try output.append(allocator, level.layer);
         try output.appendSlice(allocator, &[_]u8{ 0, 0, 0 });
-        try appendUnsignedLe(u32, &output, allocator, @intCast(level.cells.len));
+        try appendUnsignedLe(u32, output, allocator, @intCast(level.cells.len));
         for (level.cells) |cell| {
-            try appendSignedLe(i32, &output, allocator, cell.frame);
-            try appendSignedLe(i32, &output, allocator, cell.tx);
-            try appendSignedLe(i32, &output, allocator, cell.ty);
+            try appendSignedLe(i32, output, allocator, cell.frame);
+            try appendSignedLe(i32, output, allocator, cell.tx);
+            try appendSignedLe(i32, output, allocator, cell.ty);
             try output.append(allocator, @intFromBool(cell.wall_tree));
             try output.append(allocator, @intFromBool(cell.raised));
             try output.appendSlice(allocator, &[_]u8{ 0, 0 });
         }
     }
     if (output.items.len != total_size) return error.GeometrySizeMismatch;
-    var threaded = std.Io.Threaded.init_single_threaded;
-    const io = threaded.io();
-    try std.Io.Dir.cwd().writeFile(io, .{
-        .sub_path = output_path,
-        .data = output.items,
-    });
-    std.debug.print(
+    return .{
+        .level_count = level_count,
+        .cell_count = cell_count,
+        .digest = digest,
+        .started = started,
+    };
+}
+
+fn printGeometryLine(
+    out: *std.Io.Writer,
+    seed: u32,
+    difficulty_value: u32,
+    act_no: i32,
+    scope_level_id: i32,
+    stats: GeometryStats,
+    byte_count: usize,
+) !void {
+    try out.print(
         "MSA1 seed={d} difficulty={d} act={d} scope-level={d} levels={d} cells={d} bytes={d} digest={x} elapsed_ms={d:.3}\n",
         .{
             seed,
             difficulty_value,
             act_no,
             scope_level_id,
-            level_count,
-            cell_count,
-            output.items.len,
-            digest,
-            elapsedMilliseconds(started, performanceCounter(), frequency),
+            stats.level_count,
+            stats.cell_count,
+            byte_count,
+            stats.digest,
+            elapsedMilliseconds(stats.started, performanceCounter(), performanceFrequency()),
         },
     );
+}
+
+fn writeGeometryBinaryWithContext(
+    allocator: std.mem.Allocator,
+    ctx: *drlg.Ctx,
+    out: *std.Io.Writer,
+    seed: u32,
+    difficulty_value: u32,
+    act_no: i32,
+    scope_level_id: i32,
+    output_path: []const u8,
+) !void {
+    if (output_path.len == 0) return error.InvalidGeometryRequest;
+    var output: std.ArrayListUnmanaged(u8) = .empty;
+    defer output.deinit(allocator);
+    const stats = try buildGeometryBinaryWithContext(
+        allocator,
+        ctx,
+        seed,
+        difficulty_value,
+        act_no,
+        scope_level_id,
+        &output,
+    );
+    var threaded = std.Io.Threaded.init_single_threaded;
+    const io = threaded.io();
+    try std.Io.Dir.cwd().writeFile(io, .{
+        .sub_path = output_path,
+        .data = output.items,
+    });
+    try printGeometryLine(out, seed, difficulty_value, act_no, scope_level_id, stats, output.items.len);
 }
 
 fn writeGeometryBinary(
@@ -718,9 +787,12 @@ fn writeGeometryBinary(
 ) !void {
     var ctx = try inputs.context(allocator, data_options);
     defer ctx.deinit();
+    var stderr: StderrOutput = .{};
+    defer stderr.flush();
     try writeGeometryBinaryWithContext(
         allocator,
         &ctx,
+        stderr.writer(),
         seed,
         difficulty_value,
         act_no,
@@ -1016,6 +1088,7 @@ fn findPresetFacadeOpening(
 fn emitLabelAtlasWithContext(
     allocator: std.mem.Allocator,
     ctx: *drlg.Ctx,
+    out: *std.Io.Writer,
     seed: u32,
     difficulty_value: u32,
     act_no: i32,
@@ -1057,7 +1130,7 @@ fn emitLabelAtlasWithContext(
     defer object_table.deinit();
     const permanent_portal_class_id = object_table.permanentPortalClassId();
 
-    std.debug.print(
+    try out.print(
         "MS1 H 3 {d} {d} {d} {d}\n",
         .{ seed, difficulty_value, act_no, current_level },
     );
@@ -1086,7 +1159,7 @@ fn emitLabelAtlasWithContext(
         }
         const anchor_x = minimum_x * 5 + @divTrunc((maximum_x - minimum_x) * 5, 2);
         const anchor_y = minimum_y * 5 + @divTrunc((maximum_y - minimum_y) * 5, 2);
-        std.debug.print(
+        try out.print(
             "MS1 L {d} {d} {d} {d} {d} {d}\n",
             .{
                 level.meta.level_id,
@@ -1099,7 +1172,7 @@ fn emitLabelAtlasWithContext(
         );
         if (level.meta.level_id == current_level) {
             for (level.meta.rooms) |room| {
-                std.debug.print(
+                try out.print(
                     "MS1 R {d} {d} {d} {d} {d}\n",
                     .{ level.meta.level_id, room.x, room.y, room.w, room.h },
                 );
@@ -1125,7 +1198,7 @@ fn emitLabelAtlasWithContext(
                     level_index,
                     exit.dest_level_id,
                 ) orelse continue;
-                std.debug.print(
+                try out.print(
                     "MS1 E {d} {d} {d} {d} {d}\n",
                     .{
                         level.meta.level_id,
@@ -1138,7 +1211,7 @@ fn emitLabelAtlasWithContext(
                 exit_count += 1;
                 continue;
             }
-            std.debug.print(
+            try out.print(
                 "MS1 E {d} {d} {d} {d} {d}\n",
                 .{
                     level.meta.level_id,
@@ -1152,7 +1225,7 @@ fn emitLabelAtlasWithContext(
         }
         for (level.waypoints) |waypoint| {
             if (!waypoint.exact) continue;
-            std.debug.print(
+            try out.print(
                 "MS1 W {d} {d} {d} {d}\n",
                 .{
                     level.meta.level_id,
@@ -1202,7 +1275,7 @@ fn emitLabelAtlasWithContext(
                     }
                 }
                 if (portal_min_x != std.math.maxInt(i32)) {
-                    std.debug.print(
+                    try out.print(
                         "MS1 P {d} {d} {d} {d} {d}\n",
                         .{
                             level.meta.level_id,
@@ -1223,7 +1296,7 @@ fn emitLabelAtlasWithContext(
             }
         }
     }
-    std.debug.print(
+    try out.print(
         "MS1 Z {d} {d} {d} {d} {d} {d:.3}\n",
         .{
             result.levels.len,
@@ -1247,9 +1320,12 @@ fn emitLabelAtlas(
 ) !void {
     var ctx = try inputs.context(allocator, data_options);
     defer ctx.deinit();
+    var stderr: StderrOutput = .{};
+    defer stderr.flush();
     try emitLabelAtlasWithContext(
         allocator,
         &ctx,
+        stderr.writer(),
         seed,
         difficulty_value,
         act_no,
@@ -1269,9 +1345,12 @@ fn writePrimaryAtlasBinary(
 ) !void {
     var ctx = try inputs.context(allocator, data_options);
     defer ctx.deinit();
+    var stderr: StderrOutput = .{};
+    defer stderr.flush();
     try emitLabelAtlasWithContext(
         allocator,
         &ctx,
+        stderr.writer(),
         seed,
         difficulty_value,
         act_no,
@@ -1280,6 +1359,7 @@ fn writePrimaryAtlasBinary(
     try writeGeometryBinaryWithContext(
         allocator,
         &ctx,
+        stderr.writer(),
         seed,
         difficulty_value,
         act_no,
@@ -1638,7 +1718,8 @@ pub fn main(init: std.process.Init.Minimal) !void {
 // Request  header (16 bytes): "MSQ1", u16 version, u16 kind, u32 id, u32 payload length.
 // Response header (16 bytes): "MSP1", u16 version, u16 status, u32 id, u32 payload length.
 // Kinds: 1 ping (payload empty; reply: the helper identity text), 2 route,
-//        3 shutdown (reply empty, then exit 0).
+//        3 shutdown (reply empty, then exit 0), 4 labels, 5 geometry, 6 atlas
+//        (the `labels`, `geometry-binary` and `atlas-binary` commands; see runServeAtlas).
 // Route payload: u32 seed, u32 difficulty, i32 level, i32 from x, i32 from y,
 //        i32 to x, i32 to y, u8 mode (0 walk, 1 teleport), u8 follow (0/1), u16 0,
 //        u64 table fingerprint (the caller's), u8 excel-root count, u8 tiles-root count,
@@ -1647,30 +1728,62 @@ pub fn main(init: std.process.Init.Minimal) !void {
 //        name), 2 malformed request (payload: error name). A malformed frame header
 //        ends the helper: the stream cannot be resynchronised.
 //
-// Cache: the tables of one {excel roots, tiles roots, caller fingerprint} and up
-// to MaximumServeEnvironments route environments ({seed, difficulty}; acts load on
-// demand as in the one-shot path). A request for other roots or another
-// fingerprint drops every cached environment and reloads the tables. Least
+// Cache: the tables of one {excel roots, tiles roots} (reloaded when a table file's
+// size or modification time changes), one drlg context for label/geometry/atlas
+// requests, and up to MaximumServeEnvironments route environments ({seed,
+// difficulty}; acts load on demand as in the one-shot path). Other roots or changed
+// tables drop everything. The caller's route fingerprint is only echoed. Least
 // recently used environments are evicted first. An environment whose act loading
 // failed is dropped, so a partially loaded world is never reused.
 
-pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.2-fork.1";
+pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.2-fork.2";
 const serve_protocol_version: u16 = 1;
-const serve_identity = helper_identity ++ " serve 1";
+const serve_identity = helper_identity ++ " serve 2";
 const MaximumServeEnvironments: usize = 2;
 const MaximumServeRequestPayload: u32 = 1024 * 1024;
 
-const ServeKind = enum(u16) { ping = 1, route = 2, shutdown = 3 };
+const ServeKind = enum(u16) { ping = 1, route = 2, shutdown = 3, labels = 4, geometry = 5, atlas = 6 };
 const ServeStatus = enum(u16) { ok = 0, failed = 1, malformed = 2 };
+
+const TableStamp = struct {
+    root: i32 = -1,
+    size: u64 = 0,
+    mtime: i128 = 0,
+};
+
+/// Where each input table resolves (first root that has it, as LoadedInputs.load
+/// picks it), with its size and modification time. Same stamps = same tables.
+fn stampInputTables(options: *const DataOptions) ![LoadedInputs.filenames.len]TableStamp {
+    var threaded = std.Io.Threaded.init_single_threaded;
+    const io = threaded.io();
+    var stamps: [LoadedInputs.filenames.len]TableStamp = .{TableStamp{}} ** LoadedInputs.filenames.len;
+    const roots = options.excel_roots[0..options.excel_root_count];
+    for (LoadedInputs.filenames, 0..) |filename, table| {
+        for (roots, 0..) |root, root_index| {
+            var pathbuf: [MaximumDataPathBytes]u8 = undefined;
+            const path = std.fmt.bufPrint(&pathbuf, "{s}/{s}", .{ root, filename }) catch return error.DataPathTooLong;
+            const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch continue;
+            stamps[table] = .{
+                .root = @intCast(root_index),
+                .size = stat.size,
+                .mtime = @intCast(stat.mtime.nanoseconds),
+            };
+            break;
+        }
+    }
+    return stamps;
+}
 
 const ServeTables = struct {
     arena: std.heap.ArenaAllocator,
     options: DataOptions,
-    fingerprint_key: u64,
+    stamps: [LoadedInputs.filenames.len]TableStamp,
     inputs: LoadedInputs,
+    /// drlg context for label/geometry/atlas requests (created on first use).
+    label_ctx: ?drlg.Ctx = null,
 
-    fn sameKey(self: *const ServeTables, options: *const DataOptions, fingerprint: u64) bool {
-        if (self.fingerprint_key != fingerprint) return false;
+    fn sameKey(self: *const ServeTables, options: *const DataOptions, stamps: *const [LoadedInputs.filenames.len]TableStamp) bool {
+        if (!std.meta.eql(self.stamps, stamps.*)) return false;
         if (self.options.excel_root_count != options.excel_root_count) return false;
         if (self.options.tiles_root_count != options.tiles_root_count) return false;
         for (0..options.excel_root_count) |i| {
@@ -1707,6 +1820,7 @@ const ServeState = struct {
     fn dropTables(self: *ServeState) void {
         self.dropEnvironments();
         if (self.tables) |*tables| {
+            if (tables.label_ctx) |*ctx| ctx.deinit();
             tables.inputs.deinit(self.allocator);
             tables.arena.deinit();
         }
@@ -1718,10 +1832,11 @@ const ServeState = struct {
         self.output.deinit(self.allocator);
     }
 
-    /// Tables for these roots and caller fingerprint, loaded once.
-    fn ensureTables(self: *ServeState, request: *const DataOptions, fingerprint: u64) !*ServeTables {
+    /// Tables for these roots, loaded once and reloaded when a table file changes.
+    fn ensureTables(self: *ServeState, request: *const DataOptions) !*ServeTables {
+        const stamps = try stampInputTables(request);
         if (self.tables) |*tables| {
-            if (tables.sameKey(request, fingerprint)) return tables;
+            if (tables.sameKey(request, &stamps)) return tables;
         }
         self.dropTables();
         var arena = std.heap.ArenaAllocator.init(self.allocator);
@@ -1737,7 +1852,7 @@ const ServeState = struct {
         self.tables = .{
             .arena = arena,
             .options = options,
-            .fingerprint_key = fingerprint,
+            .stamps = stamps,
             .inputs = inputs,
         };
         return &self.tables.?;
@@ -1776,6 +1891,18 @@ const ServeState = struct {
             .last_used = self.use_counter,
         };
         return &self.environments[victim].?;
+    }
+
+    fn labelContext(self: *ServeState, tables: *ServeTables) !*drlg.Ctx {
+        if (tables.label_ctx == null) {
+            tables.label_ctx = try tables.inputs.context(self.allocator, tables.options);
+        }
+        return &tables.label_ctx.?;
+    }
+
+    fn dropLabelContext(tables: *ServeTables) void {
+        if (tables.label_ctx) |*ctx| ctx.deinit();
+        tables.label_ctx = null;
     }
 
     fn dropEnvironment(self: *ServeState, entry: *ServeEnvironment) void {
@@ -1851,6 +1978,79 @@ fn parseServeRoute(payload: []const u8) !ServeRouteRequest {
     return request;
 }
 
+const ServeAtlasRequest = struct {
+    seed: u32,
+    difficulty: u32,
+    act: i32,
+    level_id: i32,
+    options: DataOptions,
+};
+
+/// Payload of labels/geometry/atlas: u32 seed, u32 difficulty, i32 act, i32 current level,
+/// u8 excel-root count, u8 tiles-root count, u16 0, then the roots as for routes.
+fn parseServeAtlas(payload: []const u8) !ServeAtlasRequest {
+    if (payload.len < 20) return error.MalformedAtlasRequest;
+    var request: ServeAtlasRequest = .{
+        .seed = std.mem.readInt(u32, payload[0..4], .little),
+        .difficulty = std.mem.readInt(u32, payload[4..8], .little),
+        .act = std.mem.readInt(i32, payload[8..12], .little),
+        .level_id = std.mem.readInt(i32, payload[12..16], .little),
+        .options = .{},
+    };
+    const excel_count = payload[16];
+    const tiles_count = payload[17];
+    var offset: usize = 20;
+    var index: usize = 0;
+    while (index < @as(usize, excel_count) + tiles_count) : (index += 1) {
+        if (payload.len - offset < 2) return error.MalformedAtlasRequest;
+        const length = std.mem.readInt(u16, payload[offset..][0..2], .little);
+        offset += 2;
+        if (payload.len - offset < length) return error.MalformedAtlasRequest;
+        const root = payload[offset .. offset + length];
+        offset += length;
+        if (index < excel_count) {
+            try DataOptions.appendRoot(&request.options.excel_roots, &request.options.excel_root_count, root);
+        } else {
+            try DataOptions.appendRoot(&request.options.tiles_roots, &request.options.tiles_root_count, root);
+        }
+    }
+    if (offset != payload.len) return error.MalformedAtlasRequest;
+    return request;
+}
+
+/// labels: the text `labels` prints. geometry/atlas: u32 text length, the text
+/// (`atlas-binary`: labels + MSA1 line; `geometry-binary`: MSA1 line), then the MSA1
+/// bytes the one-shot command writes to its file.
+fn runServeAtlas(
+    state: *ServeState,
+    tables: *ServeTables,
+    kind: ServeKind,
+    request: ServeAtlasRequest,
+    text: *std.Io.Writer.Allocating,
+    response: *std.ArrayListUnmanaged(u8),
+) !void {
+    const ctx = try state.labelContext(tables);
+    text.clearRetainingCapacity();
+    response.clearRetainingCapacity();
+    if (kind == .labels or kind == .atlas) {
+        try emitLabelAtlasWithContext(state.allocator, ctx, &text.writer, request.seed, request.difficulty, request.act, request.level_id);
+    }
+    if (kind == .labels) {
+        try response.appendSlice(state.allocator, text.written());
+        return;
+    }
+    const scope: i32 = if (kind == .atlas and !isStandardCampaignLevel(request.act, request.level_id)) request.level_id else 0;
+    const stats = try buildGeometryBinaryWithContext(state.allocator, ctx, request.seed, request.difficulty, request.act, scope, &state.output);
+    try printGeometryLine(&text.writer, request.seed, request.difficulty, request.act, scope, stats, state.output.items.len);
+    const written = text.written();
+    try response.ensureTotalCapacity(state.allocator, 4 + written.len + state.output.items.len);
+    var length: [4]u8 = undefined;
+    std.mem.writeInt(u32, &length, @intCast(written.len), .little);
+    response.appendSliceAssumeCapacity(&length);
+    response.appendSliceAssumeCapacity(written);
+    response.appendSliceAssumeCapacity(state.output.items);
+}
+
 fn writeServeResponse(io: std.Io, id: u32, status: ServeStatus, payload: []const u8) !void {
     var header: [16]u8 = undefined;
     @memcpy(header[0..4], "MSP1");
@@ -1881,6 +2081,10 @@ fn serve(allocator: std.mem.Allocator) !void {
     defer state.deinit();
     var payload: std.ArrayListUnmanaged(u8) = .empty;
     defer payload.deinit(allocator);
+    var text: std.Io.Writer.Allocating = .init(allocator);
+    defer text.deinit();
+    var atlas_response: std.ArrayListUnmanaged(u8) = .empty;
+    defer atlas_response.deinit(allocator);
 
     while (true) {
         var header: [16]u8 = undefined;
@@ -1910,12 +2114,30 @@ fn serve(allocator: std.mem.Allocator) !void {
                 try writeServeResponse(io, id, .ok, "");
                 return;
             },
+            .labels, .geometry, .atlas => {
+                const request = parseServeAtlas(payload.items) catch |err| {
+                    try writeServeResponse(io, id, .malformed, @errorName(err));
+                    continue;
+                };
+                const tables = state.ensureTables(&request.options) catch |err| {
+                    state.dropTables();
+                    try writeServeResponse(io, id, .failed, @errorName(err));
+                    continue;
+                };
+                runServeAtlas(&state, tables, kind, request, &text, &atlas_response) catch |err| {
+                    // A failed generation may leave the drlg context half way: start a new one.
+                    ServeState.dropLabelContext(tables);
+                    try writeServeResponse(io, id, .failed, @errorName(err));
+                    continue;
+                };
+                try writeServeResponse(io, id, .ok, atlas_response.items);
+            },
             .route => {
                 const request = parseServeRoute(payload.items) catch |err| {
                     try writeServeResponse(io, id, .malformed, @errorName(err));
                     continue;
                 };
-                const tables = state.ensureTables(&request.options, request.fingerprint) catch |err| {
+                const tables = state.ensureTables(&request.options) catch |err| {
                     state.dropTables();
                     try writeServeResponse(io, id, .failed, @errorName(err));
                     continue;
