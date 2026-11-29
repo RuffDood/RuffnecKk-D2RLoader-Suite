@@ -1733,13 +1733,15 @@ pub fn main(init: std.process.Init.Minimal) !void {
 // requests, and up to MaximumServeEnvironments route environments ({seed,
 // difficulty}; acts load on demand as in the one-shot path). Other roots or changed
 // tables drop everything. The caller's route fingerprint is only echoed. Least
-// recently used environments are evicted first. An environment whose act loading
-// failed is dropped, so a partially loaded world is never reused.
+// recently used environments are evicted first, before the new one is built. An
+// environment whose act loading failed is dropped, so a partially loaded world is
+// never reused. One environment caps the helper at about 230 MB; switching
+// character or difficulty rebuilds it (about 0.4 s).
 
 pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.2-fork.2";
 const serve_protocol_version: u16 = 1;
 const serve_identity = helper_identity ++ " serve 2";
-const MaximumServeEnvironments: usize = 2;
+const MaximumServeEnvironments: usize = 1;
 const MaximumServeRequestPayload: u32 = 1024 * 1024;
 
 const ServeKind = enum(u16) { ping = 1, route = 2, shutdown = 3, labels = 4, geometry = 5, atlas = 6 };
