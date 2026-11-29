@@ -377,7 +377,7 @@ void WorkerMain() noexcept {
         std::vector<std::uint8_t> bytes;
         GpsRouteArtifact artifact{};
         std::uint64_t inputFingerprint{};
-        const bool fingerprintReady = ComputeGpsRouteInputFingerprint(
+        const bool fingerprintReady = CachedGpsRouteInputFingerprint(
             request.excelRoots, inputFingerprint);
         if (fingerprintReady) {
             request.identity.artifact.dataFingerprint = inputFingerprint;
@@ -524,6 +524,101 @@ auto ComputeGpsRouteInputFingerprint(
         fingerprint = 0U;
         return false;
     }
+}
+
+namespace {
+
+// One stat per candidate table file (no open or read) decides whether the last fingerprint still
+// applies. GetFileAttributesExW reports size and last-write time in one call; under Wine it does
+// not open the file. Any doubt (an error other than "not found", or a directory where a table is
+// expected) falls back to the full computation, so the value is always the one
+// ComputeGpsRouteInputFingerprint gives for the same files.
+struct FingerprintTableStamp final {
+    std::int32_t rootIndex{-1};
+    std::uint64_t size{};
+    std::uint64_t lastWrite{};
+    auto operator==(const FingerprintTableStamp&) const noexcept -> bool = default;
+};
+
+struct FingerprintCacheEntry final {
+    std::vector<std::filesystem::path> roots;
+    std::array<FingerprintTableStamp, InputTableNames.size()> stamps{};
+    std::uint64_t fingerprint{};
+    bool valid{};
+};
+
+std::mutex FingerprintCacheMutex;
+FingerprintCacheEntry FingerprintCache{};
+std::atomic_uint64_t FingerprintCacheHits{};
+std::atomic_uint64_t FingerprintCacheMisses{};
+
+[[nodiscard]] auto StampInputTables(
+        std::span<const std::filesystem::path> excelRoots,
+        std::array<FingerprintTableStamp, InputTableNames.size()>& stamps) noexcept -> bool {
+    try {
+        for (std::size_t table = 0U; table < InputTableNames.size(); ++table) {
+            stamps[table] = {};
+            for (std::size_t root = 0U; root < excelRoots.size(); ++root) {
+                const auto path = excelRoots[root] / std::string{InputTableNames[table]};
+                WIN32_FILE_ATTRIBUTE_DATA data{};
+                if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+                    const auto error = GetLastError();
+                    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) continue;
+                    return false;
+                }
+                if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) return false;
+                stamps[table] = {
+                    .rootIndex = static_cast<std::int32_t>(root),
+                    .size = (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32U)
+                        | data.nFileSizeLow,
+                    .lastWrite = (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32U)
+                        | data.ftLastWriteTime.dwLowDateTime,
+                };
+                break;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+} // namespace
+
+auto CachedGpsRouteInputFingerprint(
+        std::span<const std::filesystem::path> excelRoots,
+        std::uint64_t& fingerprint) noexcept -> bool {
+    std::array<FingerprintTableStamp, InputTableNames.size()> stamps{};
+    const bool stamped = StampInputTables(excelRoots, stamps);
+    if (stamped) {
+        std::scoped_lock lock(FingerprintCacheMutex);
+        if (FingerprintCache.valid && FingerprintCache.stamps == stamps
+            && std::equal(FingerprintCache.roots.begin(), FingerprintCache.roots.end(),
+                excelRoots.begin(), excelRoots.end())) {
+            fingerprint = FingerprintCache.fingerprint;
+            FingerprintCacheHits.fetch_add(1U, std::memory_order_relaxed);
+            return true;
+        }
+    }
+    FingerprintCacheMisses.fetch_add(1U, std::memory_order_relaxed);
+    if (!ComputeGpsRouteInputFingerprint(excelRoots, fingerprint)) return false;
+    if (!stamped) return true;
+    try {
+        std::scoped_lock lock(FingerprintCacheMutex);
+        FingerprintCache.roots.assign(excelRoots.begin(), excelRoots.end());
+        FingerprintCache.stamps = stamps;
+        FingerprintCache.fingerprint = fingerprint;
+        FingerprintCache.valid = true;
+    } catch (...) {
+        std::scoped_lock lock(FingerprintCacheMutex);
+        FingerprintCache.valid = false;
+    }
+    return true;
+}
+
+auto GpsRouteInputFingerprintCacheCounters() noexcept -> std::pair<std::uint64_t, std::uint64_t> {
+    return {FingerprintCacheHits.load(std::memory_order_relaxed),
+        FingerprintCacheMisses.load(std::memory_order_relaxed)};
 }
 
 auto InitializeGpsRouteProvider(

@@ -514,9 +514,48 @@ int main(int argc, char** argv) {
                 : std::string_view{"\0", 1U});
     }
     CHECK(actualFingerprint == expectedFingerprint);
+
+    // Stage 2 cache: same value; reuse while no table changes; recompute after a change.
+    const auto [hitsBefore, missesBefore] = GpsRouteInputFingerprintCacheCounters();
+    std::uint64_t cachedFingerprint{};
+    CHECK(CachedGpsRouteInputFingerprint(roots, cachedFingerprint));
+    CHECK(cachedFingerprint == expectedFingerprint);
+    CHECK(CachedGpsRouteInputFingerprint(roots, cachedFingerprint));
+    CHECK(cachedFingerprint == expectedFingerprint);
+    {
+        const auto [hits, misses] = GpsRouteInputFingerprintCacheCounters();
+        CHECK(misses == missesBefore + 1U);
+        CHECK(hits == hitsBefore + 1U);
+    }
+    {
+        std::ofstream input(fixture / "first" / "levels.txt", std::ios::binary | std::ios::trunc);
+        input << "first-root-changed";
+    }
+    std::uint64_t changedFingerprint{};
+    CHECK(ComputeGpsRouteInputFingerprint(roots, changedFingerprint));
+    CHECK(CachedGpsRouteInputFingerprint(roots, cachedFingerprint));
+    CHECK(cachedFingerprint == changedFingerprint);
+    CHECK(changedFingerprint != expectedFingerprint);
+    {
+        // A table appearing in a root changes the stamp as well.
+        std::ofstream input(fixture / "second" / "objects.txt", std::ios::binary);
+        input << "objects";
+    }
+    CHECK(ComputeGpsRouteInputFingerprint(roots, changedFingerprint));
+    CHECK(CachedGpsRouteInputFingerprint(roots, cachedFingerprint));
+    CHECK(cachedFingerprint == changedFingerprint);
+    {
+        // Different roots never reuse the entry.
+        const std::array otherRoots{fixture / "second"};
+        std::uint64_t otherExpected{};
+        CHECK(ComputeGpsRouteInputFingerprint(otherRoots, otherExpected));
+        CHECK(CachedGpsRouteInputFingerprint(otherRoots, cachedFingerprint));
+        CHECK(cachedFingerprint == otherExpected);
+    }
     {
         std::ofstream empty(fixture / "first" / "lvlprest.txt", std::ios::binary);
     }
+    CHECK(!CachedGpsRouteInputFingerprint(roots, cachedFingerprint));
     CHECK(!ComputeGpsRouteInputFingerprint(
         roots, actualFingerprint));
     std::filesystem::remove_all(fixture, error);
