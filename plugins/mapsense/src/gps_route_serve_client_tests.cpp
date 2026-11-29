@@ -1,0 +1,359 @@
+// gps_route_serve_client: framing, restart and fallback. The test executable doubles as a fake
+// helper: started as "<exe> serve" it speaks the serve protocol in the mode named by the
+// MAPSENSE_FAKE_HELPER environment variable:
+//   serve        answers ping, echoes each route payload behind "MSR2", exits on shutdown
+//   route-error  answers every route with status 1 "StartBlocked"
+//   crash-route  exits with code 3 when a route arrives
+//   hang-route   never answers a route
+//   old          exits with code 1 at once (a helper without `serve`)
+// "<exe> job-child" starts a client, prints the helper pid and exits without shutting it down.
+
+#include "gps_route_serve_client.hpp"
+
+#include <tlhelp32.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+using namespace RuffnecKk::MapSense::RouteServe;
+
+int Failures{};
+
+void Expect(bool condition, const char* what) {
+    std::printf("%s %s\n", condition ? "ok  " : "FAIL", what);
+    std::fflush(stdout);
+    if (!condition) ++Failures;
+}
+
+auto ReadExact(HANDLE handle, void* data, DWORD size) -> bool {
+    auto* bytes = static_cast<std::uint8_t*>(data);
+    while (size != 0U) {
+        DWORD read{};
+        if (!ReadFile(handle, bytes, size, &read, nullptr) || read == 0U) return false;
+        bytes += read;
+        size -= read;
+    }
+    return true;
+}
+
+void Reply(HANDLE out, std::uint32_t id, std::uint16_t status, const void* payload, std::uint32_t size) {
+    std::uint8_t header[16]{'M', 'S', 'P', '1', 1, 0,
+        static_cast<std::uint8_t>(status), static_cast<std::uint8_t>(status >> 8U)};
+    std::memcpy(header + 8, &id, 4U);
+    std::memcpy(header + 12, &size, 4U);
+    DWORD written{};
+    WriteFile(out, header, 16U, &written, nullptr);
+    if (size != 0U) WriteFile(out, payload, size, &written, nullptr);
+}
+
+auto RunFakeHelper() -> int {
+    char mode[64]{};
+    GetEnvironmentVariableA("MAPSENSE_FAKE_HELPER", mode, sizeof(mode));
+    if (std::strcmp(mode, "old") == 0) return 1;
+    const HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    for (;;) {
+        std::uint8_t header[16]{};
+        if (!ReadExact(in, header, 16U)) return 0;
+        std::uint16_t kind{};
+        std::uint32_t id{};
+        std::uint32_t length{};
+        std::memcpy(&kind, header + 6, 2U);
+        std::memcpy(&id, header + 8, 4U);
+        std::memcpy(&length, header + 12, 4U);
+        std::vector<std::uint8_t> payload(length);
+        if (length != 0U && !ReadExact(in, payload.data(), length)) return 0;
+        if (kind == 1U) {
+            const char identity[] = "RuffnecKkMapSenseMapgen 1.0.2-fork.1 serve 1";
+            Reply(out, id, 0U, identity, sizeof(identity) - 1U);
+        } else if (kind == 3U) {
+            Reply(out, id, 0U, nullptr, 0U);
+            return 0;
+        } else if (std::strcmp(mode, "route-error") == 0) {
+            Reply(out, id, 1U, "StartBlocked", 12U);
+        } else if (std::strcmp(mode, "crash-route") == 0) {
+            ExitProcess(3U);
+        } else if (std::strcmp(mode, "hang-route") == 0) {
+            Sleep(INFINITE);
+        } else {
+            std::vector<std::uint8_t> body{'M', 'S', 'R', '2'};
+            body.insert(body.end(), payload.begin(), payload.end());
+            Reply(out, id, 0U, body.data(), static_cast<std::uint32_t>(body.size()));
+        }
+    }
+}
+
+auto SelfPath() -> std::filesystem::path {
+    wchar_t buffer[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, buffer, MAX_PATH);
+    return buffer;
+}
+
+auto ThreadCount() -> DWORD {
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0U);
+    PROCESSENTRY32W entry{.dwSize = sizeof(entry)};
+    DWORD threads{};
+    if (snapshot != INVALID_HANDLE_VALUE && Process32FirstW(snapshot, &entry)) {
+        do {
+            if (entry.th32ProcessID == GetCurrentProcessId()) threads = entry.cntThreads;
+        } while (Process32NextW(snapshot, &entry));
+    }
+    if (snapshot != INVALID_HANDLE_VALUE) CloseHandle(snapshot);
+    return threads;
+}
+
+auto IsAlive(DWORD pid) -> bool {
+    const HANDLE process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (process == nullptr) return false;
+    const bool alive = WaitForSingleObject(process, 0U) == WAIT_TIMEOUT;
+    CloseHandle(process);
+    return alive;
+}
+
+auto MakeRequest(std::uint32_t seed) -> RouteRequest {
+    RouteRequest request{};
+    request.seed = seed;
+    request.difficulty = 2U;
+    request.levelId = 103;
+    request.fromX = 5000;
+    request.fromY = 5100;
+    request.toX = 5200;
+    request.toY = 5300;
+    request.fingerprint = 0x0123456789ABCDEFULL;
+    request.excelRoots = {L"C:\\mods\\data\\global\\excel"};
+    request.tileRoots = {L"C:\\mods\\data\\global\\tiles", L"D:\\tiles"};
+    return request;
+}
+
+void SetMode(const char* mode) { SetEnvironmentVariableA("MAPSENSE_FAKE_HELPER", mode); }
+
+void TestFraming() {
+    std::vector<std::uint8_t> payload;
+    Expect(EncodeRoutePayload(MakeRequest(7U), payload), "route payload encodes");
+    const std::size_t rootBytes = std::strlen("C:\\mods\\data\\global\\excel") + std::strlen("C:\\mods\\data\\global\\tiles")
+        + std::strlen("D:\\tiles");
+    Expect(payload.size() == 44U + 3U * 2U + rootBytes, "route payload layout has the documented size");
+    Expect(payload[0] == 7U && payload[4] == 2U && payload[40] == 1U && payload[41] == 2U, "seed, difficulty and root counts are where the helper reads them");
+    std::vector<std::uint8_t> frame;
+    Expect(EncodeFrame(Kind::Route, 9U, payload, frame) && frame.size() == 16U + payload.size()
+            && std::memcmp(frame.data(), "MSQ1", 4U) == 0 && frame[6] == 2U && frame[8] == 9U,
+        "frame header: magic, kind, id");
+    const std::uint8_t good[16]{'M', 'S', 'P', '1', 1, 0, 1, 0, 5, 0, 0, 0, 3, 0, 0, 0};
+    ResponseHeader header{};
+    Expect(DecodeResponseHeader(good, header) && header.status == Status::Failed && header.id == 5U && header.length == 3U,
+        "response header decodes");
+    std::uint8_t bad[16]{};
+    std::memcpy(bad, good, 16U);
+    bad[4] = 2U;
+    Expect(!DecodeResponseHeader(bad, header), "another protocol version is refused");
+    std::memcpy(bad, good, 16U);
+    bad[15] = 0x7FU;
+    Expect(!DecodeResponseHeader(bad, header), "an oversized response is refused");
+    RouteRequest tooMany = MakeRequest(1U);
+    tooMany.excelRoots.assign(256U, std::filesystem::path(L"C:\\x"));
+    Expect(!EncodeRoutePayload(tooMany, payload), "more than 255 roots are refused");
+}
+
+void TestServeAndRestart() {
+    SetMode("serve");
+    Client client;
+    std::vector<std::string> log;
+    client.Configure(SelfPath(), nullptr, [&log](bool, const std::string& message) { log.push_back(message); });
+    bool allRoutes = true;
+    for (std::uint32_t index = 0U; index < 50U; ++index) {
+        const auto result = client.Route(MakeRequest(index), 5'000U);
+        std::vector<std::uint8_t> payload;
+        (void)EncodeRoutePayload(MakeRequest(index), payload);
+        allRoutes = allRoutes && result.outcome == Outcome::Route && result.bytes.size() == payload.size() + 4U
+            && std::memcmp(result.bytes.data() + 4, payload.data(), payload.size()) == 0;
+    }
+    Expect(allRoutes, "50 routes answered with the right bytes");
+    Expect(client.GetCounters().processesStarted == 1U, "one helper process for 50 routes");
+
+    // Killed from outside between requests: the next request starts a new helper and succeeds.
+    const DWORD pid = client.HelperProcessId();
+    const HANDLE helper = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, pid);
+    TerminateProcess(helper, 9U);
+    WaitForSingleObject(helper, 5'000U);
+    CloseHandle(helper);
+    const auto afterKill = client.Route(MakeRequest(99U), 5'000U);
+    Expect(afterKill.outcome == Outcome::Route, "a request after the helper was killed succeeds");
+    Expect(client.GetCounters().processesStarted == 2U && client.HelperProcessId() != pid, "a new helper was started");
+
+    // Handles and threads do not grow over 1000 requests.
+    (void)client.Route(MakeRequest(1U), 5'000U);
+    // GetProcessHandleCount is not implemented by Wine; a freshly created handle's value is a
+    // reliable proxy (handles reuse the lowest free slot, so a leak pushes it up).
+    const auto probe = [] {
+        const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        const auto value = reinterpret_cast<std::uintptr_t>(event);
+        CloseHandle(event);
+        DWORD count{};
+        GetProcessHandleCount(GetCurrentProcess(), &count);
+        return std::pair{value, count};
+    };
+    const auto handlesBefore = probe();
+    const auto threadsBefore = ThreadCount();
+    bool steady = true;
+    for (std::uint32_t index = 0U; index < 1'000U; ++index) {
+        steady = steady && client.Route(MakeRequest(index), 5'000U).outcome == Outcome::Route;
+    }
+    const auto handlesAfter = probe();
+    const auto threadsAfter = ThreadCount();
+    std::printf("next handle value %#llx -> %#llx, handle count %lu -> %lu, threads %lu -> %lu over 1000 requests\n",
+        static_cast<unsigned long long>(handlesBefore.first), static_cast<unsigned long long>(handlesAfter.first),
+        static_cast<unsigned long>(handlesBefore.second), static_cast<unsigned long>(handlesAfter.second),
+        static_cast<unsigned long>(threadsBefore), static_cast<unsigned long>(threadsAfter));
+    Expect(steady, "1000 more routes answered");
+    Expect(handlesAfter.first <= handlesBefore.first + 8U && handlesAfter.second <= handlesBefore.second + 2U
+            && threadsAfter <= threadsBefore, "no handle or thread growth");
+    Expect(client.GetCounters().processesStarted == 2U, "still the same helper");
+
+    // Clean shutdown: the helper exits by itself on the shutdown request.
+    const DWORD last = client.HelperProcessId();
+    client.Shutdown(2'000U);
+    Expect(!IsAlive(last), "shutdown ends the helper");
+}
+
+void TestRouteErrorKeepsHelper() {
+    SetMode("route-error");
+    Client client;
+    client.Configure(SelfPath(), nullptr, {});
+    const auto first = client.Route(MakeRequest(1U), 5'000U);
+    const auto second = client.Route(MakeRequest(2U), 5'000U);
+    Expect(first.outcome == Outcome::RouteFailed && first.text == "StartBlocked", "a route error is reported with its name");
+    Expect(second.outcome == Outcome::RouteFailed && client.GetCounters().processesStarted == 1U
+            && client.GetCounters().helperFailures == 0U, "route errors do not restart the helper");
+    client.Shutdown();
+}
+
+void TestCrashFallback() {
+    SetMode("crash-route");
+    Client client;
+    std::vector<std::string> log;
+    client.Configure(SelfPath(), nullptr, [&log](bool warning, const std::string& message) {
+        if (warning) log.push_back(message);
+    });
+    const auto a = client.Route(MakeRequest(1U), 5'000U);
+    const auto b = client.Route(MakeRequest(2U), 5'000U);
+    const auto c = client.Route(MakeRequest(3U), 5'000U);
+    const auto d = client.Route(MakeRequest(4U), 5'000U);
+    Expect(a.outcome == Outcome::HelperFailed && b.outcome == Outcome::HelperFailed && c.outcome == Outcome::HelperFailed,
+        "a crashing helper fails each request and is restarted");
+    Expect(client.GetCounters().processesStarted == 3U, "restarted for each request");
+    Expect(d.outcome == Outcome::Unavailable && client.GetCounters().unavailable, "after 3 failures in a row the one-shot path takes over");
+    Expect(log.size() == 3U, "one log line per failure, none per later request");
+}
+
+void TestOldHelper() {
+    SetMode("old");
+    Client client;
+    std::vector<std::string> log;
+    client.Configure(SelfPath(), nullptr, [&log](bool warning, const std::string& message) {
+        if (warning) log.push_back(message);
+    });
+    const auto first = client.Route(MakeRequest(1U), 5'000U);
+    const auto second = client.Route(MakeRequest(2U), 5'000U);
+    Expect(first.outcome == Outcome::Unavailable && second.outcome == Outcome::Unavailable,
+        "a helper without serve means the one-shot path");
+    Expect(client.GetCounters().processesStarted == 1U && log.size() == 1U, "tried once, logged once");
+}
+
+void TestTimeoutAndStop() {
+    SetMode("hang-route");
+    Client client;
+    client.Configure(SelfPath(), nullptr, {});
+    const auto started = GetTickCount64();
+    const auto result = client.Route(MakeRequest(1U), 400U);
+    const auto elapsed = GetTickCount64() - started;
+    Expect(result.outcome == Outcome::HelperFailed && std::strcmp(result.stage, "serve-timeout") == 0, "a hanging helper times out");
+    Expect(elapsed < 3'000U, "the timeout is honoured");
+
+    const HANDLE stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    Client stopped;
+    stopped.Configure(SelfPath(), stop, {});
+    (void)stopped.Route(MakeRequest(1U), 400U);  // starts the helper, times out
+    struct Arg { HANDLE stop; } arg{stop};
+    const HANDLE setter = CreateThread(nullptr, 0U, [](void* p) -> DWORD {
+        Sleep(200U);
+        SetEvent(static_cast<Arg*>(p)->stop);
+        return 0U;
+    }, &arg, 0U, nullptr);
+    const auto stopResult = stopped.Route(MakeRequest(2U), 10'000U);
+    WaitForSingleObject(setter, INFINITE);
+    CloseHandle(setter);
+    Expect(stopResult.outcome == Outcome::Stopped, "the stop event ends a wait");
+    CloseHandle(stop);
+}
+
+void TestJobKillsHelper() {
+    // A child process owns a client and exits without shutting it down.
+    wchar_t command[MAX_PATH + 32]{};
+    swprintf(command, MAX_PATH + 32, L"\"%ls\" job-child", SelfPath().c_str());
+    SECURITY_ATTRIBUTES inherit{.nLength = sizeof(inherit), .lpSecurityDescriptor = nullptr, .bInheritHandle = TRUE};
+    HANDLE readPipe{};
+    HANDLE writePipe{};
+    CreatePipe(&readPipe, &writePipe, &inherit, 0U);
+    SetHandleInformation(readPipe, HANDLE_FLAG_INHERIT, 0U);
+    STARTUPINFOW startup{.cb = sizeof(startup)};
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdOutput = writePipe;
+    startup.hStdError = writePipe;
+    PROCESS_INFORMATION info{};
+    SetMode("serve");
+    const bool created = CreateProcessW(nullptr, command, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info);
+    CloseHandle(writePipe);
+    char text[64]{};
+    DWORD read{};
+    if (created) {
+        ReadFile(readPipe, text, sizeof(text) - 1U, &read, nullptr);
+        WaitForSingleObject(info.hProcess, 10'000U);
+        CloseHandle(info.hThread);
+        CloseHandle(info.hProcess);
+    }
+    CloseHandle(readPipe);
+    const DWORD helperPid = static_cast<DWORD>(std::strtoul(text, nullptr, 10));
+    bool gone = false;
+    for (int attempt = 0; attempt < 40 && helperPid != 0U; ++attempt) {
+        if (!IsAlive(helperPid)) {
+            gone = true;
+            break;
+        }
+        Sleep(50U);
+    }
+    Expect(helperPid != 0U, "the child started a helper");
+    Expect(gone, "the helper ends when the process that owns it ends (job object)");
+}
+
+auto RunJobChild() -> int {
+    Client client;
+    client.Configure(SelfPath(), nullptr, {});
+    const auto result = client.Route(MakeRequest(1U), 5'000U);
+    std::printf("%lu\n", static_cast<unsigned long>(client.HelperProcessId()));
+    std::fflush(stdout);
+    // Exit without Shutdown and without running destructors.
+    TerminateProcess(GetCurrentProcess(), result.outcome == Outcome::Route ? 0U : 1U);
+    return 0;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    if (argc >= 2 && std::strcmp(argv[1], "serve") == 0) return RunFakeHelper();
+    if (argc >= 2 && std::strcmp(argv[1], "job-child") == 0) return RunJobChild();
+    TestFraming();
+    TestServeAndRestart();
+    TestRouteErrorKeepsHelper();
+    TestCrashFallback();
+    TestOldHelper();
+    TestTimeoutAndStop();
+    TestJobKillsHelper();
+    std::printf("%s (%d failures)\n", Failures == 0 ? "PASS" : "FAILED", Failures);
+    return Failures == 0 ? 0 : 1;
+}

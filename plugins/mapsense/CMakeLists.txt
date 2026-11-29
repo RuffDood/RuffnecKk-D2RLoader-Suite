@@ -90,6 +90,7 @@ add_library(ruffneckk_mapsense SHARED
     src/gps_route_artifact.cpp
     $<$<BOOL:${RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS}>:src/gps_route_coordinator.cpp>
     $<$<BOOL:${RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS}>:src/gps_route_provider.cpp>
+    $<$<BOOL:${RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS}>:src/gps_route_serve_client.cpp>
     src/imgui_settings_panel.cpp
     src/localized_fonts.cpp
     src/txt_mode.cpp
@@ -325,9 +326,23 @@ if(BUILD_TESTING)
     add_test(NAME ruffneckk.mapsense.helper-pipe-wait
         COMMAND ruffneckk_mapsense_helper_pipe_wait_tests)
 
+    add_executable(ruffneckk_mapsense_gps_serve_client_tests
+        src/gps_route_serve_client.cpp src/gps_route_serve_client_tests.cpp)
+    target_compile_features(ruffneckk_mapsense_gps_serve_client_tests PRIVATE cxx_std_20)
+    target_compile_definitions(ruffneckk_mapsense_gps_serve_client_tests PRIVATE
+        WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    if(MSVC)
+        target_compile_options(ruffneckk_mapsense_gps_serve_client_tests PRIVATE
+            /W4 /permissive- /EHsc /utf-8
+            $<$<BOOL:${RUFFNECKK_SUITE_WARNINGS_AS_ERRORS}>:/WX>)
+    endif()
+    add_test(NAME ruffneckk.mapsense.gps-serve-client
+        COMMAND ruffneckk_mapsense_gps_serve_client_tests)
+
     add_executable(ruffneckk_mapsense_gps_route_tests
         src/gps_route_artifact.cpp
         src/gps_route_provider.cpp
+        src/gps_route_serve_client.cpp
         src/gps_route_artifact_tests.cpp)
     target_compile_features(ruffneckk_mapsense_gps_route_tests PRIVATE cxx_std_20)
     target_link_libraries(ruffneckk_mapsense_gps_route_tests PRIVATE

@@ -1,5 +1,6 @@
 #include "process_lifetime_worker.hpp"
 #include "gps_route_provider.hpp"
+#include "gps_route_serve_client.hpp"
 #include "navigation_engine.hpp"
 
 #include <D2RLPlugin/api.h>
@@ -63,6 +64,9 @@ std::vector<GpsRouteProviderPath> Published{};
 std::filesystem::path HelperPath;
 std::filesystem::path OutputRoot;
 HANDLE ActiveChildProcess{};
+// Stage 3: one long-lived `serve` helper per session; the one-shot helper below
+// (RunRouteHelper) remains the fallback.
+RouteServe::Client ServeClient;
 
 class UniqueHandle final {
 public:
@@ -346,6 +350,24 @@ void FingerprintBytes(
     }
 }
 
+[[nodiscard]] auto MakeServeRequest(const GpsRouteProviderRequest& request) -> RouteServe::RouteRequest {
+    const auto& identity = request.identity.artifact;
+    RouteServe::RouteRequest serve{};
+    serve.seed = identity.seed;
+    serve.difficulty = identity.difficulty;
+    serve.levelId = identity.levelId;
+    serve.fromX = identity.fromSubtileX;
+    serve.fromY = identity.fromSubtileY;
+    serve.toX = identity.toSubtileX;
+    serve.toY = identity.toSubtileY;
+    serve.teleport = identity.mode != GpsRouteMode::Walk;
+    serve.follow = true;
+    serve.fingerprint = identity.dataFingerprint;
+    serve.excelRoots.assign(request.excelRoots.begin(), request.excelRoots.end());
+    serve.tileRoots.assign(request.tileRoots.begin(), request.tileRoots.end());
+    return serve;
+}
+
 void WorkerMain() noexcept {
     (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
@@ -383,9 +405,40 @@ void WorkerMain() noexcept {
             request.identity.artifact.dataFingerprint = inputFingerprint;
         }
         DWORD helperExitCode{STILL_ACTIVE};
-        const bool invoked = fingerprintReady
-            && RunRouteHelper(request, artifactPath, helperExitCode);
-        const bool artifactRead = invoked && ReadArtifact(artifactPath, bytes);
+        bool invoked{};
+        bool artifactRead{};
+        std::string serveStage;
+        if (fingerprintReady) {
+            RouteServe::Result served{};
+            try {
+                served = ServeClient.Route(MakeServeRequest(request), RouteTimeoutMilliseconds);
+            } catch (...) {
+                served.outcome = RouteServe::Outcome::RouteFailed;
+                served.stage = "serve-request";
+            }
+            switch (served.outcome) {
+            case RouteServe::Outcome::Route:
+                invoked = true;
+                artifactRead = true;
+                bytes = std::move(served.bytes);
+                break;
+            case RouteServe::Outcome::Stopped:
+                continue;
+            case RouteServe::Outcome::RouteFailed:
+            case RouteServe::Outcome::HelperFailed:
+                try {
+                    serveStage = served.text.empty()
+                        ? std::string(served.stage)
+                        : std::string(served.stage) + ":" + served.text.substr(0U, 64U);
+                } catch (...) {
+                }
+                break;
+            case RouteServe::Outcome::Unavailable:
+                invoked = RunRouteHelper(request, artifactPath, helperExitCode);
+                artifactRead = invoked && ReadArtifact(artifactPath, bytes);
+                break;
+            }
+        }
         const bool artifactParsed = artifactRead
             && ParseGpsRouteArtifact(bytes, request.identity.artifact, artifact);
         const bool valid = artifactParsed;
@@ -407,6 +460,7 @@ void WorkerMain() noexcept {
                     char detail[512]{};
                     const auto& identity = request.identity.artifact;
                     const char* stage = !fingerprintReady ? "fingerprint"
+                        : !serveStage.empty() ? serveStage.c_str()
                         : !invoked ? "helper-process"
                         : !artifactRead ? "artifact-read" : "artifact-parse";
                     std::snprintf(
@@ -646,6 +700,14 @@ auto InitializeGpsRouteProvider(
         Failed.clear();
         Published.clear();
         ActiveChildProcess = nullptr;
+        ServeClient.ResetAvailability();
+        ServeClient.Configure(HelperPath, nullptr,
+            [](bool warning, const std::string& message) {
+                const auto* const context = Context;
+                if (context == nullptr) return;
+                if (warning) context->LogWarn(message.c_str());
+                else context->LogInfo(message.c_str());
+            });
         Worker.Start(WorkerMain);
         Active.store(true, std::memory_order_release);
     } catch (...) {
