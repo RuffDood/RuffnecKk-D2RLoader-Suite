@@ -74,6 +74,20 @@ if(MSVC)
     target_compile_options(ruffneckk_mapsense_imgui PRIVATE /W3 /WX-)
 endif()
 
+# MapSense's game code found by its bytes: the pattern table (patterns/, generated from
+# patterns/patterns.toml by tools/game-patterns/make_patterns.py) and the shared header-only
+# matcher (tools/game-patterns, vendored from Claude Help/tools/game-patterns).
+add_library(ruffneckk_mapsense_game_sites STATIC src/game_sites.cpp)
+target_compile_features(ruffneckk_mapsense_game_sites PUBLIC cxx_std_20)
+target_compile_definitions(ruffneckk_mapsense_game_sites PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_include_directories(ruffneckk_mapsense_game_sites PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/patterns"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/game-patterns")
+target_link_libraries(ruffneckk_mapsense_game_sites PUBLIC D2RLPlugin::D2RLPlugin)
+if(MSVC)
+    target_compile_options(ruffneckk_mapsense_game_sites PRIVATE /W4 /permissive- /EHsc /utf-8)
+endif()
+
 add_library(ruffneckk_mapsense SHARED
     src/seed_selector/selector_ui.cpp
     src/seed_selector/map_seed_selector.cpp
@@ -119,7 +133,9 @@ target_compile_definitions(ruffneckk_mapsense PRIVATE
     RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS=$<BOOL:${RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS}>
 )
 target_include_directories(ruffneckk_mapsense PRIVATE "${MAP_SEED_SELECTOR_GENERATED_DIR}")
+
 target_link_libraries(ruffneckk_mapsense PRIVATE
+    ruffneckk_mapsense_game_sites
     user32
     RuffnecKk::Common
     ruffneckk_mapsense_imgui
@@ -536,5 +552,38 @@ if(BUILD_TESTING AND MINGW)
             mapsense_max_life_102_tests
             ruffneckk_mapsense_txt_mode_tests)
         target_link_options(${_wmain_test} PRIVATE -municode)
+    endforeach()
+endif()
+
+if(BUILD_TESTING)
+    # The game pattern table against memory-layout dumps of the game, with the real matcher
+    # (tools/game-patterns/test_dumps.cpp). Always built; run only when dumps are given.
+    add_executable(ruffneckk_mapsense_game_patterns_tests ../../tools/game-patterns/test_dumps.cpp)
+    target_compile_features(ruffneckk_mapsense_game_patterns_tests PRIVATE cxx_std_17)
+    target_include_directories(ruffneckk_mapsense_game_patterns_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/patterns" "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/game-patterns")
+    target_compile_definitions(ruffneckk_mapsense_game_patterns_tests PRIVATE
+        PATTERNS_HEADER="game_patterns.h" PATTERNS_NS=mapsense_patterns)
+    set(RUFFNECKK_MAPSENSE_GAME_DUMPS "" CACHE STRING
+        "Memory-layout game dumps (loader only) for the game pattern test")
+    set(RUFFNECKK_MAPSENSE_DIRTY_GAME_DUMPS "" CACHE STRING
+        "Game dumps taken with MapSense running, for the game pattern test")
+    if(RUFFNECKK_MAPSENSE_GAME_DUMPS OR RUFFNECKK_MAPSENSE_DIRTY_GAME_DUMPS)
+        set(_dirty_args)
+        foreach(_dump IN LISTS RUFFNECKK_MAPSENSE_DIRTY_GAME_DUMPS)
+            list(APPEND _dirty_args --dirty "${_dump}")
+        endforeach()
+        add_test(NAME ruffneckk.mapsense.game-patterns
+            COMMAND ruffneckk_mapsense_game_patterns_tests ${RUFFNECKK_MAPSENSE_GAME_DUMPS} ${_dirty_args})
+    endif()
+endif()
+
+if(BUILD_TESTING)
+    # Every MapSense test may include a header that reads the found game sites.
+    get_property(_mapsense_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+    foreach(_target IN LISTS _mapsense_targets)
+        if(_target MATCHES "^(ruffneckk_)?mapsense_.*tests$")
+            target_link_libraries(${_target} PRIVATE ruffneckk_mapsense_game_sites)
+        endif()
     endforeach()
 endif()

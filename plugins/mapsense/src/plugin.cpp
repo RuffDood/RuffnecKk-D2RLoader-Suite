@@ -1,4 +1,5 @@
 #include "seed_selector/map_seed_selector.hpp"
+#include "game_sites.hpp"
 #include "seed_selector/selector_ui.hpp"
 #include <D2RLPlugin/api.h>
 #include <RuffnecKk/iht/i_hate_tomls_client.h>
@@ -6509,6 +6510,8 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         "MapSense: D2R build-name '%s' is diagnostic only; native compatibility is decided by the complete fail-closed fingerprint.",
         buildName != nullptr ? buildName : "unavailable");
     context->LogInfo(buildDiagnostic);
+    // Finds all of MapSense's game code by its bytes, once, before any feature checks it.
+    GameSites::Resolve(context);
 
     if (!ValidateSFillLocationDiagnosticSuppression(context)) return false;
 
