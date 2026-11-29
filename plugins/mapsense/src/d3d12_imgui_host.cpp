@@ -2999,8 +2999,22 @@ auto RenderPanelFrame(
     }
 
     ImGui_ImplDX12_NewFrame();
-    ImGui_ImplWin32_NewFrame();
     ImGuiIO& io = ImGui::GetIO();
+    if (MenuOpen.load(std::memory_order_acquire)
+        || OwnedMouseButtons.load(std::memory_order_acquire) != 0U
+        || HasExternalFrameClient(externalClients)) {
+        ImGui_ImplWin32_NewFrame();
+    } else {
+        // Nothing reads ImGui input while only MapSense's own map overlay
+        // draws. The backend's new-frame would ask for the cursor position
+        // every frame (no mouse messages are fed with the menu closed), a
+        // display-server round trip under Wine; only the display size is needed.
+        RECT clientRect{};
+        if (GameWindow != nullptr) GetClientRect(GameWindow, &clientRect);
+        io.DisplaySize = ImVec2(
+            static_cast<float>(clientRect.right - clientRect.left),
+            static_cast<float>(clientRect.bottom - clientRect.top));
+    }
     io.DeltaTime = deltaSeconds > 0.0F && deltaSeconds <= 0.1F
         ? deltaSeconds
         : (1.0F / 60.0F);
