@@ -68,7 +68,9 @@ constexpr std::uint32_t ProgressiveRevealSettlementDelayMilliseconds = 50U;
 constexpr std::uint32_t ProgressiveRevealSettlementRetryLimit = 8U;
 constexpr std::uint32_t ProgressiveRevealUiQueueRetryLimit = 8U;
 constexpr std::uint32_t NativeAtlasCellsPerUiPump = 4'096U;
-constexpr std::uint32_t NativeAtlasPumpDelayMilliseconds = 1U;
+// Stage 2: the pump re-queues itself on the UI thread (it runs in a later root-widget
+// update); the threadpool timer only retries when queueing fails.
+constexpr std::uint32_t NativeAtlasPumpRetryDelayMilliseconds = 16U;
 constexpr std::uint32_t NavigationRefreshRetryLimit = 8U;
 constexpr std::uint32_t NavigationRefreshRetryDelayMilliseconds = 250U;
 constexpr std::uint64_t DynamicNavigationRefreshIntervalMilliseconds = 1'000U;
@@ -1291,6 +1293,7 @@ void CALLBACK NavigationRefreshTimerCallback(
 
 void ScheduleNativeAtlasPump(
     std::uint32_t delayMilliseconds) noexcept;
+void RequestNativeAtlasPump() noexcept;
 void CompleteNativeAtlasLayerRevealIntent(
     const ClientLevelView& current) noexcept;
 #if defined(RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS) \
@@ -1331,7 +1334,7 @@ void OnNativeAutomapLevelObserved(
         }
         if (TryWakeNativeAutomapAtlasPublication(
                 sessionGeneration, currentLevelId)) {
-            ScheduleNativeAtlasPump(1U);
+            RequestNativeAtlasPump();
         }
     }
     if (RevealPreference.load(std::memory_order_acquire) != RevealMode::LabelsOnly
@@ -1566,6 +1569,17 @@ void CancelNativeAtlasPublication(
     return true;
 }
 
+void RequestNativeAtlasPump() noexcept {
+    {
+        std::scoped_lock lock(NativeAtlasPumpMutex);
+        if (NativeAtlasPumpTimer == nullptr) return;
+        NativeAtlasPumpRequested = true;
+    }
+    if (!QueueNativeAtlasPumpOnUi()) {
+        ScheduleNativeAtlasPump(NativeAtlasPumpRetryDelayMilliseconds);
+    }
+}
+
 void CompleteNativeAtlasLayerRevealIntent(
         const ClientLevelView& current) noexcept {
     const auto difficulty = static_cast<std::int32_t>(current.difficulty);
@@ -1686,7 +1700,7 @@ void __cdecl RunNativeAtlasPumpOnUi(
         current,
         NativeAtlasCellsPerUiPump);
     if (pumped == NativeAutomapAtlasPublicationStatus::InProgress) {
-        ScheduleNativeAtlasPump(NativeAtlasPumpDelayMilliseconds);
+        RequestNativeAtlasPump();
         return;
     }
     if (pumped
@@ -1721,7 +1735,7 @@ void CALLBACK NativeAtlasPumpTimerCallback(
         PTP_TIMER) noexcept {
     if (!Operational.load(std::memory_order_acquire)) return;
     if (!QueueNativeAtlasPumpOnUi()) {
-        ScheduleNativeAtlasPump(NativeAtlasPumpDelayMilliseconds);
+        ScheduleNativeAtlasPump(NativeAtlasPumpRetryDelayMilliseconds);
     }
 }
 
@@ -1747,7 +1761,7 @@ void OnExternalLabelAtlasResult(
         sessionGeneration,
         currentLevelId,
         true);
-    ScheduleNativeAtlasPump(1U);
+    RequestNativeAtlasPump();
 }
 
 void __cdecl RunProgressiveRevealStepOnUi(
@@ -2393,7 +2407,7 @@ void __cdecl RetryRememberedRevealOnUi(
                     == NativeAutomapAtlasPublicationStatus::Accepted
                 || publication
                     == NativeAutomapAtlasPublicationStatus::InProgress) {
-                ScheduleNativeAtlasPump(NativeAtlasPumpDelayMilliseconds);
+                RequestNativeAtlasPump();
             }
             CompletePendingRevealReplay(attempt.sessionGeneration);
             return;
@@ -2878,7 +2892,7 @@ auto ExecuteTrackedRevealAction(Action action) noexcept -> RevealOutcome {
     if (IsRevealAllArmAction(action)) {
         CancelPendingRevealReplay();
         if (priorMode == RevealMode::LabelsOnly && outcome == RevealOutcome::Armed) {
-            ScheduleNativeAtlasPump(1U);
+            RequestNativeAtlasPump();
         }
         if (outcome == RevealOutcome::Disarmed) {
             CancelProgressiveReveal();
