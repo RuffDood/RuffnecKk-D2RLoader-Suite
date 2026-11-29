@@ -191,6 +191,7 @@ struct D3D12ImGuiHostStatus {
     std::uint64_t rendererInitAttempts{};
     std::uint64_t rendererInitFailures{};
     std::uint64_t renderedFrames{};
+    std::uint64_t overlayFramesSkipped{};
     std::uint32_t lastInitFailureStage{};
     bool configured{};
     bool hooksInstalled{};

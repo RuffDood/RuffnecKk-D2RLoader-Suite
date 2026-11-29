@@ -59,6 +59,17 @@ struct FrameContext {
     std::uint64_t fenceValue{};
 };
 
+// Stage 2: the overlay records into a ring of command allocators that is two longer than the
+// swap chain, stepped once per submitted overlay frame. Dear ImGui's DX12 backend gets the same
+// frame count, so its per-frame vertex/index buffers rotate in lockstep with this ring. A slot is
+// reused only after its own fence completed; the present path never waits on the GPU. If the GPU
+// is that many overlay frames behind, the overlay is left out of that one frame and counted.
+struct OverlaySlot {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    std::uint64_t fenceValue{};
+};
+constexpr UINT OverlayExtraSlots = 2U;
+
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, UINT);
 using ResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(
     IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
@@ -509,6 +520,9 @@ std::atomic<std::uint64_t> ExactQueueBindings{};
 std::atomic<std::uint64_t> RendererInitAttempts{};
 std::atomic<std::uint64_t> RendererInitFailures{};
 std::atomic<std::uint64_t> RenderedFrames{};
+std::atomic<std::uint64_t> OverlayFramesSkipped{};
+std::vector<OverlaySlot> OverlaySlots;
+std::uint64_t OverlaySlotCursor{};
 std::atomic<std::uint32_t> LastInitFailureStage{};
 std::atomic<bool> HooksInstalledPublished{};
 std::atomic<bool> RendererInitializedPublished{};
@@ -2060,6 +2074,8 @@ void ResetRendererStateLocked(bool clearInputSubclassState = true) noexcept {
     PublishedGameWindow.store(nullptr, std::memory_order_release);
     ActiveSwapChain = nullptr;
     Frames.clear();
+    OverlaySlots.clear();
+    OverlaySlotCursor = 0U;
     CommandList.Reset();
     RtvHeap.Reset();
     SrvHeap.Reset();
@@ -2659,6 +2675,19 @@ auto InitializeRenderer(
                 frame.renderTarget.Get(), nullptr, descriptor);
             descriptor.ptr += descriptorSize;
         }
+        OverlaySlots.clear();
+        OverlaySlots.resize(swapDesc.BufferCount + OverlayExtraSlots);
+        OverlaySlotCursor = 0U;
+        for (auto& slot : OverlaySlots) {
+            if (FAILED(device->CreateCommandAllocator(
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    IID_PPV_ARGS(&slot.allocator)))) {
+                return FailRendererInitialization(
+                    6,
+                    "MapSense: renderer initialization failed at command allocator creation.");
+            }
+            GpuDiagnostics::NameObject(slot.allocator.Get(), L"RuffnecKk MapSense overlay allocator");
+        }
         const auto backBufferDesc = Frames.front().renderTarget->GetDesc();
         const auto menuScale = ComputeMapSenseMenuScale(backBufferDesc.Height);
 
@@ -2746,7 +2775,7 @@ auto InitializeRenderer(
         NotifyContextCreatedLocked(externalClients);
         if (!ImGui_ImplDX12_Init(
                 device.Get(),
-                swapDesc.BufferCount,
+                static_cast<int>(OverlaySlots.size()),
                 BackBufferFormat,
                 SrvHeap.Get(),
                 SrvHeap->GetCPUDescriptorHandleForHeapStart(),
@@ -2873,17 +2902,25 @@ auto RenderPanelFrame(
     const UINT frameIndex = swapChain->GetCurrentBackBufferIndex();
     if (frameIndex >= Frames.size()) return false;
     auto& frame = Frames[frameIndex];
-    // Each allocator belongs to one swap-chain back buffer. Do not begin a new
-    // recording pass until the GPU has completed the preceding submission for
-    // that allocator; skipping this wait can race D2R's presentation path and
-    // produce transient visual corruption even when the overlay frame itself
-    // is omitted.
-    if (!WaitForFenceValueLocked(frame.fenceValue)) {
-        RendererPoisoned = true;
-        RendererInitializedPublished.store(false, std::memory_order_release);
-        LogWarning(
-            "MapSense: the current overlay frame did not reach its fence safely.");
-        return false;
+    if (OverlaySlots.empty()) return false;
+    auto& slot = OverlaySlots[OverlaySlotCursor % OverlaySlots.size()];
+    // Never begin a recording pass on an allocator (or reuse ImGui's frame
+    // buffers) before the GPU completed that slot's previous submission. The
+    // slot is OverlaySlots.size() overlay frames old, so it has completed
+    // unless the GPU is far behind; then this frame goes without the overlay
+    // instead of blocking D2R's present.
+    const auto completed = Fence ? Fence->GetCompletedValue() : 0U;
+    if (!Fence || completed == UINT64_MAX) {
+        if (!WaitForFenceValueLocked(slot.fenceValue)) {
+            RendererPoisoned = true;
+            RendererInitializedPublished.store(false, std::memory_order_release);
+            LogWarning(
+                "MapSense: the current overlay frame did not reach its fence safely.");
+            return false;
+        }
+    } else if (completed < slot.fenceValue) {
+        OverlayFramesSkipped.fetch_add(1U, std::memory_order_relaxed);
+        return true;
     }
 
     if (!EnsureMapSenseLanguageFontsLocked()) return false;
@@ -2946,7 +2983,7 @@ auto RenderPanelFrame(
         return true;
     }
 
-    HRESULT result = frame.allocator->Reset();
+    HRESULT result = slot.allocator->Reset();
     if (FAILED(result)) {
         RendererPoisoned = true;
         RendererInitializedPublished.store(false, std::memory_order_release);
@@ -2955,7 +2992,7 @@ auto RenderPanelFrame(
             "MapSense: GPU rendering disabled after command-allocator reset failed.");
         return false;
     }
-    result = CommandList->Reset(frame.allocator.Get(), nullptr);
+    result = CommandList->Reset(slot.allocator.Get(), nullptr);
     if (FAILED(result)) {
         RendererPoisoned = true;
         RendererInitializedPublished.store(false, std::memory_order_release);
@@ -3002,7 +3039,9 @@ auto RenderPanelFrame(
             "MapSense: GPU rendering disabled after command-queue signaling failed.");
         return false;
     }
+    slot.fenceValue = fenceValue;
     frame.fenceValue = fenceValue;
+    ++OverlaySlotCursor;
     RenderedFrames.fetch_add(1U, std::memory_order_relaxed);
     return true;
 }
@@ -3941,6 +3980,7 @@ auto GetD3D12ImGuiHostStatus() noexcept -> D3D12ImGuiHostStatus {
         .rendererInitFailures = RendererInitFailures.load(
             std::memory_order_relaxed),
         .renderedFrames = RenderedFrames.load(std::memory_order_relaxed),
+        .overlayFramesSkipped = OverlayFramesSkipped.load(std::memory_order_relaxed),
         .lastInitFailureStage = LastInitFailureStage.load(
             std::memory_order_relaxed),
         .configured = ConfiguredPublished.load(std::memory_order_acquire),
