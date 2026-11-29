@@ -16,6 +16,8 @@ inline constexpr std::size_t MaximumNavigationGpsRoutePaths = 64U;
 inline constexpr std::size_t MaximumNavigationGpsRoutePoints = 65'536U;
 inline constexpr std::int32_t MaximumNavigationGpsGoalSnapDistance = 48;
 inline constexpr std::size_t NativeUnitClassIdOffset = 0x04U;
+// Known place in the reference image; MapSense finds the witness by its bytes
+// (game_patterns.h: NativeUnitIdentityLayoutWitness).
 inline constexpr std::uintptr_t NativeUnitIdentityLayoutWitnessRva = 0x34B7B2U;
 inline constexpr std::array<std::uint8_t, 20>
     NativeUnitIdentityLayoutWitness{

@@ -73,8 +73,19 @@ struct Fixture {
 
 void RejectEveryBitChange(Fixture fixture) {
     for (auto& [address, bytes] : fixture.code) {
-        (void)address;
-        for (auto& byte : bytes) {
+        const bool getter = address == fixture.base + ObjectInteractGetterRva;
+        const bool setter = address == fixture.base + ObjectInteractSetterRva;
+        for (std::size_t index = 0; index < bytes.size(); ++index) {
+            auto& byte = bytes[index];
+            // The accessors' call distances change when the game's code moves: they are left
+            // out of the compare (as in the game pattern table) and checked here to be.
+            if ((getter && IsObjectInteractCallDistance(ObjectInteractGetterBytes, index))
+                    || (setter && IsObjectInteractCallDistance(ObjectInteractSetterBytes, index))) {
+                byte ^= 0x5AU;
+                CHECK(fixture.Validate() != ObjectInteractContract::Unsupported);
+                byte ^= 0x5AU;
+                continue;
+            }
             for (unsigned bit = 0; bit < 8U; ++bit) {
                 const auto mask = static_cast<std::uint8_t>(1U << bit);
                 byte ^= mask;

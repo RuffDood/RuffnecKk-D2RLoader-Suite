@@ -1,4 +1,5 @@
 #include "native_ui_state.hpp"
+#include "game_sites.hpp"
 
 #include <windows.h>
 
@@ -12,31 +13,14 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-constexpr std::uintptr_t UiStateTableRva = 0x2A2ADA0;
-constexpr std::uintptr_t OpenUiStateReadWitnessRva = 0x0CD7FB;
-constexpr std::uintptr_t CloseUiStateWriteWitnessRva = 0x0C7DF1;
-constexpr std::uintptr_t ToggleUiStateReadWitnessRva = 0x0CDE3C;
-constexpr std::uintptr_t FindTopLevelPanelRva = 0x846170;
+const std::uintptr_t& UiStateTableRva = GameSites::Rva(GameSites::Table::UiStateTable);
+const std::uintptr_t& FindTopLevelPanelRva = GameSites::Rva(GameSites::Table::FindTopLevelPanel);
 constexpr std::size_t WidgetVisibleOffset = 0x51U;
 
-// The three independent witnesses prove the table RVA, its 32-entry bound,
-// and native byte semantics without borrowing UI_GetState, whose entry may be
-// owned by RemoteStash in the same complete plugin stack.
-constexpr std::array<std::uint8_t, 9> OpenUiStateReadWitness{
-    0x45, 0x0F, 0xB6, 0xBC, 0x1C, 0xA0, 0xAD, 0xA2, 0x02,
-};
-constexpr std::array<std::uint8_t, 19> CloseUiStateWriteWitness{
-    0x48, 0x83, 0xFB, 0x20, 0x0F, 0x83, 0x0C, 0x04, 0x00,
-    0x00, 0x42, 0xC6, 0x84, 0x23, 0xA0, 0xAD, 0xA2, 0x02, 0x00,
-};
-constexpr std::array<std::uint8_t, 9> ToggleUiStateReadWitness{
-    0x45, 0x0F, 0xB6, 0xA4, 0x1D, 0xA0, 0xAD, 0xA2, 0x02,
-};
-constexpr std::array<std::uint8_t, 22> FindTopLevelPanelExpected{
-    0x48, 0x8B, 0xD1, 0x48, 0x8B, 0x0D, 0xF6, 0x9F,
-    0xBF, 0x02, 0x48, 0x85, 0xC9, 0x0F, 0x85, 0xDD,
-    0x95, 0x05, 0x00, 0x33, 0xC0, 0xC3,
-};
+// The three witnesses (OpenUiStateReadWitness, CloseUiStateWriteWitness,
+// ToggleUiStateReadWitness in game_patterns.h) prove the table RVA, its 32-entry bound, and
+// native byte semantics without borrowing UI_GetState, whose entry may be owned by RemoteStash
+// in the same complete plugin stack. Their patterns keep the table's displacement literal.
 
 constexpr std::array QuestPanelNames{
     "QuestLogPanelExpansion",
@@ -45,7 +29,6 @@ constexpr std::array QuestPanelNames{
 
 using FindTopLevelPanelFn = void*(__fastcall*)(const char*) noexcept;
 
-const D2RL::PluginContext* Context{};
 const volatile std::uint8_t* UiStateTable{};
 FindTopLevelPanelFn FindTopLevelPanel{};
 std::atomic_bool Active{};
@@ -58,31 +41,13 @@ std::atomic_uint64_t ReadFailures{};
 std::atomic_uint64_t QuestVisibilityTick{};
 std::atomic_uint64_t QuestVisibilityReadFailures{};
 
-[[nodiscard]] auto CheckWitness(
-        std::uintptr_t rva,
-        const auto& expected) noexcept -> bool {
-    return Context != nullptr
-        && Context->CheckExpectedBytes(
-            rva,
-            expected.data(),
-            static_cast<std::uint32_t>(expected.size()));
-}
-
 } // namespace
 
 auto InitializeNativeUiState(
         const D2RL::PluginContext* context) noexcept -> bool {
     ShutdownNativeUiState();
     if (!D2RL::HasContext(context) || context->exeBase == 0U) return false;
-    Context = context;
-    if (!CheckWitness(OpenUiStateReadWitnessRva, OpenUiStateReadWitness)
-        || !CheckWitness(
-            CloseUiStateWriteWitnessRva,
-            CloseUiStateWriteWitness)
-        || !CheckWitness(
-            ToggleUiStateReadWitnessRva,
-            ToggleUiStateReadWitness)
-        || !CheckWitness(FindTopLevelPanelRva, FindTopLevelPanelExpected)) {
+    if (!GameSites::Ready(GameSites::Table::Feature_ui_state)) {
         context->LogError(
             "MapSense: D2R native panel-state telemetry fingerprint mismatch; native automap clipping remains authoritative.");
         ShutdownNativeUiState();
@@ -101,7 +66,6 @@ void ShutdownNativeUiState() noexcept {
     Active.store(false, std::memory_order_release);
     UiStateTable = nullptr;
     FindTopLevelPanel = nullptr;
-    Context = nullptr;
     QuestVisibilityKnown.store(false, std::memory_order_relaxed);
     QuestPanelVisible.store(false, std::memory_order_relaxed);
     LastActiveMask.store(0U, std::memory_order_relaxed);

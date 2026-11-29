@@ -1,4 +1,5 @@
 #include "native_automap_poi.hpp"
+#include "game_sites.hpp"
 #include "tracked_native_transform_compat.hpp"
 #include "native_object_interact_contract.hpp"
 
@@ -26,19 +27,16 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-constexpr std::uintptr_t GetUnitByIdAndTypeRva = 0x09A5D0;
-constexpr std::uintptr_t GetUnitIdRva = 0x34A330;
-constexpr std::uintptr_t GetUnitModeRva = 0x34AB60;
-constexpr auto GetObjectInteractTypeRva = Detail::ObjectInteractGetterRva;
-constexpr std::uintptr_t GetObjectRuntimeFlagsC8Rva = 0x4903D0;
-constexpr std::uintptr_t GetUnitClientXRva = 0x34AF60;
-constexpr std::uintptr_t GetUnitClientYRva = 0x34AFB0;
-constexpr std::uintptr_t GetUnitRoomRva = 0x34B440;
-constexpr std::uintptr_t UnitRoomLayoutWitnessRva = 0x34B461;
-constexpr std::uintptr_t ActiveRoomGetDrlgRoomRva = 0x192B20;
-constexpr std::uintptr_t GetDrlgRoomLevelIdRva = 0x360FC0;
-constexpr std::uintptr_t ClientUnitHashTableRva = 0x2A23910;
-constexpr std::uintptr_t ClientUnitHashLookupWitnessRva = 0x09F270;
+const std::uintptr_t& GetUnitByIdAndTypeRva = GameSites::Rva(GameSites::Table::GetUnitByIdAndType);
+const std::uintptr_t& GetUnitIdRva = GameSites::Rva(GameSites::Table::GetUnitId);
+const std::uintptr_t& GetUnitModeRva = GameSites::Rva(GameSites::Table::GetUnitMode);
+const std::uintptr_t& GetObjectInteractTypeRva = GameSites::Rva(GameSites::Table::ObjectInteractGetter);
+const std::uintptr_t& GetObjectRuntimeFlagsC8Rva = GameSites::Rva(GameSites::Table::GetObjectRuntimeFlagsC8);
+const std::uintptr_t& GetUnitClientXRva = GameSites::Rva(GameSites::Table::GetUnitClientX);
+const std::uintptr_t& GetUnitClientYRva = GameSites::Rva(GameSites::Table::GetUnitClientY);
+const std::uintptr_t& GetUnitRoomRva = GameSites::Rva(GameSites::Table::GetUnitRoom);
+const std::uintptr_t& GetDrlgRoomLevelIdRva = GameSites::Rva(GameSites::Table::GetDrlgRoomLevelId);
+const std::uintptr_t& ClientUnitHashTableRva = GameSites::Rva(GameSites::Table::ClientUnitHashTable);
 
 constexpr std::uint32_t UnitObject = 2U;
 constexpr std::uint32_t ObjectModeNeutral = 0U;
@@ -1210,62 +1208,6 @@ void ProjectSpecialChestPresetsLocked(
 
 [[nodiscard]] auto ValidateRuntime(
         const D2RL::PluginContext* context) noexcept -> bool {
-    constexpr std::array<std::uint8_t, 46> getUnitIdExpected{
-        0x48, 0x83, 0xEC, 0x28, 0x48, 0x85, 0xC9, 0x75,
-        0x1D, 0x88, 0x4C, 0x24, 0x30, 0x48, 0x8D, 0x4C,
-        0x24, 0x30, 0xE8, 0x39, 0xCA, 0xFF, 0xFF, 0x84,
-        0xC0, 0x74, 0x01, 0xCC, 0xB8, 0xFF, 0xFF, 0xFF,
-        0xFF, 0x48, 0x83, 0xC4, 0x28, 0xC3, 0x8B, 0x41,
-        0x08, 0x48, 0x83, 0xC4, 0x28, 0xC3};
-    constexpr std::array<std::uint8_t, 43> getUnitModeExpected{
-        0x48, 0x83, 0xEC, 0x28, 0x48, 0x85, 0xC9, 0x75,
-        0x1A, 0x88, 0x4C, 0x24, 0x30, 0x48, 0x8D, 0x4C,
-        0x24, 0x30, 0xE8, 0xF9, 0xA3, 0xFF, 0xFF, 0x84,
-        0xC0, 0x74, 0x01, 0xCC, 0x33, 0xC0, 0x48, 0x83,
-        0xC4, 0x28, 0xC3, 0x8B, 0x41, 0x0C, 0x48, 0x83,
-        0xC4, 0x28, 0xC3};
-    constexpr std::array<std::uint8_t, 32> getXExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0xD9, 0x48, 0x85, 0xC9, 0x75, 0x13, 0x88, 0x4C,
-        0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24, 0x30, 0xE8,
-        0x94, 0xA3, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01};
-    constexpr std::array<std::uint8_t, 32> getYExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0xD9, 0x48, 0x85, 0xC9, 0x75, 0x13, 0x88, 0x4C,
-        0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24, 0x30, 0xE8,
-        0x94, 0x9D, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01};
-    constexpr std::array<std::uint8_t, 59> objectRuntimeFlagsC8Expected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0xD9, 0x48, 0x85, 0xC9, 0x75, 0x20, 0x88, 0x4C,
-        0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24, 0x30, 0xE8,
-        0x04, 0xD5, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01,
-        0xCC, 0x0F, 0xB6, 0x83, 0xC8, 0x00, 0x00, 0x00,
-        0x48, 0x83, 0xC4, 0x20, 0x5B, 0xC3, 0x0F, 0xB6,
-        0x81, 0xC8, 0x00, 0x00, 0x00, 0x48, 0x83, 0xC4,
-        0x20, 0x5B, 0xC3};
-    constexpr std::array<std::uint8_t, 32> getUnitRoomExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0xD9, 0x48, 0x85, 0xC9, 0x75, 0x13, 0x88, 0x4C,
-        0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24, 0x30, 0xE8,
-        0x54, 0xA7, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01};
-    constexpr std::array<std::uint8_t, 36> unitRoomLayoutWitnessExpected{
-        0x8B, 0x0B, 0x83, 0xE9, 0x02, 0x74, 0x25, 0x83,
-        0xE9, 0x02, 0x74, 0x20, 0x83, 0xF9, 0x01, 0x74,
-        0x1B, 0x48, 0x8B, 0x4B, 0x38, 0x48, 0x85, 0xC9,
-        0x74, 0x0A, 0x48, 0x83, 0xC4, 0x20, 0x5B, 0xE9,
-        0xAB, 0x67, 0xFF, 0xFF};
-    constexpr std::array<std::uint8_t, 16>
-        activeRoomGetDrlgRoomExpected{
-            0x48, 0x8B, 0x41, 0x18, 0xC3, 0xCC, 0xCC, 0xCC,
-            0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
-    constexpr std::array<std::uint8_t, 14> drlgRoomLevelIdExpected{
-        0x48, 0x8B, 0x81, 0x90, 0x00, 0x00, 0x00, 0x8B,
-        0x80, 0xF8, 0x01, 0x00, 0x00, 0xC3};
-    constexpr std::array<std::uint8_t, 28> clientUnitHashTableExpected{
-        0x4C, 0x63, 0xCA, 0x48, 0x8D, 0x05, 0x36, 0x93,
-        0x98, 0x02, 0x8B, 0xD1, 0x44, 0x8B, 0xC1, 0x49,
-        0x8B, 0xC9, 0x83, 0xE2, 0x7F, 0x48, 0xC1, 0xE1,
-        0x0A, 0x48, 0x03, 0xC8};
     constexpr std::array<std::uint8_t, 41> clientUnitHashLookupExpected{
         0x48, 0x63, 0xC2, 0x48, 0x8B, 0x04, 0xC1, 0x48,
         0x85, 0xC0, 0x74, 0x1A, 0x44, 0x39, 0x40, 0x08,
@@ -1273,17 +1215,12 @@ void ProjectSpecialChestPresetsLocked(
         0x8B, 0x88, 0x58, 0x01, 0x00, 0x00, 0x48, 0x8B,
         0xC1, 0x48, 0x85, 0xC9, 0xEB, 0xE4, 0x33, 0xC0,
         0xC3};
-    const auto check = [context](
-            std::uintptr_t rva,
-            const auto& expected) noexcept {
-        return context->CheckExpectedBytes(
-            rva,
-            expected.data(),
-            static_cast<std::uint32_t>(expected.size()));
-    };
     const auto checkObjectInteract = [context]() noexcept {
         const auto contract = Detail::ValidateObjectInteractContract(
-            context->exeBase,
+            static_cast<std::uintptr_t>(context->exeBase)
+                + GameSites::Rva(GameSites::Table::ObjectInteractGetter),
+            static_cast<std::uintptr_t>(context->exeBase)
+                + GameSites::Rva(GameSites::Table::ObjectInteractSetter),
             [](std::uintptr_t address, std::span<std::uint8_t> bytes) noexcept {
                 return Detail::ReadObjectInteractCode(
                     GetCurrentProcess(), address, bytes);
@@ -1298,24 +1235,11 @@ void ProjectSpecialChestPresetsLocked(
             : "MapSense: object interaction accessors verified (split-byte 16-bit contract; both relays and return targets checked).");
         return true;
     };
-    return check(GetUnitIdRva, getUnitIdExpected)
-        && check(
-            NativeUnitIdentityLayoutWitnessRva,
-            NativeUnitIdentityLayoutWitness)
-        && check(GetUnitModeRva, getUnitModeExpected)
-        && check(GetUnitClientXRva, getXExpected)
-        && check(GetUnitClientYRva, getYExpected)
+    // Every game site the labels, objects and POI use (game_patterns.h, feature "poi"), found by
+    // its own bytes at load (game_sites.cpp). The object interaction accessors are found the same
+    // way; their contract check then reads them where they were found.
+    return GameSites::Ready(GameSites::Table::Feature_poi)
         && checkObjectInteract()
-        && check(
-            GetObjectRuntimeFlagsC8Rva,
-            objectRuntimeFlagsC8Expected)
-        && check(GetUnitRoomRva, getUnitRoomExpected)
-        && check(UnitRoomLayoutWitnessRva, unitRoomLayoutWitnessExpected)
-        && check(
-            ActiveRoomGetDrlgRoomRva,
-            activeRoomGetDrlgRoomExpected)
-        && check(GetDrlgRoomLevelIdRva, drlgRoomLevelIdExpected)
-        && check(GetUnitByIdAndTypeRva, clientUnitHashTableExpected)
         && Detail::ValidateClientUnitHashLookup(
             context, clientUnitHashLookupExpected, true);
 }

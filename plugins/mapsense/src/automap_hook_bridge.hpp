@@ -1,5 +1,7 @@
 #pragma once
 
+#include "game_sites.hpp"
+
 #include <D2RLPlugin/api.h>
 #include <windows.h>
 #include <array>
@@ -23,7 +25,7 @@ struct AutomapHookRoute {
     AutomapOwner owner{AutomapOwner::Native};
 };
 
-inline constexpr std::uintptr_t AutomapEntryRva = 0xD76E0;
+inline const std::uintptr_t& AutomapEntryRva = GameSites::Rva(GameSites::Table::RenderAutomapUnit);
 inline constexpr std::uintptr_t PyreAutomapCallbackRva = 0x4BA0;
 inline constexpr std::uintptr_t PyreAutomapOriginalSlotRva = 0x1755A8;
 

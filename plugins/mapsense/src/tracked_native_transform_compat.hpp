@@ -5,6 +5,7 @@
 #include <RuffnecKk/tracked_native_transform.hpp>
 
 #include "game_function_entry.hpp"
+#include "game_sites.hpp"
 
 #include <windows.h>
 
@@ -19,6 +20,8 @@
 
 namespace RuffnecKk::MapSense::Detail {
 
+// Known place in the reference image; MapSense finds it by its bytes (game_patterns.h:
+// ClientUnitHashLookup) and uses where it was found.
 inline constexpr std::uintptr_t ClientUnitHashLookupRva = 0x09F270;
 inline constexpr std::size_t ClientUnitHashLookupDisplacedBytes = 7U;
 
@@ -88,7 +91,7 @@ inline void LogClientUnitHashLookupOwner(
     const D2RL::Diagnostics::HookQuery query{
         .structSize = D2RL::Diagnostics::HookQuerySize,
         .flags = 0U,
-        .rva = ClientUnitHashLookupRva,
+        .rva = GameSites::Rva(GameSites::Table::ClientUnitHashLookup),
         .expected = original.data(),
         .expectedSize = static_cast<std::uint32_t>(ClientUnitHashLookupDisplacedBytes),
         .reserved = 0U,
@@ -135,11 +138,11 @@ template <std::size_t Size>
         bool independentUnitLayoutWitnessesMatch) noexcept -> bool {
     static_assert(Size > ClientUnitHashLookupDisplacedBytes);
     if (!independentUnitLayoutWitnessesMatch) return false;
-    const auto admission = AdmitGameFunction(context, "client unit lookup",
-        ClientUnitHashLookupRva, expected, ClientUnitHashLookupDisplacedBytes);
-    if (admission == GameFunctionAdmission::Refused) return false;
+    // Found by its bytes at load (game_sites.cpp); a jump hook at the entry (the loader's own
+    // detour, or another plugin's) is accepted there when it leads to executable code.
+    if (!GameSites::Found(GameSites::Table::ClientUnitHashLookup)) return false;
     static std::atomic_bool ownerLogged{};
-    if (admission == GameFunctionAdmission::Hooked
+    if (GameSites::Hooked(GameSites::Table::ClientUnitHashLookup)
         && !ownerLogged.exchange(true, std::memory_order_acq_rel)) {
         LogClientUnitHashLookupOwner(context, expected);
     }

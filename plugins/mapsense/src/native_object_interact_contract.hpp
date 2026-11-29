@@ -1,5 +1,6 @@
 #pragma once
 
+
 #include <windows.h>
 
 #include <algorithm>
@@ -14,6 +15,8 @@ namespace RuffnecKk::MapSense::Detail {
 
 // Complete accessors from the governed common native corpus. The split-byte
 // extension was observed under Loader 1.2.2; no version selects this contract.
+// Known places in the reference image; at run time MapSense finds both accessors by their bytes
+// (game_patterns.h: ObjectInteractGetter / ObjectInteractSetter) and passes where they are.
 inline constexpr std::uintptr_t ObjectInteractGetterRva = 0x34AD40U;
 inline constexpr std::uintptr_t ObjectInteractSetterRva = 0x34E9D0U;
 inline constexpr std::size_t ObjectInteractGetterTail = 62U;
@@ -115,6 +118,32 @@ enum class ObjectInteractContract : std::uint8_t {
     return target >= 0x10000U && target < 0x0000800000000000ULL;
 }
 
+// The rel32 of each `call` in the canonical bytes: left out of the compare, as in the game
+// pattern table, because it changes when the game's code moves.
+template <std::size_t BodySize>
+[[nodiscard]] constexpr auto IsObjectInteractCallDistance(
+        const std::array<std::uint8_t, BodySize>&, std::size_t index) noexcept -> bool {
+    static_assert(BodySize == ObjectInteractGetterBytes.size()
+        || BodySize == ObjectInteractSetterBytes.size());
+    // calls at +23 / +48 (getter) and +30 / +55 (setter)
+    constexpr std::size_t first = BodySize == ObjectInteractGetterBytes.size() ? 23U : 30U;
+    constexpr std::size_t second = BodySize == ObjectInteractGetterBytes.size() ? 48U : 55U;
+    return (index > first && index <= first + 4U) || (index > second && index <= second + 4U);
+}
+
+template <std::size_t BodySize>
+[[nodiscard]] constexpr auto SameObjectInteractCode(
+        const std::array<std::uint8_t, BodySize>& body,
+        const std::array<std::uint8_t, BodySize>& canonical) noexcept -> bool {
+    for (std::size_t index = 0U; index < BodySize; ++index) {
+        if (body[index] != canonical[index]
+                && !IsObjectInteractCallDistance(canonical, index)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 template <std::size_t BodySize, std::size_t RelaySize, class Read>
 [[nodiscard]] auto MatchesObjectInteractRelay(
         std::uintptr_t bodyAddress,
@@ -127,7 +156,10 @@ template <std::size_t BodySize, std::size_t RelaySize, class Read>
         if (index >= tail && index < tail + 5U) continue;
         const auto expected = index >= tail + 5U && index < tail + 8U
             ? std::uint8_t{0x90U} : canonical[index];
-        if (body[index] != expected) return false;
+        if (body[index] != expected
+                && (index >= tail || !IsObjectInteractCallDistance(canonical, index))) {
+            return false;
+        }
     }
     std::uintptr_t relayAddress{};
     if (!ResolveObjectInteractJump(bodyAddress + tail,
@@ -143,6 +175,39 @@ template <std::size_t BodySize, std::size_t RelaySize, class Read>
         && resume == bodyAddress + tail + 8U;
 }
 
+// getterAddress / setterAddress: where the two accessors are (found by their bytes).
+template <class Read>
+[[nodiscard]] auto ValidateObjectInteractContract(
+        std::uintptr_t getterAddress, std::uintptr_t setterAddress,
+        Read&& read) noexcept -> ObjectInteractContract {
+    constexpr std::uintptr_t limit = 0x0000800000000000ULL;
+    if (getterAddress < 0x10000U || setterAddress < 0x10000U
+            || getterAddress > limit - ObjectInteractGetterBytes.size()
+            || setterAddress > limit - ObjectInteractSetterBytes.size()) {
+        return ObjectInteractContract::Unsupported;
+    }
+    std::array<std::uint8_t, ObjectInteractGetterBytes.size()> getter{};
+    std::array<std::uint8_t, ObjectInteractSetterBytes.size()> setter{};
+    if (!read(getterAddress, std::span<std::uint8_t>(getter))
+            || !read(setterAddress, std::span<std::uint8_t>(setter))) {
+        return ObjectInteractContract::Unsupported;
+    }
+    if (SameObjectInteractCode(getter, ObjectInteractGetterBytes)
+            && SameObjectInteractCode(setter, ObjectInteractSetterBytes)) {
+        return ObjectInteractContract::NativeByte;
+    }
+    if (MatchesObjectInteractRelay(getterAddress, getter,
+            ObjectInteractGetterBytes, ObjectInteractGetterTail,
+            ObjectInteractGetterRelay, read)
+            && MatchesObjectInteractRelay(setterAddress, setter,
+                ObjectInteractSetterBytes, ObjectInteractSetterTail,
+                ObjectInteractSetterRelay, read)) {
+        return ObjectInteractContract::SplitByte16;
+    }
+    return ObjectInteractContract::Unsupported;
+}
+
+// The accessors at their known places in an image at base (tests and tools).
 template <class Read>
 [[nodiscard]] auto ValidateObjectInteractContract(
         std::uintptr_t base, Read&& read) noexcept -> ObjectInteractContract {
@@ -150,24 +215,8 @@ template <class Read>
             - ObjectInteractSetterRva - ObjectInteractSetterBytes.size()) {
         return ObjectInteractContract::Unsupported;
     }
-    std::array<std::uint8_t, ObjectInteractGetterBytes.size()> getter{};
-    std::array<std::uint8_t, ObjectInteractSetterBytes.size()> setter{};
-    if (!read(base + ObjectInteractGetterRva, std::span<std::uint8_t>(getter))
-            || !read(base + ObjectInteractSetterRva, std::span<std::uint8_t>(setter))) {
-        return ObjectInteractContract::Unsupported;
-    }
-    if (getter == ObjectInteractGetterBytes && setter == ObjectInteractSetterBytes) {
-        return ObjectInteractContract::NativeByte;
-    }
-    if (MatchesObjectInteractRelay(base + ObjectInteractGetterRva, getter,
-            ObjectInteractGetterBytes, ObjectInteractGetterTail,
-            ObjectInteractGetterRelay, read)
-            && MatchesObjectInteractRelay(base + ObjectInteractSetterRva, setter,
-                ObjectInteractSetterBytes, ObjectInteractSetterTail,
-                ObjectInteractSetterRelay, read)) {
-        return ObjectInteractContract::SplitByte16;
-    }
-    return ObjectInteractContract::Unsupported;
+    return ValidateObjectInteractContract(base + ObjectInteractGetterRva,
+        base + ObjectInteractSetterRva, read);
 }
 
 } // namespace RuffnecKk::MapSense::Detail
