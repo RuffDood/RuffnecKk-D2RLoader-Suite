@@ -1,5 +1,18 @@
 # RuffnecKk MapSense
 
+> **This is MapSense Fork** (`2.2.14-fork.N`, display name "RuffnecKk MapSense (fork)"), a fork of
+> [RuffnecKk MapSense](https://github.com/RuffDood/RuffnecKk-D2RLoader-Suite/tree/main/plugins/mapsense)
+> 2.2.14, made with the author's permission and under the same [MIT licence](../../LICENSE).
+> Upstream's copyright, credits and notices are kept. The fork changes only:
+> - **D2RLoader 1.4** (and 1.3.1): the game functions MapSense calls are checked by the game's own
+>   code, and a loader or plugin hook at their entry is accepted, so nothing depends on a D2RLoader
+>   or D2RCore build. The MapSense Bridge is not needed.
+> - **Proton/Wine**: a build from Linux (clang + mingw-w64, `scripts/build-mingw.sh`), and, in
+>   later fork versions, fewer helper process starts and file round trips while GPS lines are on.
+>
+> Same plugin id and DLL name as upstream: it replaces MapSense in place and reads the same
+> configuration. Report fork problems to the fork, not to RuffnecKk.
+
 An independently versioned RuffnecKk D2RLoader plugin with global or mod-local installation. Preserve existing compatible configuration when updating.
 
 ## Public Suite build
