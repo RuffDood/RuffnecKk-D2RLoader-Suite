@@ -383,6 +383,10 @@ if(BUILD_TESTING)
     target_compile_features(ruffneckk_mapsense_gps_route_tests PRIVATE cxx_std_20)
     target_link_libraries(ruffneckk_mapsense_gps_route_tests PRIVATE
         D2RLPlugin::D2RLPlugin)
+    # gps_route_serve_client.hpp brings in windows.h ahead of the SDK headers; without NOMINMAX
+    # its max() macro breaks std::numeric_limits<>::max() in D2RLPlugin/item.h under MSVC.
+    target_compile_definitions(ruffneckk_mapsense_gps_route_tests PRIVATE
+        WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     if(MSVC)
         target_compile_options(ruffneckk_mapsense_gps_route_tests PRIVATE
             /W4 /permissive- /EHsc /utf-8
