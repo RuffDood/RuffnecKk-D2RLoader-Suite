@@ -2,6 +2,7 @@
 #include "external_label_provider.hpp"
 #include "helper_failure_diagnostics.hpp"
 #include "helper_pipe_wait.hpp"
+#include "gps_route_serve_client.hpp"
 
 #include "external_atlas_cache.hpp"
 #include "mapsense_data_catalog.hpp"
@@ -219,6 +220,9 @@ std::atomic<std::shared_ptr<const ExternalAtlasGeometrySnapshot>>
 std::atomic_uint64_t Requests{};
 std::atomic_uint64_t ProcessesStarted{};
 std::atomic_uint64_t HelperWaitWakeups{};
+// Stage 4: shared serve helper (RouteServe::SharedClient).
+HANDLE ServeStopEvent{};
+bool ServeClientAcquired{};
 std::atomic_uint64_t AtlasesPublished{};
 std::atomic_uint64_t StaleResponses{};
 std::atomic_uint64_t FailedResponses{};
@@ -624,9 +628,95 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     }
 }
 
+// Stage 4: labels, geometry and atlas runs go to the long-lived serve helper shared with GPS
+// routes. Returns false only when serve is unavailable for these requests (no serve helper, an
+// older one, or repeated failures): the caller then runs the one-shot helper as before.
+[[nodiscard]] auto RunServeAtlas(
+        RouteServe::Kind kind,
+        const Request& request,
+        std::int32_t act,
+        std::int32_t levelId,
+        ExternalLabelProviderOperation operation,
+        std::string& text,
+        std::vector<std::uint8_t>* binary,
+        HelperCommandResult& result) noexcept -> bool {
+    result = {};
+    text.clear();
+    if (binary != nullptr) binary->clear();
+    if (!ServeClientAcquired) return false;
+    RouteServe::AtlasRequest serve{};
+    serve.seed = request.seed;
+    serve.difficulty = request.difficulty;
+    serve.act = act;
+    serve.levelId = levelId;
+    try {
+        if (request.dataCatalog != nullptr) {
+            for (const auto& root : request.dataCatalog->AtlasExcelDirectories()) {
+                if (root.empty() || !root.is_absolute()) return true;  // fails like the one-shot path
+                serve.excelRoots.push_back(root);
+            }
+            for (const auto& root : request.dataCatalog->ActiveTileDirectories()) {
+                if (root.empty() || !root.is_absolute()) return true;
+                serve.tileRoots.push_back(root);
+            }
+        }
+    } catch (...) {
+        return true;
+    }
+    {
+        std::scoped_lock lock(StateMutex);
+        ActiveOperationCode.store(static_cast<std::uint32_t>(operation), std::memory_order_release);
+        ActiveOperationSeed.store(request.seed, std::memory_order_release);
+        ActiveOperationAct.store(act, std::memory_order_release);
+    }
+    auto served = RouteServe::SharedClient().Atlas(kind, serve,
+        static_cast<DWORD>(ExternalLabelProviderOperationTimeoutMilliseconds(operation)),
+        ServeStopEvent);
+    {
+        std::scoped_lock lock(StateMutex);
+        ActiveOperationCode.store(static_cast<std::uint32_t>(ExternalLabelProviderOperation::None),
+            std::memory_order_release);
+        ActiveOperationSeed.store(0U, std::memory_order_release);
+        ActiveOperationAct.store(-1, std::memory_order_release);
+    }
+    switch (served.outcome) {
+    case RouteServe::Outcome::Unavailable:
+        return false;
+    case RouteServe::Outcome::Stopped:
+        result.cancelled = true;
+        return true;
+    case RouteServe::Outcome::Route:
+        if (kind == RouteServe::Kind::Labels) {
+            text.assign(served.bytes.begin(), served.bytes.end());
+            result.succeeded = true;
+        } else if (binary != nullptr) {
+            result.succeeded = RouteServe::SplitAtlasResponse(served.bytes, text, *binary);
+        }
+        if (result.succeeded) return true;
+        served.stage = "serve-response";
+        break;
+    case RouteServe::Outcome::RouteFailed:
+    case RouteServe::Outcome::HelperFailed:
+    case RouteServe::Outcome::Busy:
+        result.timedOut = served.outcome == RouteServe::Outcome::Busy
+            || std::string_view(served.stage) == "serve-timeout";
+        break;
+    }
+    LogHelperCommandFailure(request, operation, served.stage, served.windowsError, false, 0,
+        result.timedOut, L"serve", {}, served.text);
+    return true;
+}
+
 [[nodiscard]] auto RunLabelHelper(
         const Request& request,
         std::string& output) noexcept -> HelperCommandResult {
+    {
+        HelperCommandResult served{};
+        if (RunServeAtlas(RouteServe::Kind::Labels, request, request.act, request.currentLevelId,
+                ExternalLabelProviderOperation::Labels, output, nullptr, served)) {
+            return served;
+        }
+    }
     try {
         auto arguments = L"labels "
             + std::to_wstring(request.seed) + L" "
@@ -739,34 +829,47 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
             && combinedLabelOutput != nullptr
             && combinedHelperAttempted != nullptr
             && combinedHelperResult != nullptr;
-        auto arguments = combinePrimaryAtlas
-            ? L"atlas-binary "
-                + std::to_wstring(request.seed) + L" "
-                + std::to_wstring(request.difficulty) + L" "
-                + std::to_wstring(act) + L" "
-                + std::to_wstring(request.currentLevelId) + L" \""
-                + temporary.filename().wstring() + L"\""
-            : L"geometry-binary "
-                + std::to_wstring(request.seed) + L" "
-                + std::to_wstring(request.difficulty) + L" "
-                + std::to_wstring(act) + L" \""
-                + temporary.filename().wstring() + L"\"";
-        if (!AppendHelperDataSourceArguments(request, arguments)) {
-            GeometryFailures.fetch_add(1U, std::memory_order_relaxed);
-            return GeometryPreparationResult::Failed;
-        }
         std::string diagnostics;
         auto& helperOutput = combinePrimaryAtlas
             ? *combinedLabelOutput
             : diagnostics;
-        const auto generationDirectory = temporary.parent_path();
-        const auto helperResult = RunHelperCommand(
-            arguments,
+        std::vector<std::uint8_t> bytes;
+        HelperCommandResult helperResult{};
+        const bool viaServe = RunServeAtlas(
+            combinePrimaryAtlas ? RouteServe::Kind::Atlas : RouteServe::Kind::Geometry,
             request,
             static_cast<std::int32_t>(act),
+            combinePrimaryAtlas ? request.currentLevelId : 0,
             operation,
             helperOutput,
-            &generationDirectory);
+            &bytes,
+            helperResult);
+        if (!viaServe) {
+            auto arguments = combinePrimaryAtlas
+                ? L"atlas-binary "
+                    + std::to_wstring(request.seed) + L" "
+                    + std::to_wstring(request.difficulty) + L" "
+                    + std::to_wstring(act) + L" "
+                    + std::to_wstring(request.currentLevelId) + L" \""
+                    + temporary.filename().wstring() + L"\""
+                : L"geometry-binary "
+                    + std::to_wstring(request.seed) + L" "
+                    + std::to_wstring(request.difficulty) + L" "
+                    + std::to_wstring(act) + L" \""
+                    + temporary.filename().wstring() + L"\"";
+            if (!AppendHelperDataSourceArguments(request, arguments)) {
+                GeometryFailures.fetch_add(1U, std::memory_order_relaxed);
+                return GeometryPreparationResult::Failed;
+            }
+            const auto generationDirectory = temporary.parent_path();
+            helperResult = RunHelperCommand(
+                arguments,
+                request,
+                static_cast<std::int32_t>(act),
+                operation,
+                helperOutput,
+                &generationDirectory);
+        }
         if (combinePrimaryAtlas) {
             *combinedHelperAttempted = true;
             *combinedHelperResult = helperResult;
@@ -776,10 +879,9 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
             std::filesystem::remove(temporary, error);
             return GeometryPreparationResult::Cancelled;
         }
-        std::vector<std::uint8_t> bytes;
         ExternalAtlasGeometry generated;
         const auto valid = helperResult.succeeded
-            && ReadGeometryArtifact(temporary, bytes)
+            && (viaServe || ReadGeometryArtifact(temporary, bytes))
             && ParseExternalAtlasGeometry(
                 bytes,
                 key.seed,
@@ -1658,6 +1760,18 @@ auto InitializeExternalLabelProvider(
             std::memory_order_release);
         ActiveOperationSeed.store(0U, std::memory_order_release);
         ActiveOperationAct.store(-1, std::memory_order_release);
+        if (ServeStopEvent == nullptr) {
+            ServeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        }
+        if (ServeStopEvent != nullptr) ResetEvent(ServeStopEvent);
+        RouteServe::AcquireSharedClient(HelperPath,
+            [](bool warning, const std::string& message) {
+                const auto* const context = Context;
+                if (context == nullptr) return;
+                if (warning) context->LogWarn(message.c_str());
+                else context->LogInfo(message.c_str());
+            });
+        ServeClientAcquired = true;
         Worker.Start(WorkerMain);
         Active.store(true, std::memory_order_release);
     } catch (...) {
@@ -1684,8 +1798,11 @@ void ShutdownExternalLabelProvider() noexcept {
             std::memory_order_release);
         PublishedGeometryCells.store(0U, std::memory_order_relaxed);
     }
+    if (ServeStopEvent != nullptr) SetEvent(ServeStopEvent);
     StateCondition.notify_all();
     if (Worker.joinable()) Worker.join();
+    if (ServeClientAcquired) RouteServe::ReleaseSharedClient(1'000U);
+    ServeClientAcquired = false;
     {
         std::scoped_lock lock(StateMutex);
         StopRequested = false;
