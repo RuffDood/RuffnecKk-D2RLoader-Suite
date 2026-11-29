@@ -248,6 +248,17 @@ if(BUILD_TESTING)
     add_test(NAME ruffneckk.mapsense.renderer-discovery-policy
         COMMAND ruffneckk_mapsense_renderer_discovery_policy_tests)
 
+    add_executable(ruffneckk_mapsense_seed_dropdown_hit_test_tests
+        src/seed_selector/dropdown_hit_test_tests.cpp)
+    target_compile_features(ruffneckk_mapsense_seed_dropdown_hit_test_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(ruffneckk_mapsense_seed_dropdown_hit_test_tests PRIVATE
+            /W4 /permissive- /EHsc /utf-8
+            $<$<BOOL:${RUFFNECKK_SUITE_WARNINGS_AS_ERRORS}>:/WX>)
+    endif()
+    add_test(NAME ruffneckk.mapsense.seed-dropdown-hit-test
+        COMMAND ruffneckk_mapsense_seed_dropdown_hit_test_tests)
+
     add_executable(ruffneckk_mapsense_gps_follow_tests
         src/navigation_gps_follow_tests.cpp src/navigation_engine.cpp)
     target_compile_features(ruffneckk_mapsense_gps_follow_tests PRIVATE cxx_std_20)
