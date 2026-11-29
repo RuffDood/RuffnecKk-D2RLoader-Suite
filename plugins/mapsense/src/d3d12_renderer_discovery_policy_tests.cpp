@@ -140,6 +140,28 @@ int main() {
             == RendererDeviceSelection::Rejected,
         "a missing swap-chain-reported device is rejected");
 
+    Check(SelectPresentRendererWork(false, false, false)
+            == PresentRendererWork::None,
+        "a Present without a frame or a warm request does no renderer work");
+    Check(SelectPresentRendererWork(false, false, true)
+            == PresentRendererWork::None,
+        "an initialized renderer without a frame or a warm request stays idle");
+    Check(SelectPresentRendererWork(false, true, false)
+            == PresentRendererWork::WarmInitialize,
+        "a warm request builds the renderer before the first overlay frame");
+    Check(SelectPresentRendererWork(false, true, true)
+            == PresentRendererWork::WarmLanguageFonts,
+        "a warm request on a built renderer only checks the language fonts");
+    Check(SelectPresentRendererWork(true, false, false)
+            == PresentRendererWork::Frame,
+        "an overlay frame still initializes on demand without a warm request");
+    Check(SelectPresentRendererWork(true, true, false)
+            == PresentRendererWork::Frame,
+        "an overlay frame takes precedence over a pending warm request");
+    Check(SelectPresentRendererWork(true, true, true)
+            == PresentRendererWork::Frame,
+        "an overlay frame on a built renderer renders as before");
+
     std::printf("MapSense renderer discovery policy checks: %u, failures: %u\n",
         Checks, Failures);
     return Failures == 0U ? 0 : 1;

@@ -494,6 +494,12 @@ std::atomic<bool> TransientMinHookInstallFailureLogged{};
 std::atomic<bool> PermanentMinHookInstallFailureLogged{};
 std::atomic<bool> PermanentMinHookInstallFailure{};
 std::atomic<bool> MenuOpen{};
+// MapSense Fork: a pending warm request is consumed by the first Present that
+// passes the swap-chain checks; armed stays set so a ResizeBuffers reset rebuilds
+// the renderer on the next Present instead of on the next automap open.
+std::atomic<bool> WarmRequestPending{};
+std::atomic<bool> WarmInitArmed{};
+std::atomic<std::uint8_t> WarmRequestReason{};
 std::atomic<bool> AwaitingFirstBounds{};
 std::atomic<std::uint32_t> OwnedMouseButtons{};
 std::atomic<std::uint32_t> CanceledMouseButtons{};
@@ -2563,11 +2569,63 @@ auto STDMETHODCALLTYPE HookCreateSwapChainForComposition(
     return result;
 }
 
+// MapSense Fork: FNV-1a over the atlas as 64-bit words (the RGBA size is a
+// multiple of 4 bytes; a 4-byte tail is folded in last). Identical atlases give
+// identical values, so the log shows that a warm build matches the old one.
+[[nodiscard]] auto HashFontAtlasPixels(
+        const unsigned char* pixels, std::size_t size) noexcept -> std::uint64_t {
+    std::uint64_t hash = 0xcbf29ce484222325ULL;
+    std::size_t offset = 0U;
+    for (; offset + sizeof(std::uint64_t) <= size; offset += sizeof(std::uint64_t)) {
+        std::uint64_t word{};
+        std::memcpy(&word, pixels + offset, sizeof(word));
+        hash = (hash ^ word) * 0x100000001b3ULL;
+    }
+    for (; offset < size; ++offset)
+        hash = (hash ^ pixels[offset]) * 0x100000001b3ULL;
+    return hash;
+}
+
+void LogRendererInitTiming(
+        const char* trigger,
+        std::chrono::steady_clock::time_point started) noexcept {
+    const auto elapsedMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started).count();
+    const auto& atlas = *ImGui::GetIO().Fonts;
+    int glyphs = 0;
+    for (const auto* font : atlas.Fonts) glyphs += font->Glyphs.Size;
+    const auto bytes = atlas.TexPixelsRGBA32 == nullptr ? std::size_t{0}
+        : static_cast<std::size_t>(atlas.TexWidth)
+            * static_cast<std::size_t>(atlas.TexHeight) * 4U;
+    const auto hash = bytes == 0U ? 0ULL
+        : HashFontAtlasPixels(reinterpret_cast<const unsigned char*>(
+            atlas.TexPixelsRGBA32), bytes);
+    char message[256]{};
+    const int written = std::snprintf(message, sizeof(message),
+        "MapSense: renderer initialization took %.1f ms (trigger=%s); font atlas %dx%d, %d fonts, %d glyphs, rgba-fnv64=%016llX.",
+        elapsedMs, trigger != nullptr ? trigger : "unknown",
+        atlas.TexWidth, atlas.TexHeight, atlas.Fonts.Size, glyphs,
+        static_cast<unsigned long long>(hash));
+    if (written > 0) LogInfo(message);
+}
+
+[[nodiscard]] constexpr auto WarmInitTriggerName(std::uint8_t reason) noexcept
+        -> const char* {
+    switch (static_cast<D3D12ImGuiWarmInitReason>(reason)) {
+        case D3D12ImGuiWarmInitReason::GameJoined: return "warm-game-joined";
+        case D3D12ImGuiWarmInitReason::LanguageReady: return "warm-language-ready";
+        case D3D12ImGuiWarmInitReason::ResizeBuffers: return "warm-resize-buffers";
+    }
+    return "warm";
+}
+
 auto InitializeRenderer(
     IDXGISwapChain3* swapChain,
     const std::array<ExternalClientEntry, MaximumExternalClients>&
-        externalClients) noexcept -> bool {
+        externalClients,
+    const char* trigger) noexcept -> bool {
     RendererInitAttempts.fetch_add(1, std::memory_order_relaxed);
+    const auto initStarted = std::chrono::steady_clock::now();
     try {
         ComPtr<ID3D12Device> swapChainDevice;
         if (!swapChain
@@ -2846,6 +2904,7 @@ auto InitializeRenderer(
             MapSenseMenuFontCount);
         if (menuScaleWritten > 0) LogInfo(menuScaleMessage.data());
         LogInfo("MapSense: in-frame D3D12/ImGui host initialized on D2R's window.");
+        LogRendererInitTiming(trigger, initStarted);
         return true;
     }
     catch (...) {
@@ -3106,15 +3165,33 @@ auto STDMETHODCALLTYPE HookPresent(
                 || OwnedMouseButtons.load(std::memory_order_acquire) != 0U
                 || wantsOwnedOverlay
                 || hasExternalClient;
-            if (wantsFrame
+            const auto work = Detail::SelectPresentRendererWork(
+                wantsFrame,
+                WarmRequestPending.load(std::memory_order_acquire),
+                RendererInitialized);
+            if (work != Detail::PresentRendererWork::None
                 && (!RendererInitialized
                     || ActiveSwapChain == swapChain)
                 && SelectRealSwapChainCandidateLocked(swapChain)
                 && SelectExactSwapChainQueueLocked(swapChain)) {
-                if (!RendererInitialized) {
-                    InitializeRenderer(swapChain, externalClients);
+                if (work != Detail::PresentRendererWork::Frame) {
+                    // One attempt per request: a failed warm build is not
+                    // retried per Present; the on-demand path still applies.
+                    const auto reason = WarmRequestReason.load(
+                        std::memory_order_acquire);
+                    WarmRequestPending.store(false, std::memory_order_release);
+                    if (work == Detail::PresentRendererWork::WarmInitialize) {
+                        InitializeRenderer(swapChain, externalClients,
+                            WarmInitTriggerName(reason));
+                    } else {
+                        static_cast<void>(EnsureMapSenseLanguageFontsLocked());
+                    }
+                } else if (!RendererInitialized) {
+                    InitializeRenderer(swapChain, externalClients,
+                        "overlay-frame");
                 }
-                if (RendererInitialized) {
+                if (work == Detail::PresentRendererWork::Frame
+                    && RendererInitialized) {
                     if (!InputSubclassInstalled.load(
                             std::memory_order_acquire)
                         && !QueueInputSubclassInstallLocked()
@@ -3175,6 +3252,12 @@ auto STDMETHODCALLTYPE HookResizeBuffers(
         std::scoped_lock lock(HostMutex);
         if (RendererInitialized && ActiveSwapChain == swapChain)
             ResetRendererStateLocked();
+        if (WarmInitArmed.load(std::memory_order_acquire)) {
+            WarmRequestReason.store(static_cast<std::uint8_t>(
+                D3D12ImGuiWarmInitReason::ResizeBuffers),
+                std::memory_order_release);
+            WarmRequestPending.store(true, std::memory_order_release);
+        }
     }
     return original != nullptr
         ? original(
@@ -3921,6 +4004,13 @@ void ShutdownD3D12ImGuiHostAndNotifyClients() noexcept {
         if (client.hostStopped != nullptr)
             client.hostStopped(client.userData);
     }
+}
+
+void RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason reason) noexcept {
+    WarmInitArmed.store(true, std::memory_order_release);
+    WarmRequestReason.store(static_cast<std::uint8_t>(reason),
+        std::memory_order_release);
+    WarmRequestPending.store(true, std::memory_order_release);
 }
 
 void ToggleD3D12ImGuiMenu() noexcept {

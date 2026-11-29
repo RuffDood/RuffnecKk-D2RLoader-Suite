@@ -666,6 +666,10 @@ void ApplyNativeAutomapPoiCollectionSettings() noexcept {
 
     const auto firstReady = !UiLanguageReady.exchange(
         true, std::memory_order_acq_rel);
+    // MapSense Fork: the language picks the overlay's font set; bring it up to
+    // date now rather than on the first automap frame.
+    if (firstReady)
+        RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason::LanguageReady);
     if (firstReady && Context != nullptr) {
         const auto language = UiLanguageCode(CurrentUiLanguage());
         char message[160]{};
@@ -2959,6 +2963,9 @@ void __cdecl OnGameplayEvent(
         return;
     }
     if (event->kind == D2RL::Lifecycle::GameplayEventKind::GameJoined) {
+        // MapSense Fork: build the overlay renderer while the game loads, not
+        // on the first automap frame (about 350 ms, mostly the font atlas).
+        RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason::GameJoined);
         ResetNativeUiPanelVisibility();
         LastNativeUiDiagnosticSnapshot.store(
             ~std::uint64_t{0}, std::memory_order_release);
