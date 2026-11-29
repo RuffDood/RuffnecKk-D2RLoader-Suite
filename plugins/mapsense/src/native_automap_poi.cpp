@@ -198,7 +198,8 @@ private:
 
 template <typename Function>
 [[nodiscard]] auto At(std::uintptr_t rva) noexcept -> Function {
-    return reinterpret_cast<Function>(Base + rva);
+    // rva 0: the site was not found (game_sites.cpp); never a pointer into the image header.
+    return rva == 0 ? nullptr : reinterpret_cast<Function>(Base + rva);
 }
 
 [[nodiscard]] auto IsAlignedPointer(const void* pointer) noexcept -> bool {

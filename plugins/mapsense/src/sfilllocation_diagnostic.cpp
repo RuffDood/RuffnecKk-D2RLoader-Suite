@@ -43,7 +43,7 @@ auto ValidateSFillLocationDiagnosticSuppression(
         return true;
     }
     context->LogError(
-        "MapSense: an sFillLocation diagnostic branch fingerprint mismatched or collided; plugin refused before installing native hooks.");
+        "MapSense: an sFillLocation diagnostic branch was not found; the diagnostic suppression stays off.");
     return false;
 }
 
@@ -68,7 +68,7 @@ auto InstallSFillLocationDiagnosticSuppression(
             static_cast<std::uint32_t>(secondCall.size()),
             static_cast<std::uint32_t>(secondCall.size()))) {
         context->LogError(
-            "MapSense: a tracked sFillLocation diagnostic suppression was refused; plugin remains inactive.");
+            "MapSense: a tracked sFillLocation diagnostic suppression was refused.");
         return false;
     }
     Installed = true;

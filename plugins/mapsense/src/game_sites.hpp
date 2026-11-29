@@ -9,6 +9,7 @@
 // Require() and stays off, naming them, when one is missing. No build stamp, loader version or
 // D2RCore build is consulted, and nothing is written.
 
+#include "game_features.hpp"
 #include "game_patterns.h"
 
 #include <D2RLPlugin/api.h>
@@ -41,6 +42,8 @@ void Resolve(const D2RL::PluginContext* context) noexcept;
 [[nodiscard]] auto Hooked(Id id) noexcept -> bool;
 // Every site of the feature was found.
 [[nodiscard]] auto Ready(Feature feature) noexcept -> bool;
+// Every table feature a user-facing feature needs was found (game_features.hpp).
+[[nodiscard]] auto Available(GameFeatures::User feature) noexcept -> bool;
 
 // Expected bytes for a loader call (InstallInlineHook / PatchNop) at site + offset: `original`
 // where the pattern compares bytes, the live game bytes where it leaves them out (call and jump

@@ -68,6 +68,27 @@ void LogFeatures(const D2RL::PluginContext* context) noexcept {
     }
 }
 
+void LogUserFeatures(const D2RL::PluginContext* context) noexcept {
+    const auto missing = gp::MissingFeatures(Table::kPatterns, Table::Count, Results);
+    char on[512]{};
+    char off[512]{};
+    std::size_t onUsed = 0;
+    std::size_t offUsed = 0;
+    for (int index = 0; index < static_cast<int>(GameFeatures::User::Count); ++index) {
+        const auto feature = static_cast<GameFeatures::User>(index);
+        const bool available = GameFeatures::Available(feature, missing);
+        char* const out = available ? on : off;
+        std::size_t& used = available ? onUsed : offUsed;
+        const int n = std::snprintf(out + used, sizeof(on) - used, "%s%s",
+            used == 0 ? "" : ", ", GameFeatures::kUser[index].name);
+        if (n > 0) used = (std::min)(sizeof(on) - 1, used + static_cast<std::size_t>(n));
+    }
+    char message[1100]{};
+    std::snprintf(message, sizeof(message), "MapSense: features by game code: on: %s; off: %s.",
+        onUsed > 0 ? on : "none", offUsed > 0 ? off : "none");
+    Log(context, offUsed > 0, message);
+}
+
 } // namespace
 
 void Resolve(const D2RL::PluginContext* context) noexcept {
@@ -129,6 +150,7 @@ void Resolve(const D2RL::PluginContext* context) noexcept {
         }
     }
     LogFeatures(context);
+    LogUserFeatures(context);
 }
 
 auto Found(Id id) noexcept -> bool {
@@ -143,6 +165,11 @@ auto Ready(Feature feature) noexcept -> bool {
     if (feature < 0 || feature >= Table::FeatureCount) return false;
     return (gp::MissingFeatures(Table::kPatterns, Table::Count, Results)
         & (std::uint64_t{1} << feature)) == 0;
+}
+
+auto Available(GameFeatures::User feature) noexcept -> bool {
+    return GameFeatures::Available(feature,
+        gp::MissingFeatures(Table::kPatterns, Table::Count, Results));
 }
 
 auto ExpectedBytes(Id id, std::size_t offset,

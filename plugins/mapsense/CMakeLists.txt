@@ -576,6 +576,15 @@ if(BUILD_TESTING)
         add_test(NAME ruffneckk.mapsense.game-patterns
             COMMAND ruffneckk_mapsense_game_patterns_tests ${RUFFNECKK_MAPSENSE_GAME_DUMPS} ${_dirty_args})
     endif()
+    # A missing site switches off only the user features that depend on it (game_features.hpp).
+    add_executable(ruffneckk_mapsense_game_features_tests src/game_features_tests.cpp)
+    target_compile_features(ruffneckk_mapsense_game_features_tests PRIVATE cxx_std_20)
+    target_include_directories(ruffneckk_mapsense_game_features_tests PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/patterns" "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/game-patterns")
+    if(RUFFNECKK_MAPSENSE_GAME_DUMPS)
+        add_test(NAME ruffneckk.mapsense.game-features
+            COMMAND ruffneckk_mapsense_game_features_tests ${RUFFNECKK_MAPSENSE_GAME_DUMPS})
+    endif()
 endif()
 
 if(BUILD_TESTING)

@@ -249,6 +249,8 @@ struct NativeAutomapMissileCounters final {
     std::uint64_t currentServerPublished{};
 };
 
+// The missile collector was initialized (its game code found).
+[[nodiscard]] auto IsNativeAutomapMissileCollectorActive() noexcept -> bool;
 auto InitializeNativeAutomapMissile(
     const D2RL::PluginContext* context) noexcept -> bool;
 void ShutdownNativeAutomapMissile() noexcept;

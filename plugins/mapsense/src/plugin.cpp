@@ -6513,7 +6513,9 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     // Finds all of MapSense's game code by its bytes, once, before any feature checks it.
     GameSites::Resolve(context);
 
-    if (!ValidateSFillLocationDiagnosticSuppression(context)) return false;
+    // A missing sFillLocation site switches off only the suppression (game_features.hpp).
+    const bool sFillLocationSuppressionAvailable =
+        ValidateSFillLocationDiagnosticSuppression(context);
 
     if (context->QueryService(
             D2RL::ServiceId::Input,
@@ -6669,23 +6671,9 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         return false;
     }
 
-    if (!InstallSFillLocationDiagnosticSuppression(context)) {
-        HostApiAvailable.store(false, std::memory_order_release);
-        SetNativeAutomapLevelObservedCallback(nullptr, nullptr);
-        ShutdownRevealReplayTimer();
-        ShutdownNavigationRefreshTimer();
-        ShutdownNativeAutomapMarker();
-        ShutdownNativeAutomapPoi();
-        ShutdownNavigationResolver();
-        ShutdownNavigationEngine();
-        StopImGuiHost();
-        ShutdownNativeUiState();
-        ShutdownRevealEngine();
-        UnregisterServices();
-        PoiAvailable.store(false, std::memory_order_release);
-        PoiRuntimeAvailable.store(false, std::memory_order_release);
-        DataCatalog.store({}, std::memory_order_release);
-        return false;
+    if (sFillLocationSuppressionAvailable && !InstallSFillLocationDiagnosticSuppression(context)) {
+        context->LogWarn(
+            "MapSense: the sFillLocation diagnostic suppression could not be installed; everything else stays on.");
     }
 
     const auto externalLabelsAvailable = poiRuntimeAvailable

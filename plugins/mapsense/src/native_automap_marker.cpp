@@ -233,6 +233,9 @@ RenderAutomapUnitFn OriginalRenderAutomapUnit{};
 const D2RL::PluginContext* DiagnosticContext{};
 
 std::atomic_bool Active{};
+// The monster scan's own game code (game_patterns.h feature "monsters") was found; the automap
+// pass (objects, POI, navigation projection, missiles) runs without it.
+std::atomic_bool MonstersAvailable{};
 std::atomic_bool CollectionEnabled{};
 std::atomic_bool ImmunityCollectionEnabled{};
 std::atomic_bool LocalPlayerFrameAlive{};
@@ -326,7 +329,8 @@ static_assert(
 
 template <typename Function>
 auto At(std::uintptr_t rva) noexcept -> Function {
-    return reinterpret_cast<Function>(Base + rva);
+    // rva 0: the site was not found (game_sites.cpp); never a pointer into the image header.
+    return rva == 0 ? nullptr : reinterpret_cast<Function>(Base + rva);
 }
 
 void UpdateMaximum(
@@ -1361,6 +1365,8 @@ void __fastcall ObserveAutomapUnitAfterNative(void* unit, void* automapContext) 
     ObserveNavigationPlayerPass(player, automapContext);
     LocalPlayerFrameAlive.store(true, std::memory_order_release);
     if (!CollectionEnabled.load(std::memory_order_acquire)) return;
+    const bool monsters = MonstersAvailable.load(std::memory_order_acquire);
+    if (!monsters && !IsNativeAutomapMissileCollectorActive()) return;
 
     const auto currentTick = static_cast<std::uint64_t>(GetTickCount64());
     BeginAutomapPulse(currentTick);
@@ -1388,6 +1394,7 @@ void __fastcall ObserveAutomapUnitAfterNative(void* unit, void* automapContext) 
         .observedTick = scan.currentTick,
     });
 
+    if (!monsters) return;
     if (TrackedMonsterLock.test_and_set(std::memory_order_acquire)) {
         ContentionWaits.fetch_add(1U, std::memory_order_relaxed);
         return;
@@ -1425,8 +1432,10 @@ __declspec(noinline) void __fastcall HookRenderAutomapUnit(void* unit, void* aut
     return GameSites::ExpectedBytes(GameSites::Table::RenderAutomapUnit, 0U, canonical, out);
 }
 
+// True when the automap pass can run (its hook route qualified). monsters: the monster scan's
+// sites were also found and the client unit lookup admitted.
 auto ValidateRuntime(const D2RL::PluginContext* context,
-        Detail::AutomapHookRoute& hookRoute) noexcept -> bool {
+        Detail::AutomapHookRoute& hookRoute, bool& monsters) noexcept -> bool {
     std::array<std::uint8_t, 32> renderUnitExpected{};
     constexpr std::array<std::uint8_t, 41> clientUnitHashLookupExpected{
         0x48, 0x63, 0xC2, 0x48, 0x8B, 0x04, 0xC1, 0x48,
@@ -1436,21 +1445,24 @@ auto ValidateRuntime(const D2RL::PluginContext* context,
         0xC1, 0x48, 0x85, 0xC9, 0xEB, 0xE4, 0x33, 0xC0,
         0xC3};
     context->LogInfo("MapSense ESRDIAG1: startup native validation begins; diagnostics never authorize a hook.");
-    // Every game site the markers use (game_patterns.h, feature "markers"), found by its own
-    // bytes at load (game_sites.cpp, which logs each site that is missing or moved).
-    const bool witnessesMatch = GameSites::Ready(GameSites::Table::Feature_markers);
+    // The automap pass's and the monster scan's game sites (game_patterns.h features
+    // "automap_pass", "monsters"), found by their bytes at load (game_sites.cpp).
+    const bool witnessesMatch = GameSites::Ready(GameSites::Table::Feature_automap_pass);
     const bool lookupMatch = Detail::ValidateClientUnitHashLookup(
-        context, clientUnitHashLookupExpected, witnessesMatch);
+        context, clientUnitHashLookupExpected,
+        GameSites::Ready(GameSites::Table::Feature_monsters));
+    monsters = lookupMatch;
     Detail::DiagnosticReport(context, "ClientUnitHashLookupAdmission",
         ClientUnitHashLookupWitnessRva, clientUnitHashLookupExpected, lookupMatch);
     const bool routeMatch = RenderUnitEntryBytes(renderUnitExpected)
         && Detail::QualifyAutomapHookRoute(context, renderUnitExpected, hookRoute);
     Detail::DiagnosticReport(context, "AutomapHookRouteAdmission",
         RenderAutomapUnitRva, renderUnitExpected, routeMatch);
-    context->LogInfo(witnessesMatch && lookupMatch && routeMatch
-        ? "MapSense ESRDIAG1: startup native validation PASS."
+    context->LogInfo(witnessesMatch && routeMatch
+        ? (lookupMatch ? "MapSense ESRDIAG1: startup native validation PASS."
+            : "MapSense ESRDIAG1: startup native validation PASS for the automap pass; the monster scan stays off.")
         : "MapSense ESRDIAG1: startup native validation FAIL; marker hook remains refused.");
-    return witnessesMatch && lookupMatch && routeMatch;
+    return witnessesMatch && routeMatch;
 }
 
 } // namespace
@@ -1465,18 +1477,23 @@ auto InitializeNativeAutomapMarker(
     }
     if (Active.load(std::memory_order_acquire)) return true;
     Detail::AutomapHookRoute hookRoute{};
-    if (!ValidateRuntime(context, hookRoute)) {
+    bool monsters = false;
+    if (!ValidateRuntime(context, hookRoute, monsters)) {
         context->LogWarn(
             "MapSense: native automap marker signature or ABI mismatch; marker hook refused.");
         return false;
     }
     Detail::GameStatEntries candidateUnitStatAdapter{};
-    if (!candidateUnitStatAdapter.Bind(context)) {
+    if (monsters && !candidateUnitStatAdapter.Bind(context)) {
         context->LogWarn(
-            "MapSense: native stat compatibility admission failed; marker hook refused.");
-        return false;
+            "MapSense: native stat compatibility admission failed; monster markers stay off.");
+        monsters = false;
+    } else if (monsters) {
+        context->LogInfo("MapSense: native GetUnitStat and GetUnitAlignment found by the game's code; they are called through the game entries, so loader and plugin stat redirects are preserved.");
+    } else {
+        context->LogWarn(
+            "MapSense: the monster scan's game code was not found; monster markers stay off (objects, POI, missiles and the navigation projection are unaffected).");
     }
-    context->LogInfo("MapSense: native GetUnitStat and GetUnitAlignment found by the game's code; they are called through the game entries, so loader and plugin stat redirects are preserved.");
     DiagnosticContext = navigationProjectionDiagnosticsEnabled
         ? context
         : nullptr;
@@ -1593,11 +1610,13 @@ auto InitializeNativeAutomapMarker(
     // published. Do not reset it during teardown: an in-flight native call
     // may still use the wrapper while D2RLoader restores the hook.
     UnitStatAdapter = candidateUnitStatAdapter;
+    MonstersAvailable.store(monsters, std::memory_order_release);
     Active.store(true, std::memory_order_release);
     return true;
 }
 
 void ShutdownNativeAutomapMarker() noexcept {
+    MonstersAvailable.store(false, std::memory_order_release);
     CollectionEnabled.store(false, std::memory_order_release);
     ImmunityCollectionEnabled.store(false, std::memory_order_release);
     Active.store(false, std::memory_order_release);
@@ -1649,6 +1668,10 @@ auto GetNativeNavigationObservationCounters() noexcept
             std::memory_order_relaxed),
         .faults = NativeNavigationFaults.load(std::memory_order_relaxed),
     };
+}
+
+auto IsNativeAutomapMonsterScanAvailable() noexcept -> bool {
+    return MonstersAvailable.load(std::memory_order_acquire);
 }
 
 void SetNativeAutomapMarkerEnabled(bool enabled) noexcept {

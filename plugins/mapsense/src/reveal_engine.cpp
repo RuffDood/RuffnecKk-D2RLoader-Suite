@@ -200,7 +200,26 @@ InsertAutomapCellFn InsertAutomapCell{};
 D2RL::CoreExports::IsInGameFn IsInGame{};
 D2RL::CoreExports::ExecuteConsoleCommandFn ExecuteConsoleCommand{};
 
+// The reveal engine's capabilities, each on only when its game code was found (game_sites.cpp):
+// Active = the level view and the level-init hook; RoomsActive = room materialization;
+// AtlasActive = automap layer publication (and a known seed initializer); BridgeActive = the
+// D2RCore console command used by Reveal Act.
 std::atomic_bool Active{};
+std::atomic_bool RoomsActive{};
+std::atomic_bool AtlasActive{};
+std::atomic_bool BridgeActive{};
+
+[[nodiscard]] auto RoomsReady() noexcept -> bool {
+    return Active.load(std::memory_order_acquire) && RoomsActive.load(std::memory_order_acquire);
+}
+
+[[nodiscard]] auto AtlasReady() noexcept -> bool {
+    return Active.load(std::memory_order_acquire) && AtlasActive.load(std::memory_order_acquire);
+}
+
+[[nodiscard]] auto RevealMapReady() noexcept -> bool {
+    return RoomsReady() && AtlasActive.load(std::memory_order_acquire);
+}
 std::atomic_bool RevealAllArmed{};
 void* ActiveClientDrlg{};
 std::uint8_t ActiveClientDataContext{};
@@ -287,7 +306,8 @@ void StoreClientDrlg(
 
 template <typename Function>
 auto At(std::uintptr_t rva) noexcept -> Function {
-    return reinterpret_cast<Function>(Base + rva);
+    // rva 0: the site was not found (game_sites.cpp); never a pointer into the image header.
+    return rva == 0 ? nullptr : reinterpret_cast<Function>(Base + rva);
 }
 
 [[nodiscard]] auto ResolveNativeAutomapLayer(
@@ -1268,13 +1288,11 @@ __declspec(noinline) void __fastcall HookInitLevel(
     }
 }
 
-auto ValidateRuntime() noexcept -> bool {
-    // Every game site the reveal engine uses (game_patterns.h, feature "reveal"), found by its
-    // own bytes at load (game_sites.cpp). The automap serializer limit may be the vanilla or
-    // RuffnecKk's fixed (wide) byte count: both are alternatives of its pattern.
-    return GameSites::Ready(GameSites::Table::Feature_reveal)
-        && (MapSeedSelector::OwnsSeedInitializer(Context->exeBase)
-            || LocalProviderCompat::SeedSelector(Context->exeBase));
+// The automap publication also needs the DRLG seed initializer in a known state: MapSense's own
+// seed hook, or the local map provider's.
+auto SeedInitializerKnown() noexcept -> bool {
+    return MapSeedSelector::OwnsSeedInitializer(Context->exeBase)
+        || LocalProviderCompat::SeedSelector(Context->exeBase);
 }
 
 } // namespace
@@ -1288,19 +1306,20 @@ auto InitializeRevealEngine(
     (void)diagnostics;
     RevealAllArmed.store(false, std::memory_order_release);
     ResetRevealSession();
-    if (!ResolveCoreBridge()) {
-        Context->LogError(
-            "MapSense: D2RCore public reveal command bridge is unavailable.");
-        Context = nullptr;
-        Base = nullptr;
-        return false;
+    // Each capability is on only when its game code was found (game_patterns.h features
+    // level_view, rooms, atlas); a missing one leaves the others and the plugin working.
+    const bool bridge = ResolveCoreBridge();
+    if (!bridge) {
+        Context->LogWarn(
+            "MapSense: D2RCore public reveal command bridge is unavailable; Reveal Act stays off.");
     }
-    if (!ValidateRuntime()) {
-        Context->LogError(
-            "MapSense: D2R automap native fingerprint or ABI mismatch; plugin refused.");
-        Context = nullptr;
-        Base = nullptr;
-        return false;
+    bool level = GameSites::Ready(GameSites::Table::Feature_level_view);
+    const bool rooms = GameSites::Ready(GameSites::Table::Feature_rooms);
+    bool atlas = GameSites::Ready(GameSites::Table::Feature_atlas);
+    if (atlas && !SeedInitializerKnown()) {
+        Context->LogWarn(
+            "MapSense: the DRLG seed initializer is neither MapSense's nor the local provider's; automap publication (Reveal Map, labels) stays off.");
+        atlas = false;
     }
 
     GetLocalDataContext = At<GetLocalDataContextFn>(GetLocalDataContextRva);
@@ -1321,28 +1340,34 @@ auto InitializeRevealEngine(
     InsertAutomapCell = At<InsertAutomapCellFn>(InsertAutomapCellRva);
     ResetNativeAutomapAtlasPublication(0U);
     if (!InitializeGpsCollisionProbe(context)) {
-        Context->LogError(
-            "MapSense: GPS collision diagnostic native profile mismatch; plugin refused.");
-        ShutdownRevealEngine();
-        return false;
+        Context->LogWarn(
+            "MapSense: GPS collision diagnostic native profile mismatch; the collision probe stays off.");
     }
 
     constexpr std::array<std::uint8_t, 14> hookExpected{
         0x48, 0x89, 0x6C, 0x24, 0x20, 0x56, 0x41,
         0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20};
-    if (!Context->InstallInlineHook(
+    if (level && !Context->InstallInlineHook(
             InitLevelRva,
             hookExpected.data(),
             static_cast<std::uint32_t>(hookExpected.size()),
             HookInitLevel,
             &OriginalInitLevel)) {
-        Context->LogError(
-            "MapSense: native level-initialization hook was refused.");
-        ShutdownRevealEngine();
-        return false;
+        Context->LogWarn(
+            "MapSense: native level-initialization hook was refused; the level view stays off.");
+        level = false;
     }
 
-    Active.store(true, std::memory_order_release);
+    BridgeActive.store(bridge, std::memory_order_release);
+    RoomsActive.store(level && rooms, std::memory_order_release);
+    AtlasActive.store(level && atlas, std::memory_order_release);
+    Active.store(level, std::memory_order_release);
+    char message[256]{};
+    std::snprintf(message, sizeof(message),
+        "MapSense: reveal engine: level view %s, room materialization %s, automap publication %s, Reveal Act command %s.",
+        level ? "on" : "off", level && rooms ? "on" : "off", level && atlas ? "on" : "off",
+        bridge ? "on" : "off");
+    (level && rooms && atlas && bridge ? Context->LogInfo(message) : Context->LogWarn(message));
     return true;
 }
 
@@ -1360,6 +1385,9 @@ void SetRevealLevelInitializedCallback(
 
 void ShutdownRevealEngine() noexcept {
     Active.store(false, std::memory_order_release);
+    RoomsActive.store(false, std::memory_order_release);
+    AtlasActive.store(false, std::memory_order_release);
+    BridgeActive.store(false, std::memory_order_release);
     ShutdownGpsCollisionProbe();
     SetRevealLevelInitializedCallback(nullptr, nullptr);
     RevealAllArmed.store(false, std::memory_order_release);
@@ -1411,7 +1439,7 @@ void ResetRevealSession() noexcept {
 }
 
 auto RevealCurrentZone() noexcept -> RevealOutcome {
-    if (!Active.load(std::memory_order_acquire)) {
+    if (!RevealMapReady()) {
         return RevealOutcome::Unavailable;
     }
     ClientLevelView current{};
@@ -1426,7 +1454,7 @@ auto RevealCurrentZone() noexcept -> RevealOutcome {
 
 void CaptureGpsCollisionDiagnosticForRevealMap() noexcept {
 #if RUFFNECKK_MAPSENSE_ENABLE_GPS_COLLISION_PROBE
-    if (!Active.load(std::memory_order_acquire)
+    if (!RoomsReady()
         || !IsGpsCollisionProbeActive()) {
         return;
     }
@@ -1465,7 +1493,7 @@ auto PublishNativeAutomapLabelLayers(
         const ExternalAtlasGeometrySnapshot& snapshot,
         const ClientLevelView& current,
         std::int32_t resolvedAct) noexcept -> bool {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || snapshot.sessionGeneration == 0U || snapshot.geometry == nullptr
         || snapshot.seed != current.mapSeed || snapshot.difficulty != current.difficulty
         || snapshot.act != resolvedAct || snapshot.currentLevelId != current.levelId
@@ -1499,7 +1527,7 @@ auto BeginNativeAutomapAtlasPublication(
         const ClientLevelView& current,
         std::int32_t resolvedAct) noexcept
         -> NativeAutomapAtlasPublicationStatus {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || sessionGeneration == 0U || snapshot == nullptr
         || snapshot->geometry == nullptr
         || snapshot->sessionGeneration != sessionGeneration
@@ -1654,7 +1682,7 @@ auto PumpNativeAutomapAtlasPublication(
         const ClientLevelView& current,
         std::uint32_t maximumCells) noexcept
         -> NativeAutomapAtlasPublicationStatus {
-    if (!Active.load(std::memory_order_acquire) || maximumCells == 0U) {
+    if (!AtlasReady() || maximumCells == 0U) {
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
     maximumCells = std::min(
@@ -1668,7 +1696,7 @@ auto QueryNativeAutomapAtlasPublication(
         const ClientLevelView& current,
         std::int32_t resolvedAct) noexcept
         -> NativeAutomapAtlasPublicationStatus {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || sessionGeneration == 0U || current.levelId <= 0) {
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
@@ -1724,7 +1752,7 @@ auto QueryNativeAutomapAtlasPublication(
 auto TryWakeNativeAutomapAtlasPublication(
         std::uint64_t sessionGeneration,
         std::int32_t observedLevelId) noexcept -> bool {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || sessionGeneration == 0U || observedLevelId <= 0) {
         return false;
     }
@@ -1755,7 +1783,7 @@ auto ObserveNativeAutomapAtlasPublication(
         std::uint64_t sessionGeneration,
         std::int32_t observedLevelId) noexcept
         -> NativeAutomapAtlasPublicationStatus {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || sessionGeneration == 0U || observedLevelId <= 0) {
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
@@ -1903,7 +1931,7 @@ auto GetNativeAutomapAtlasCounters() noexcept
 auto MaterializeClientRoom(
         std::uint8_t dataContext,
         void* drlgRoom) noexcept -> void* {
-    if (!Active.load(std::memory_order_acquire)
+    if (!RoomsReady()
         || CreateActiveRoom == nullptr || drlgRoom == nullptr) {
         return nullptr;
     }
@@ -1921,7 +1949,7 @@ auto PrepareStaticClientRoom(
         void* drlgRoom,
         StaticClientRoomLease& lease) noexcept -> bool {
     lease = {};
-    if (!Active.load(std::memory_order_acquire)
+    if (!RoomsReady()
         || dataContext >= 8U || drlgRoom == nullptr
         || BuildNearRoomLinks == nullptr || AddPresetUnits == nullptr
         || InitializeStaticRoom == nullptr || AddStaticRoomTiles == nullptr
@@ -2032,7 +2060,7 @@ auto ReleaseStaticClientRoom(
 }
 
 auto RevealCurrentAct() noexcept -> RevealOutcome {
-    if (!Active.load(std::memory_order_acquire)) {
+    if (!BridgeActive.load(std::memory_order_acquire)) {
         return RevealOutcome::Unavailable;
     }
     if (SubmitNativeActReveal()) return RevealOutcome::Complete;
@@ -2041,7 +2069,7 @@ auto RevealCurrentAct() noexcept -> RevealOutcome {
 }
 
 auto ArmRevealAll() noexcept -> RevealOutcome {
-    if (!Active.load(std::memory_order_acquire)) {
+    if (!RevealMapReady()) {
         return RevealOutcome::Unavailable;
     }
     if (RevealAllArmed.load(std::memory_order_acquire)) {
@@ -2052,7 +2080,7 @@ auto ArmRevealAll() noexcept -> RevealOutcome {
 }
 
 auto ToggleRevealAll() noexcept -> RevealOutcome {
-    if (!Active.load(std::memory_order_acquire)) {
+    if (!RevealMapReady()) {
         return RevealOutcome::Unavailable;
     }
     if (RevealAllArmed.exchange(true, std::memory_order_acq_rel)) {

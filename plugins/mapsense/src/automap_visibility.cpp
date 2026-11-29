@@ -51,7 +51,7 @@ auto InitializeAutomapVisibility(
     };
     // The call distance at +27 is taken from where the function was found (game_sites.hpp).
     std::array<std::uint8_t, 31> expected{};
-    if (!GameSites::Ready(GameSites::Table::Feature_automap_visibility)
+    if (!GameSites::Ready(GameSites::Table::Feature_automap_pass)
         || !GameSites::ExpectedBytes(GameSites::Table::RenderAutomapUnit, 0U, canonical, expected)) {
         context->LogError(
             "MapSense: native automap visibility hook refused: its game code was not found.");

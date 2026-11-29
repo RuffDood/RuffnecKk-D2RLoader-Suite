@@ -28,7 +28,7 @@ public:
     [[nodiscard]] auto Bind(const D2RL::PluginContext* context) noexcept -> bool {
         Reset();
         if (context == nullptr || context->exeBase == 0U) return false;
-        if (!GameSites::Ready(GameSites::Table::Feature_unit_stats)) return false;
+        if (!GameSites::Ready(GameSites::Table::Feature_monsters)) return false;
         const auto base = static_cast<std::uintptr_t>(context->exeBase);
         getUnitStat_ = reinterpret_cast<GetUnitStatFn>(base + GameGetUnitStatRva);
         getUnitAlignment_ = reinterpret_cast<GetUnitAlignmentFn>(base + GameGetUnitAlignmentRva);

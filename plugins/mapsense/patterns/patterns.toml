@@ -22,15 +22,17 @@ namespace = "mapsense_patterns"
 reference = "D2R 3.4.95041, D2RLoader 1.3.1"
 
 [features]
-reveal = "Reveal Map engine (reveal_engine.cpp)"
+# What the code checks; plugin src/game_features.hpp maps the user-facing features onto these.
+level_view = "Level view (reveal_engine.cpp: current level, levels by id, level-init hook)"
+rooms = "Room materialization (reveal_engine.cpp: active and static rooms)"
+atlas = "Automap publication (reveal_engine.cpp: Reveal Map and label layers)"
 collision_probe = "GPS collision probe (gps_collision_probe.cpp, diagnostic builds)"
-markers = "Monster markers (native_automap_marker.cpp)"
-unit_stats = "Unit stat reads for markers (game_stat_entries.hpp)"
+automap_pass = "Automap pass (native_automap_marker.cpp: the automap hook, player, level, projection)"
+monsters = "Monster scan (native_automap_marker.cpp, game_stat_entries.hpp)"
 missiles = "Missile markers (native_automap_missile.cpp)"
 poi = "Labels, objects and POI (native_automap_poi.cpp)"
 navigation = "Navigation and GPS targets (navigation_resolver.cpp)"
 ui_state = "Native panel state (native_ui_state.cpp)"
-automap_visibility = "Automap render observer (automap_visibility.cpp, automap_hook_bridge.cpp)"
 seed_selector = "Map seed selector hooks (seed_selector/map_seed_selector.cpp)"
 dropdown_art = "Seed dropdown art (seed_selector/native_dropdown_art.cpp)"
 sfilllocation = "sFillLocation diagnostic suppression (sfilllocation_diagnostic.cpp)"
@@ -40,35 +42,35 @@ item_tooltip = "Ground item tooltip (ground_item_tooltip.hpp)"
 name = "GetLocalDataContext"
 kind = "callee"
 rva = 0x8b2d0
-features = ["reveal", "markers", "navigation", "item_tooltip"]
+features = ["level_view", "automap_pass", "navigation", "item_tooltip"]
 note = "mov eax,[rip+x]; ret: too small for a pattern of its own"
 
 [[site]]
 name = "GetLocalPlayer"
 kind = "func"
 rva = 0x9a480
-features = ["reveal", "markers", "navigation", "item_tooltip"]
+features = ["level_view", "automap_pass", "navigation", "item_tooltip"]
 cover = 32
 
 [[site]]
 name = "GetUnitId"
 kind = "func"
 rva = 0x34a330
-features = ["markers", "missiles", "poi"]
+features = ["monsters", "missiles", "poi"]
 cover = 46
 
 [[site]]
 name = "GetUnitDataContext"
 kind = "func"
 rva = 0x34a0e0
-features = ["markers", "navigation"]
+features = ["monsters", "navigation", "missiles"]
 cover = 47
 
 [[site]]
 name = "GetUnitMode"
 kind = "func"
 rva = 0x34ab60
-features = ["markers", "poi"]
+features = ["automap_pass", "poi"]
 cover = 43
 
 [[site]]
@@ -82,56 +84,56 @@ cover = 7
 name = "GetDynamicPath"
 kind = "func"
 rva = 0x34ae80
-features = ["markers", "missiles"]
+features = ["automap_pass", "missiles"]
 cover = 68
 
 [[site]]
 name = "GetUnitClientX"
 kind = "func"
 rva = 0x34af60
-features = ["markers", "missiles", "poi", "navigation"]
+features = ["automap_pass", "missiles", "poi", "navigation"]
 cover = 32
 
 [[site]]
 name = "GetUnitClientY"
 kind = "func"
 rva = 0x34afb0
-features = ["markers", "missiles", "poi", "navigation"]
+features = ["automap_pass", "missiles", "poi", "navigation"]
 cover = 32
 
 [[site]]
 name = "PathGetX"
 kind = "callee"
 rva = 0x341a20
-features = ["markers", "missiles"]
+features = ["automap_pass", "missiles"]
 note = "a 4-byte accessor"
 
 [[site]]
 name = "PathGetY"
 kind = "callee"
 rva = 0x341a30
-features = ["markers", "missiles"]
+features = ["automap_pass", "missiles"]
 note = "a 4-byte accessor"
 
 [[site]]
 name = "PathGetRoom"
 kind = "callee"
 rva = 0x341c30
-features = ["reveal", "markers"]
+features = ["level_view", "automap_pass"]
 note = "a 5-byte accessor"
 
 [[site]]
 name = "GetUnitRoom"
 kind = "func"
 rva = 0x34b440
-features = ["markers", "poi", "navigation"]
+features = ["automap_pass", "poi", "navigation"]
 cover = 90
 
 [[site]]
 name = "UnitRoomLayoutWitness"
 kind = "site"
 rva = 0x34b461
-features = ["markers", "poi"]
+features = ["automap_pass", "poi"]
 cover = 36
 
 [[site]]
@@ -145,7 +147,7 @@ cover = 46
 name = "NativeUnitIdentityLayoutWitness"
 kind = "site"
 rva = 0x34b7b2
-features = ["markers", "missiles", "poi", "navigation"]
+features = ["monsters", "missiles", "poi", "navigation"]
 cover = 20
 note = "navigation_engine.hpp"
 
@@ -167,20 +169,20 @@ cover = 7
 name = "ActiveRoomGetDrlgRoom"
 kind = "callee"
 rva = 0x192b20
-features = ["collision_probe", "markers", "poi", "navigation"]
+features = ["collision_probe", "automap_pass", "poi", "navigation"]
 note = "mov rax,[rcx+18h]; ret"
 
 [[site]]
 name = "IsRoomInTown"
 kind = "callee"
 rva = 0x2f0750
-features = ["markers", "navigation"]
+features = ["automap_pass", "navigation"]
 
 [[site]]
 name = "GetDrlgRoomLevelId"
 kind = "callee"
 rva = 0x360fc0
-features = ["markers", "poi", "navigation"]
+features = ["automap_pass", "poi", "navigation"]
 
 [[site]]
 name = "GetFirstUnitInRoom"
@@ -192,14 +194,14 @@ features = ["navigation"]
 name = "ClientUnitHashTable"
 kind = "data"
 rva = 0x2a23910
-features = ["markers", "missiles", "poi"]
+features = ["monsters", "missiles", "poi"]
 note = "the client unit hash buckets"
 
 [[site]]
 name = "GetUnitByIdAndType"
 kind = "callee"
 rva = 0x9a5d0
-features = ["markers", "missiles", "poi", "item_tooltip"]
+features = ["monsters", "missiles", "poi", "item_tooltip"]
 note = "client-table lookup; the same bytes as the server one but for its rip-relative table"
 
 [[site]]
@@ -213,7 +215,7 @@ note = "server-table twin of GetUnitByIdAndType"
 name = "ClientUnitHashLookup"
 kind = "func"
 rva = 0x9f270
-features = ["markers", "missiles", "poi", "item_tooltip"]
+features = ["monsters", "missiles", "poi", "item_tooltip"]
 cover = 41
 note = "D2RLoader detours the entry (jmp to its own shim): accepted as a hook at a func entry"
 
@@ -221,55 +223,55 @@ note = "D2RLoader detours the entry (jmp to its own shim): accepted as a hook at
 name = "ProjectClientToAutomap"
 kind = "func"
 rva = 0xd4910
-features = ["markers", "missiles"]
+features = ["automap_pass", "missiles"]
 cover = 32
 
 [[site]]
 name = "GetNativeHeight"
 kind = "func"
 rva = 0x7f4a0
-features = ["markers"]
+features = ["automap_pass"]
 cover = 38
 
 [[site]]
 name = "GetNativeWidth"
 kind = "callee"
 rva = 0x7f510
-features = ["markers"]
+features = ["automap_pass"]
 
 [[site]]
 name = "GetDataTablesForContext"
 kind = "func"
 rva = 0x300a90
-features = ["markers"]
+features = ["monsters", "missiles"]
 cover = 67
 
 [[site]]
 name = "GetMonStatsRecord"
 kind = "func"
 rva = 0x976e0
-features = ["markers"]
+features = ["monsters"]
 cover = 42
 
 [[site]]
 name = "GetSuperUniqueIndex"
 kind = "func"
 rva = 0x38e3d0
-features = ["markers"]
+features = ["monsters"]
 cover = 92
 
 [[site]]
 name = "MonsterRankWitness"
 kind = "site"
 rva = 0x51f280
-features = ["markers"]
+features = ["monsters"]
 cover = 27
 
 [[site]]
 name = "RenderAutomapUnit"
 kind = "func"
 rva = 0xd76e0
-features = ["markers", "automap_visibility"]
+features = ["automap_pass"]
 cover = 32
 own_patch = 5
 note = "MapSense hooks it (automap_visibility.cpp) or routes through a loot filter's hook (automap_hook_bridge.cpp): func, so another plugin's hook at the entry is accepted; the loader checks the original bytes when MapSense installs its own"
@@ -278,7 +280,7 @@ note = "MapSense hooks it (automap_visibility.cpp) or routes through a loot filt
 name = "GetUnitStat"
 kind = "func"
 rva = 0x2f5020
-features = ["unit_stats"]
+features = ["monsters"]
 cover = 64
 note = "the loader's jmp [slot] into D2RCore at the entry is accepted"
 
@@ -286,7 +288,7 @@ note = "the loader's jmp [slot] into D2RCore at the entry is accepted"
 name = "GetUnitAlignment"
 kind = "func"
 rva = 0x2f4190
-features = ["unit_stats"]
+features = ["monsters"]
 cover = 64
 note = "the loader's jmp [slot] into D2RCore at the entry is accepted"
 
@@ -326,7 +328,7 @@ note = "bytes +74..+82 may hold another plugin's split-byte relay jump: native_o
 name = "InitLevel"
 kind = "hook"
 rva = 0x3271c0
-features = ["reveal"]
+features = ["level_view"]
 cover = 32
 own_patch = 5
 
@@ -334,7 +336,7 @@ own_patch = 5
 name = "GetLevel"
 kind = "func"
 rva = 0x3267c0
-features = ["reveal", "navigation"]
+features = ["level_view", "navigation"]
 cover = 48
 note = "also the level-list layout witness of navigation_resolver.cpp"
 
@@ -342,14 +344,14 @@ note = "also the level-list layout witness of navigation_resolver.cpp"
 name = "CreateActiveRoom"
 kind = "func"
 rva = 0x3289a0
-features = ["reveal"]
+features = ["rooms"]
 cover = 32
 
 [[site]]
 name = "PrepareRoomWitness"
 kind = "site"
 rva = 0x3289b3
-features = ["reveal"]
+features = ["rooms"]
 cover = 59
 
 [[site]]
@@ -363,125 +365,125 @@ cover = 24
 name = "BuildRoomPipelineWitness"
 kind = "site"
 rva = 0x328fdf
-features = ["reveal"]
+features = ["rooms"]
 cover = 76
 
 [[site]]
 name = "BuildNearRoomLinks"
 kind = "func"
 rva = 0x3608a0
-features = ["reveal"]
+features = ["rooms"]
 cover = 31
 
 [[site]]
 name = "AddPresetUnits"
 kind = "func"
 rva = 0x3de0e0
-features = ["reveal"]
+features = ["rooms"]
 cover = 30
 
 [[site]]
 name = "InitializeStaticRoom"
 kind = "func"
 rva = 0x3f38d0
-features = ["reveal"]
+features = ["rooms"]
 cover = 31
 
 [[site]]
 name = "AddStaticRoomTiles"
 kind = "func"
 rva = 0x3f3930
-features = ["reveal"]
+features = ["rooms"]
 cover = 43
 
 [[site]]
 name = "LoadRoomTileLibraries"
 kind = "func"
 rva = 0x3f3970
-features = ["reveal"]
+features = ["rooms"]
 cover = 32
 
 [[site]]
 name = "ReleaseStaticRoom"
 kind = "func"
 rva = 0x3f3aa0
-features = ["reveal"]
+features = ["rooms"]
 cover = 32
 
 [[site]]
 name = "ReleaseStaticRoomWitness"
 kind = "site"
 rva = 0x3f3adc
-features = ["reveal"]
+features = ["rooms"]
 cover = 43
 
 [[site]]
 name = "StandardAutomapCallback"
 kind = "func"
 rva = 0xd2240
-features = ["reveal"]
+features = ["level_view"]
 cover = 32
 
 [[site]]
 name = "StandardAutomapLayerWitness"
 kind = "site"
 rva = 0xd22a5
-features = ["reveal"]
+features = ["level_view"]
 cover = 31
 
 [[site]]
 name = "GetLevelDefRecord"
 kind = "func"
 rva = 0x32c200
-features = ["reveal"]
+features = ["atlas"]
 cover = 32
 
 [[site]]
 name = "GetOrCreateAutomapLayerWitness"
 kind = "site"
 rva = 0xd5360
-features = ["reveal"]
+features = ["atlas"]
 cover = 32
 
 [[site]]
 name = "AutomapLayerTreeLayoutWitness"
 kind = "site"
 rva = 0xd53a5
-features = ["reveal"]
+features = ["atlas"]
 cover = 45
 
 [[site]]
 name = "CurrentAutomapLayerOwnerWitness"
 kind = "site"
 rva = 0xd541e
-features = ["reveal"]
+features = ["atlas"]
 cover = 32
 
 [[site]]
 name = "CurrentAutomapLayerOwner"
 kind = "data"
 rva = 0x2a2cf68
-features = ["reveal"]
+features = ["atlas"]
 
 [[site]]
 name = "InsertAutomapCell"
 kind = "func"
 rva = 0xd1460
-features = ["reveal"]
+features = ["atlas"]
 cover = 32
 
 [[site]]
 name = "FindAutomapCell"
 kind = "func"
 rva = 0xd4b70
-features = ["reveal"]
+features = ["atlas"]
 cover = 32
 
 [[site]]
 name = "AutomapSerializerLimitWitness"
 kind = "site"
 rva = 0xd7e3f
-features = ["reveal"]
+features = ["atlas"]
 alternatives = ["0fb74e086603c90fbfc941890f", "33c98b560803d20f43ca41890f"]
 note = "vanilla, or RuffnecKk's fixed (wide) byte count"
 
@@ -489,7 +491,7 @@ note = "vanilla, or RuffnecKk's fixed (wide) byte count"
 name = "ClientDrlgDifficultyWitness"
 kind = "site"
 rva = 0x32766a
-features = ["reveal"]
+features = ["level_view"]
 cover = 59
 
 [[site]]

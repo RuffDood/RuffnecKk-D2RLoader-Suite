@@ -128,7 +128,8 @@ static_assert(sizeof(NativeAutomapMissileSnapshot) == 56U);
 
 template <typename Function>
 auto At(std::uintptr_t rva) noexcept -> Function {
-    return reinterpret_cast<Function>(Base + rva);
+    // rva 0: the site was not found (game_sites.cpp); never a pointer into the image header.
+    return rva == 0 ? nullptr : reinterpret_cast<Function>(Base + rva);
 }
 
 [[nodiscard]] auto IsAlignedPointer(const void* value) noexcept -> bool {
@@ -538,6 +539,10 @@ void CountDuplicateIdentity(
 }
 
 } // namespace
+
+auto IsNativeAutomapMissileCollectorActive() noexcept -> bool {
+    return Active.load(std::memory_order_acquire);
+}
 
 auto InitializeNativeAutomapMissile(
         const D2RL::PluginContext* context) noexcept -> bool {
