@@ -304,6 +304,15 @@ inline Summary Resolve(const Pattern* patterns, int count, const Image& img, Res
 			if (regionEnd <= at) {
 				break;
 			}
+			// Merge the readable regions that follow (.text split by protection), so a key or a
+			// pattern that crosses a region boundary is still found.
+			while (readable && regionEnd < img.textEnd) {
+				uintptr_t nextEnd = 0;
+				if (!img.region(regionEnd, &nextEnd, img.user) || nextEnd <= regionEnd) {
+					break;
+				}
+				regionEnd = nextEnd;
+			}
 			if (regionEnd > img.textEnd) {
 				regionEnd = img.textEnd;
 			}

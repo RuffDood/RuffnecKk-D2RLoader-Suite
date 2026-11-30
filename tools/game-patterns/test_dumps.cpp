@@ -17,6 +17,9 @@
 //   4. jump hooks: another plugin's jmp rel32 / jmp [rip+0] abs64 at each function entry is
 //      accepted (found, marked hooked); at the entry of a function the plugin hooks itself it is
 //      not (missing).
+// Before the dumps, a synthetic image whose .text is split into regions checks that a search key
+// and a pattern crossing a region boundary are found, and that nothing is read past a region that
+// is not readable.
 // Exit code 0 only when every check passes.
 #include "game_patterns_match.hpp"
 
@@ -236,6 +239,88 @@ void Hooks(std::vector<uint8_t>& buf) {
 	std::printf("  jump hooks: %d accepted at function entries, %d refused at entries the plugin hooks\n", accepted, refused);
 }
 
+// A synthetic image: 0x1000 bytes of headers, then .text [0x1000, 0x4000) split into three
+// regions at 0x2000 and 0x3000 (as VirtualQuery reports .text split by page protection).
+struct SplitImage {
+	uintptr_t begin = 0, end = 0;
+	bool      lastReadable = true; // [0x3000, 0x4000)
+};
+
+bool SplitRegion(uintptr_t at, uintptr_t* end, void* user) {
+	const auto* s = static_cast<const SplitImage*>(user);
+	if (at < s->begin || at >= s->end) {
+		*end = at + 1;
+		return false;
+	}
+	const uintptr_t rva = at - s->begin;
+	const uintptr_t to  = rva < 0x1000 ? 0x1000 : rva < 0x2000 ? 0x2000 : rva < 0x3000 ? 0x3000 : 0x4000;
+	*end                = s->begin + to;
+	return to != 0x4000 || s->lastReadable;
+}
+
+void RegionBoundaries() {
+	std::vector<uint8_t> buf(0x4000, 0xcc);
+	constexpr uint32_t pe = 0x80, sec = pe + 24 + 240;
+	buf[0] = 'M';
+	buf[1] = 'Z';
+	std::memcpy(&buf[0x3c], &pe, 4);
+	std::memcpy(&buf[pe], "PE\0\0", 4);
+	const uint16_t sections = 1, optSize = 240;
+	std::memcpy(&buf[pe + 6], &sections, 2);
+	std::memcpy(&buf[pe + 20], &optSize, 2);
+	std::memcpy(&buf[sec], ".text\0\0\0", 8);
+	const uint32_t vsize = 0x3000, va = 0x1000;
+	std::memcpy(&buf[sec + 8], &vsize, 4);
+	std::memcpy(&buf[sec + 12], &va, 4);
+
+	// A: its key (bytes 6..9) crosses the 0x2000 boundary. B: its key is before 0x3000, its tail
+	// after it. Both have a wrong known place, so they are found only by the search.
+	static const uint8_t a[16]    = { 0x48, 0x8b, 0x05, 0x11, 0x22, 0x33, 0x44, 0x48, 0x85, 0xc0, 0x74, 0x07, 0x8b, 0x40, 0x10, 0xc3 };
+	static const uint8_t b[16]    = { 0x40, 0x53, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xd9, 0xe8, 0x55, 0x66, 0x77, 0x88, 0x48, 0x8b, 0xc8 };
+	static const uint8_t mask[16] = { 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 };
+	constexpr uint32_t   aAt = 0x2000 - 8, bAt = 0x3000 - 12;
+	std::memcpy(&buf[aAt], a, sizeof(a));
+	std::memcpy(&buf[bAt], b, sizeof(b));
+	gp::Pattern p[2] {};
+	p[0].name     = "boundary key";
+	p[0].kind     = gp::Kind::Site;
+	p[0].knownRva = 0x1100;
+	p[0].target   = aAt;
+	p[0].size     = 16;
+	p[0].anchor   = 6;
+	p[0].bytes    = a;
+	p[0].mask     = mask;
+	p[0].parent   = -1;
+	p[1]          = p[0];
+	p[1].name     = "boundary tail";
+	p[1].target   = bAt;
+	p[1].anchor   = 0;
+	p[1].bytes    = b;
+
+	for (const bool lastReadable : { true, false }) {
+		SplitImage split;
+		split.begin        = reinterpret_cast<uintptr_t>(buf.data());
+		split.end          = split.begin + buf.size();
+		split.lastReadable = lastReadable;
+		gp::Image img;
+		img.base      = split.begin;
+		img.textBegin = split.begin + 0x1000;
+		img.textEnd   = split.begin + 0x4000;
+		img.region    = SplitRegion;
+		img.user      = &split;
+		gp::Result r[2];
+		const gp::Summary sum = gp::Resolve(p, 2, img, r);
+		std::printf("  region boundaries (%s): %d known, %d moved, %d missing, %d ambiguous\n",
+			lastReadable ? "all readable" : "last region unreadable", sum.known, sum.moved, sum.missing, sum.ambiguous);
+		EXPECT(r[0].how == gp::How::Moved && r[0].address == split.begin + aAt, "%s: %s", p[0].name, gp::HowText(r[0].how));
+		if (lastReadable) {
+			EXPECT(r[1].how == gp::How::Moved && r[1].address == split.begin + bAt, "%s: %s", p[1].name, gp::HowText(r[1].how));
+		} else {
+			EXPECT(!gp::Found(r[1]), "%s: found although its tail is not readable", p[1].name);
+		}
+	}
+}
+
 bool Load(const char* path, std::vector<uint8_t>& buf) {
 	std::ifstream f(path, std::ios::binary | std::ios::ate);
 	if (!f) {
@@ -257,6 +342,10 @@ int main(int argc, char** argv) {
 		std::printf("usage: %s <dump> [<dump> ...] [--dirty <dump>]\n", argv[0]);
 		return 2;
 	}
+	std::printf("synthetic image, .text split into 3 regions\n");
+	const int beforeSynthetic = failures;
+	RegionBoundaries();
+	std::printf("  %s\n", failures == beforeSynthetic ? "PASS" : "FAIL");
 	for (int i = 1; i < argc; ++i) {
 		bool dirty = false;
 		if (std::strcmp(argv[i], "--dirty") == 0 && i + 1 < argc) {
