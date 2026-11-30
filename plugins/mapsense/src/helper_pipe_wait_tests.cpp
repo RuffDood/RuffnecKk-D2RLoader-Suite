@@ -43,8 +43,11 @@ struct Run final {
     std::uint64_t elapsedMs{};
 };
 
+// holdWriteEnd: keep this process's copy of the write end open during the wait, as another
+// process that inherited it would; the pipe then does not reach EOF when the helper exits.
 template <class Wait>
-auto RunHelper(const char* arguments, std::size_t maximumBytes, std::uint64_t timeoutMs, Wait wait) -> Run {
+auto RunHelper(const char* arguments, std::size_t maximumBytes, std::uint64_t timeoutMs, Wait wait,
+        bool holdWriteEnd = false) -> Run {
     Run run{};
     SECURITY_ATTRIBUTES security{.nLength = sizeof(security), .lpSecurityDescriptor = nullptr, .bInheritHandle = TRUE};
     HANDLE readPipe{};
@@ -66,10 +69,11 @@ auto RunHelper(const char* arguments, std::size_t maximumBytes, std::uint64_t ti
         CloseHandle(writePipe);
         return run;
     }
-    CloseHandle(writePipe);
+    if (!holdWriteEnd) CloseHandle(writePipe);
     const auto started = GetTickCount64();
     run.result = wait(info.hProcess, readPipe, run.output, maximumBytes, started, timeoutMs);
     run.elapsedMs = GetTickCount64() - started;
+    if (holdWriteEnd) CloseHandle(writePipe);
     GetExitCodeProcess(info.hProcess, &run.exitCode);
     if (run.exitCode == STILL_ACTIVE) {
         TerminateProcess(info.hProcess, 1U);
@@ -120,6 +124,15 @@ int main(int argc, char** argv) {
             && std::strcmp(timeout.result.failureStage, "timeout") == 0, "timeout is reported");
     Expect(timeout.elapsedMs < 2'000U, "timeout ends the run promptly");
     Expect(timeout.exitCode == ERROR_TIMEOUT, "the helper is terminated with ERROR_TIMEOUT");
+
+    // The pipe stays open after the helper exits: the wait drains it shortly after the exit
+    // instead of waiting for EOF until the timeout.
+    const auto held = RunHelper("3 50 1024", 1U << 20U, 15'000U, WaitForHelperOutput, true);
+    Expect(held.result.success && !held.result.timedOut, "a pipe held open after the exit still succeeds");
+    Expect(held.output.size() == 3U * 1024U, "and its output is complete");
+    std::printf("pipe held open: the wait returned after %llu ms\n",
+        static_cast<unsigned long long>(held.elapsedMs));
+    Expect(held.elapsedMs < 2'000U, "the wait ends shortly after the helper exits");
 
     std::printf("%s (%d failures)\n", Failures == 0 ? "PASS" : "FAILED", Failures);
     return Failures == 0 ? 0 : 1;
