@@ -227,14 +227,16 @@ void TestServeAndRestart() {
 
     // Handles and threads do not grow over 1000 requests.
     (void)client.Route(MakeRequest(1U), 5'000U);
-    // GetProcessHandleCount is not implemented by Wine; a freshly created handle's value is a
-    // reliable proxy (handles reuse the lowest free slot, so a leak pushes it up).
+    // Windows reports the real handle count; judge by it. Wine does not implement
+    // GetProcessHandleCount (it fails or reports 0): there a freshly created handle's value is the
+    // proxy, since Wine reuses the lowest free slot and a leak pushes it up. Real Windows does not
+    // hand out the lowest free slot, so the proxy is not used there.
     const auto probe = [] {
         const HANDLE event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         const auto value = reinterpret_cast<std::uintptr_t>(event);
         CloseHandle(event);
         DWORD count{};
-        GetProcessHandleCount(GetCurrentProcess(), &count);
+        if (!GetProcessHandleCount(GetCurrentProcess(), &count)) count = 0U;
         return std::pair{value, count};
     };
     const auto handlesBefore = probe();
@@ -250,8 +252,10 @@ void TestServeAndRestart() {
         static_cast<unsigned long>(handlesBefore.second), static_cast<unsigned long>(handlesAfter.second),
         static_cast<unsigned long>(threadsBefore), static_cast<unsigned long>(threadsAfter));
     Expect(steady, "1000 more routes answered");
-    Expect(handlesAfter.first <= handlesBefore.first + 8U && handlesAfter.second <= handlesBefore.second + 2U
-            && threadsAfter <= threadsBefore, "no handle or thread growth");
+    const bool haveCount = handlesBefore.second != 0U && handlesAfter.second != 0U;
+    const bool handlesSteady = haveCount ? handlesAfter.second <= handlesBefore.second + 2U
+                                         : handlesAfter.first <= handlesBefore.first + 8U;
+    Expect(handlesSteady && threadsAfter <= threadsBefore, "no handle or thread growth");
     Expect(client.GetCounters().processesStarted == 2U, "still the same helper");
 
     // Clean shutdown: the helper exits by itself on the shutdown request.
