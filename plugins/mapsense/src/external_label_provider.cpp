@@ -514,29 +514,53 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     std::vector<wchar_t> mutableCommand(command.begin(), command.end());
     mutableCommand.push_back(L'\0');
 
-    STARTUPINFOW startup{};
-    startup.cb = sizeof(startup);
-    startup.dwFlags = STARTF_USESTDHANDLES;
-    startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
-    startup.hStdOutput = writePipe.Get();
-    startup.hStdError = writePipe.Get();
+    // Only the pipe's write end is inherited, so a process started at the same moment does not
+    // get a copy of it and hold the pipe open. Without a handle list, the old inherit-all launch
+    // is used; WaitForHelperOutput then stops waiting for EOF shortly after the helper exits.
+    SIZE_T attributeBytes{};
+    InitializeProcThreadAttributeList(nullptr, 1U, 0U, &attributeBytes);
+    std::vector<std::uint8_t> attributeStorage;
+    try {
+        attributeStorage.resize(attributeBytes);
+    } catch (...) {
+        attributeBytes = 0U;
+    }
+    auto* const attributes =
+        reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
+    HANDLE inherited = writePipe.Get();
+    const bool attributesInitialized = attributeBytes != 0U
+        && InitializeProcThreadAttributeList(attributes, 1U, 0U, &attributeBytes);
+    const bool haveList = attributesInitialized
+        && UpdateProcThreadAttribute(attributes, 0U, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+            &inherited, sizeof(inherited), nullptr, nullptr);
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = haveList ? sizeof(startup) : sizeof(startup.StartupInfo);
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    // With a handle list, a standard input not in the list would reach the child as a stale value.
+    startup.StartupInfo.hStdInput = haveList ? nullptr : GetStdHandle(STD_INPUT_HANDLE);
+    startup.StartupInfo.hStdOutput = writePipe.Get();
+    startup.StartupInfo.hStdError = writePipe.Get();
+    startup.lpAttributeList = haveList ? attributes : nullptr;
     PROCESS_INFORMATION processInfo{};
     const auto priorityClass =
         operation == ExternalLabelProviderOperation::PrewarmGeometry
         ? IDLE_PRIORITY_CLASS
         : BELOW_NORMAL_PRIORITY_CLASS;
-    if (!CreateProcessW(
+    const BOOL created = CreateProcessW(
             HelperPath.c_str(),
             mutableCommand.data(),
             nullptr,
             nullptr,
             TRUE,
-            CREATE_NO_WINDOW | priorityClass,
+            CREATE_NO_WINDOW | priorityClass | (haveList ? EXTENDED_STARTUPINFO_PRESENT : 0U),
             nullptr,
             workingDirectory.c_str(),
-            &startup,
-            &processInfo)) {
-        const auto error = GetLastError();
+            &startup.StartupInfo,
+            &processInfo);
+    const auto createError = GetLastError();
+    if (attributesInitialized) DeleteProcThreadAttributeList(attributes);
+    if (!created) {
+        const auto error = createError;
         LogHelperCommandFailure(request, operation, "create-process", error,
             false, 0, false, command, workingDirectory, output);
         return result;

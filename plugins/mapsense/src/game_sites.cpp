@@ -112,12 +112,19 @@ void Resolve(const D2RL::PluginContext* context) noexcept {
         if (gp::Found(Results[id])) FoundRva[id] = Results[id].address - Base;
     }
 
+    // The image stamp is only logged: read it only from headers that are where they claim to be.
+    DWORD imageStamp{};
     const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(Base);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(Base + static_cast<std::uintptr_t>(dos->e_lfanew));
+    if (dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew > 0
+        && static_cast<std::uintptr_t>(dos->e_lfanew) <= 0x1000U - sizeof(IMAGE_NT_HEADERS64)) {
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
+            Base + static_cast<std::uintptr_t>(dos->e_lfanew));
+        if (nt->Signature == IMAGE_NT_SIGNATURE) imageStamp = nt->FileHeader.TimeDateStamp;
+    }
     char message[320]{};
     std::snprintf(message, sizeof(message),
         "MapSense: game code (image %08lX): %d of %d sites found at their known places, %d moved, %d not found, %d found more than once%s.",
-        static_cast<unsigned long>(nt->FileHeader.TimeDateStamp), summary.known, Table::Count,
+        static_cast<unsigned long>(imageStamp), summary.known, Table::Count,
         summary.moved, summary.missing, summary.ambiguous,
         summary.searched ? " (searched the game's code)" : "");
     Log(context, summary.missing + summary.ambiguous > 0, message);

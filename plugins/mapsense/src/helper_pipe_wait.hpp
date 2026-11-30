@@ -107,8 +107,10 @@ inline DWORD WINAPI Run(void* parameter) {
             static_cast<DWORD>(buffer.size()), &read, nullptr) != FALSE;
         ++state.reads;
         if (!readOk) {
-            // The write end closed (the helper exited): a normal end of output.
-            state.ok = GetLastError() == ERROR_BROKEN_PIPE;
+            // The write end closed (the helper exited): a normal end of output. An aborted read
+            // is the waiter ending the drain (CancelSynchronousIo) after the helper exited.
+            const auto error = GetLastError();
+            state.ok = error == ERROR_BROKEN_PIPE || error == ERROR_OPERATION_ABORTED;
             return 0U;
         }
         if (read == 0U) continue;
@@ -138,10 +140,14 @@ inline DWORD WINAPI Run(void* parameter) {
         return PollForHelperOutput(process, pipe, output, maximumBytes, started, timeoutMilliseconds);
     }
 
+    // Once the helper has exited, everything it wrote is already in the pipe. Another process that
+    // inherited a copy of the write end can keep the pipe open, so EOF is awaited only this long.
+    constexpr std::uint64_t DrainAfterExitMilliseconds = 250U;
     HelperPipeWaitResult result{};
     result.success = true;
     bool processDone{};
     bool readerDone{};
+    std::uint64_t exitedAt{};
     while (!(processDone && readerDone)) {
         const auto elapsed = GetTickCount64() - started;
         if (elapsed > timeoutMilliseconds) {
@@ -162,12 +168,26 @@ inline DWORD WINAPI Run(void* parameter) {
         } else if (!processDone) {
             wait = WaitForSingleObject(process, remaining);
         } else {
-            wait = WaitForSingleObject(readerThread, remaining);
+            const auto drained = GetTickCount64() - exitedAt;
+            if (drained >= DrainAfterExitMilliseconds) {
+                // The pipe stayed open past the helper's exit: stop the reader and take what is
+                // left in the pipe, as the poll loop does.
+                while (WaitForSingleObject(readerThread, 10U) == WAIT_TIMEOUT) {
+                    (void)CancelSynchronousIo(readerThread);
+                }
+                readerDone = true;
+                result.success = reader.ok && ReadAvailableHelperPipe(pipe, output, maximumBytes);
+                if (!result.success) result.failureStage = "drain-output-or-response-limit";
+                break;
+            }
+            wait = WaitForSingleObject(readerThread, static_cast<DWORD>(std::min<std::uint64_t>(
+                remaining, DrainAfterExitMilliseconds - drained)));
             if (wait == WAIT_OBJECT_0) wait = WAIT_OBJECT_0 + 1U;
         }
         ++result.wakeups;
         if (wait == WAIT_OBJECT_0) {
             processDone = true;
+            exitedAt = GetTickCount64();
         } else if (wait == WAIT_OBJECT_0 + 1U) {
             readerDone = true;
             if (!reader.ok) {

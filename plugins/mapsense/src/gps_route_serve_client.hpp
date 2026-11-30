@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -136,7 +137,7 @@ using LogFn = std::function<void(bool warning, const std::string& message)>;
 
 class Client final {
 public:
-    Client() = default;
+    Client() noexcept;
     ~Client();
     Client(const Client&) = delete;
     auto operator=(const Client&) -> Client& = delete;
@@ -154,7 +155,10 @@ public:
     // Back to the initial state (after Shutdown): serve mode allowed again.
     void ResetAvailability() noexcept;
 
-    [[nodiscard]] auto GetCounters() const noexcept -> Counters { return counters_; }
+    [[nodiscard]] auto GetCounters() const noexcept -> Counters {
+        std::scoped_lock state(stateMutex_);
+        return counters_;
+    }
     [[nodiscard]] auto HelperProcessId() const noexcept -> DWORD { return processId_; }
 
 private:
@@ -185,7 +189,9 @@ private:
     std::filesystem::path helperPath_;
     HANDLE defaultStopEvent_{};
     HANDLE stopEvent_{};  // the current call's
-    HANDLE lock_{};
+    HANDLE lock_{};  // created with the client; serializes calls to the helper
+    // Guards counters_ and categories_[].unavailable, which callers read without lock_.
+    mutable std::mutex stateMutex_;
     LogFn log_;
     HANDLE job_{};
     HANDLE process_{};

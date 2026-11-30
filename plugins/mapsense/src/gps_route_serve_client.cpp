@@ -57,6 +57,7 @@ std::atomic_uint32_t PipeSerial{};
 
 auto EncodeFrame(Kind kind, std::uint32_t id, std::span<const std::uint8_t> payload,
         std::vector<std::uint8_t>& frame) noexcept -> bool {
+    if (payload.size() > 0xFFFFFFFFU) return false;
     try {
         frame.clear();
         frame.reserve(HeaderSize + payload.size());
@@ -66,7 +67,7 @@ auto EncodeFrame(Kind kind, std::uint32_t id, std::span<const std::uint8_t> payl
         PutU32(frame, id);
         PutU32(frame, static_cast<std::uint32_t>(payload.size()));
         frame.insert(frame.end(), payload.begin(), payload.end());
-        return payload.size() <= 0xFFFFFFFFU;
+        return true;
     } catch (...) {
         return false;
     }
@@ -158,6 +159,8 @@ auto DecodeResponseHeader(std::span<const std::uint8_t> bytes, ResponseHeader& h
     return header.length <= MaximumResponsePayload;
 }
 
+Client::Client() noexcept : lock_(CreateMutexW(nullptr, FALSE, nullptr)) {}
+
 Client::~Client() {
     Shutdown(0U);
     if (lock_ != nullptr) CloseHandle(lock_);
@@ -167,7 +170,6 @@ void Client::Configure(std::filesystem::path helperPath, HANDLE stopEvent, LogFn
     helperPath_ = std::move(helperPath);
     defaultStopEvent_ = stopEvent;
     log_ = std::move(log);
-    if (lock_ == nullptr) lock_ = CreateMutexW(nullptr, FALSE, nullptr);
 }
 
 void Client::Log(bool warning, const std::string& message) const noexcept {
@@ -264,26 +266,38 @@ auto Client::Start(Result& result) noexcept -> bool {
     std::vector<std::uint8_t> attributeStorage(attributeBytes);
     auto* const attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attributeStorage.data());
     std::array<HANDLE, 3U> inherited{childIn, childOut, childErr};
-    const bool haveList = attributeBytes != 0U
-        && InitializeProcThreadAttributeList(attributes, 1U, 0U, &attributeBytes)
+    const bool attributesInitialized = attributeBytes != 0U
+        && InitializeProcThreadAttributeList(attributes, 1U, 0U, &attributeBytes);
+    const bool haveList = attributesInitialized
         && UpdateProcThreadAttribute(attributes, 0U, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
             inherited.data(), sizeof(HANDLE) * inherited.size(), nullptr, nullptr);
+    if (!haveList) {
+        // The helper lives for the session: never let it inherit every inheritable handle. The
+        // caller falls back to the one-shot route helper.
+        result.windowsError = GetLastError();
+        if (attributesInitialized) DeleteProcThreadAttributeList(attributes);
+        closeChildEnds();
+        CloseHandles();
+        result.outcome = Outcome::HelperFailed;
+        result.stage = "serve-handle-list";
+        return false;
+    }
     STARTUPINFOEXW startup{};
-    startup.StartupInfo.cb = haveList ? sizeof(startup) : sizeof(startup.StartupInfo);
+    startup.StartupInfo.cb = sizeof(startup);
     startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     startup.StartupInfo.hStdInput = childIn;
     startup.StartupInfo.hStdOutput = childOut;
     startup.StartupInfo.hStdError = childErr;
-    startup.lpAttributeList = haveList ? attributes : nullptr;
+    startup.lpAttributeList = attributes;
     PROCESS_INFORMATION info{};
     const DWORD flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED
-        | (haveList ? EXTENDED_STARTUPINFO_PRESENT : 0U);
+        | EXTENDED_STARTUPINFO_PRESENT;
     const auto workingDirectory = helperPath_.parent_path();
     const BOOL created = CreateProcessW(helperPath_.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,
         flags, nullptr, workingDirectory.empty() ? nullptr : workingDirectory.c_str(),
         &startup.StartupInfo, &info);
     const DWORD createError = GetLastError();
-    if (haveList) DeleteProcThreadAttributeList(attributes);
+    DeleteProcThreadAttributeList(attributes);
     closeChildEnds();
     if (!created) {
         CloseHandles();
@@ -305,7 +319,10 @@ auto Client::Start(Result& result) noexcept -> bool {
     }
     ResumeThread(info.hThread);
     CloseHandle(info.hThread);
-    ++counters_.processesStarted;
+    {
+        std::scoped_lock stateLock(stateMutex_);
+        ++counters_.processesStarted;
+    }
     return true;
 }
 
@@ -435,11 +452,14 @@ namespace {
 } // namespace
 
 void Client::MarkUnavailable(Category category, const char* why) noexcept {
-    auto& state = categories_[static_cast<std::size_t>(category)];
-    if (state.unavailable) return;
-    state.unavailable = true;
-    if (category == Category::Route) counters_.unavailable = true;
-    else counters_.atlasUnavailable = true;
+    {
+        std::scoped_lock stateLock(stateMutex_);
+        auto& state = categories_[static_cast<std::size_t>(category)];
+        if (state.unavailable) return;
+        state.unavailable = true;
+        if (category == Category::Route) counters_.unavailable = true;
+        else counters_.atlasUnavailable = true;
+    }
     char message[320]{};
     std::snprintf(message, sizeof(message), "%s: %s; %s for the rest of this session.",
         CategoryName(category), why, CategoryFallback(category));
@@ -447,7 +467,10 @@ void Client::MarkUnavailable(Category category, const char* why) noexcept {
 }
 
 void Client::CountFailure(Category category, Result& result, const char* what) noexcept {
-    ++counters_.helperFailures;
+    {
+        std::scoped_lock stateLock(stateMutex_);
+        ++counters_.helperFailures;
+    }
     auto& state = categories_[static_cast<std::size_t>(category)];
     ++state.consecutiveFailures;
     char message[256]{};
@@ -465,18 +488,26 @@ void Client::CountFailure(Category category, Result& result, const char* what) n
 auto Client::Call(Category category, Kind kind, std::span<const std::uint8_t> payload,
         DWORD timeoutMilliseconds, HANDLE stopEvent, HANDLE cancelEvent) noexcept -> Result {
     Result result{};
-    if (categories_[static_cast<std::size_t>(category)].unavailable) {
-        result.outcome = Outcome::Unavailable;
-        return result;
+    {
+        std::scoped_lock stateLock(stateMutex_);
+        if (categories_[static_cast<std::size_t>(category)].unavailable) {
+            result.outcome = Outcome::Unavailable;
+            return result;
+        }
     }
     if (cancelEvent != nullptr && WaitForSingleObject(cancelEvent, 0U) == WAIT_OBJECT_0) {
+        std::scoped_lock stateLock(stateMutex_);
         ++counters_.cancelled;
         result.outcome = Outcome::Cancelled;
         result.stage = "serve-cancelled";
         return result;
     }
+    if (lock_ == nullptr) {
+        result.outcome = Outcome::HelperFailed;
+        result.stage = "serve-lock";
+        return result;
+    }
     const auto deadline = GetTickCount64() + timeoutMilliseconds;
-    if (lock_ == nullptr) lock_ = CreateMutexW(nullptr, FALSE, nullptr);
     const HANDLE stop = stopEvent != nullptr ? stopEvent : defaultStopEvent_;
     HANDLE waits[3]{lock_, nullptr, nullptr};
     DWORD count = 1U;
@@ -496,12 +527,14 @@ auto Client::Call(Category category, Kind kind, std::span<const std::uint8_t> pa
         return result;
     }
     if (wait == WAIT_OBJECT_0 + cancelIndex) {
+        std::scoped_lock stateLock(stateMutex_);
         ++counters_.cancelled;
         result.outcome = Outcome::Cancelled;
         result.stage = "serve-cancelled";
         return result;
     }
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED_0) {
+        std::scoped_lock stateLock(stateMutex_);
         ++counters_.busy;
         result.outcome = Outcome::Busy;
         result.stage = "serve-busy";
@@ -523,7 +556,10 @@ auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8
         result.outcome = Outcome::Unavailable;
         return result;
     }
-    ++counters_.requests;
+    {
+        std::scoped_lock stateLock(stateMutex_);
+        ++counters_.requests;
+    }
     if (process_ != nullptr && WaitForSingleObject(process_, 0U) == WAIT_OBJECT_0) {
         // The helper ended between requests (crash or killed from outside): start a new one now
         // instead of failing this request.
@@ -593,6 +629,7 @@ auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8
     // A stale cancel must not reach this request: the helper is idle now, so reset its event.
     if (helperCancel_ != nullptr) ResetEvent(helperCancel_);
     if (cancelEvent != nullptr && WaitForSingleObject(cancelEvent, 0U) == WAIT_OBJECT_0) {
+        std::scoped_lock stateLock(stateMutex_);
         ++counters_.cancelled;
         result.outcome = Outcome::Cancelled;
         result.stage = "serve-cancelled";
@@ -622,6 +659,7 @@ auto Client::CallLocked(Category category, Kind kind, std::span<const std::uint8
     result.text.assign(result.bytes.begin(), result.bytes.end());
     result.bytes.clear();
     if (cancelSent && header.status == Status::Failed && result.text == CancelledErrorName) {
+        std::scoped_lock stateLock(stateMutex_);
         ++counters_.cancelled;
         result.outcome = Outcome::Cancelled;
         result.stage = "serve-cancelled";
@@ -683,6 +721,7 @@ void Client::Shutdown(DWORD graceMilliseconds) noexcept {
 }
 
 void Client::ResetAvailability() noexcept {
+    std::scoped_lock stateLock(stateMutex_);
     categories_ = {};
     counters_.unavailable = false;
     counters_.atlasUnavailable = false;
