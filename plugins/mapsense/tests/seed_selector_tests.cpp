@@ -1,4 +1,5 @@
 #include "seed_selector/map_seed_selector.hpp"
+#include "game_sites.hpp"
 
 #include <RuffnecKk/live_settings_windows.hpp>
 
@@ -77,6 +78,8 @@ bool Run(const std::filesystem::path& config) {
     context.api = &api;
     context.exeBase = reinterpret_cast<std::uintptr_t>(image.data());
     context.pluginConfigPath = config.c_str();
+    // The fake image has no game code to match: the sites count as found at their known places.
+    RuffnecKk::MapSense::GameSites::AssumeKnownPlacesForTests(context.exeBase, image.size());
 
     RejectInitializer = true;
     if (!Check(MapSeedSelector::Initialize(&context, "unused")

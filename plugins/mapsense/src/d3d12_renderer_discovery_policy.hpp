@@ -161,4 +161,27 @@ constexpr std::size_t NoRendererCandidate =
     return RendererMethodDiscoveryPath::Unavailable;
 }
 
+// What one Present does with the overlay renderer. A visible
+// overlay frame always wins. Otherwise a pending warm request (set by game
+// events, never by a timer) builds the renderer ahead of the first automap
+// open, or, once it exists, checks the language font set once. Without either,
+// the Present does no renderer work at all.
+enum class PresentRendererWork : std::uint8_t {
+    None,
+    Frame,
+    WarmInitialize,
+    WarmLanguageFonts,
+};
+
+[[nodiscard]] constexpr auto SelectPresentRendererWork(
+    bool wantsFrame,
+    bool warmRequestPending,
+    bool rendererInitialized) noexcept -> PresentRendererWork {
+    if (wantsFrame) return PresentRendererWork::Frame;
+    if (!warmRequestPending) return PresentRendererWork::None;
+    return rendererInitialized
+        ? PresentRendererWork::WarmLanguageFonts
+        : PresentRendererWork::WarmInitialize;
+}
+
 } // namespace RuffnecKk::MapSense::Detail

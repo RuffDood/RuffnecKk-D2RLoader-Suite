@@ -1,8 +1,8 @@
 #include "external_atlas_cache.hpp"
 
-#include <Windows.h>
-#include <KnownFolders.h>
-#include <ShlObj.h>
+#include <windows.h>
+#include <knownfolders.h>
+#include <shlobj.h>
 
 #include <array>
 #include <cstdio>

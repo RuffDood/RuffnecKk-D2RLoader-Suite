@@ -5,7 +5,7 @@
 #include "overlay_scene.hpp"
 #include "settings_menu.hpp"
 
-#include <Windows.h>
+#include <windows.h>
 #include <windowsx.h>
 #include <dwmapi.h>
 #include <gl/GL.h>

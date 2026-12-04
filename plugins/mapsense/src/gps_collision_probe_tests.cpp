@@ -2,7 +2,7 @@
 #include "gps_collision_attempt_tracker.hpp"
 #include "gps_collision_foreign_neighbour_policy.hpp"
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <array>
 #include <cstdlib>

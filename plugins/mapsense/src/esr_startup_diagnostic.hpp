@@ -1,6 +1,6 @@
 #pragma once
 #include <D2RLPlugin/api.h>
-#include <Windows.h>
+#include <windows.h>
 #include <array>
 #include <cstdint>
 #include <cstdio>

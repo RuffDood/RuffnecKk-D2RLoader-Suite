@@ -1,6 +1,6 @@
 #pragma once
 #include "ui_input_compat.hpp"
-#include <Windows.h>
+#include <windows.h>
 
 namespace RuffnecKk::UiInputCompat {
 struct ProcessMemory {

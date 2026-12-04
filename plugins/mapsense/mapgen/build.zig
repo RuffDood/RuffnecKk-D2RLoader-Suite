@@ -31,6 +31,8 @@ pub fn build(b: *std.Build) void {
     // when every source input is identical. Release hashes must be byte-exact
     // across clean builds, so omit that non-functional identifier.
     exe.build_id = .none;
+    // File and product version 1.0.3 in the executable's resources.
+    exe.root_module.addWin32ResourceFile(.{ .file = b.path("src/mapgen.rc") });
     exe.root_module.addImport("d2-drlg", libd2.module("d2-drlg"));
     exe.root_module.addImport("d2-pathfinding", libd2.module("d2-pathfinding"));
     exe.root_module.addImport("d2-render", libd2.module("d2-render"));

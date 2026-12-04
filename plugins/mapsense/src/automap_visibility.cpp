@@ -1,6 +1,7 @@
 #include "automap_visibility.hpp"
+#include "game_sites.hpp"
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <array>
 #include <atomic>
@@ -9,7 +10,7 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-constexpr std::uintptr_t RenderAutomapUnitRva = 0x0D76E0;
+const std::uintptr_t& RenderAutomapUnitRva = GameSites::Rva(GameSites::Table::RenderAutomapUnit);
 constexpr ULONGLONG VisibilityGraceMilliseconds = 120;
 
 using RenderAutomapUnitFn = void(__fastcall*)(
@@ -42,12 +43,20 @@ auto InitializeAutomapVisibility(
     LastRenderTick.store(0, std::memory_order_release);
     RenderPulses.store(0, std::memory_order_release);
 
-    constexpr std::array<std::uint8_t, 31> expected{
+    constexpr std::array<std::uint8_t, 31> canonical{
         0x48, 0x89, 0x6C, 0x24, 0x10, 0x57, 0x48, 0x83,
         0xEC, 0x40, 0x48, 0x8B, 0xFA, 0x4C, 0x8D, 0x44,
         0x24, 0x68, 0x48, 0x8D, 0x54, 0x24, 0x60, 0x48,
         0x8B, 0xE9, 0xE8, 0xF1, 0x01, 0x00, 0x00,
     };
+    // The call distance at +27 is taken from where the function was found (game_sites.hpp).
+    std::array<std::uint8_t, 31> expected{};
+    if (!GameSites::Ready(GameSites::Table::Feature_automap_pass)
+        || !GameSites::ExpectedBytes(GameSites::Table::RenderAutomapUnit, 0U, canonical, expected)) {
+        context->LogError(
+            "MapSense: native automap visibility hook refused: its game code was not found.");
+        return false;
+    }
     if (!context->InstallInlineHook(
             RenderAutomapUnitRva,
             expected.data(),

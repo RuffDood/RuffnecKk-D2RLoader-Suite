@@ -1,9 +1,12 @@
 #include "native_automap_missile.hpp"
+#include "game_sites.hpp"
 #include "tracked_native_transform_compat.hpp"
 
 #include <D2RLPlugin/api.h>
 
-#include <Windows.h>
+#include <windows.h>
+
+#include <RuffnecKk/seh_call.hpp>
 
 #include <array>
 #include <atomic>
@@ -15,20 +18,14 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-constexpr std::uintptr_t ProjectClientToAutomapRva = 0x0D4910;
-constexpr std::uintptr_t GetUnitIdRva = 0x34A330;
-constexpr std::uintptr_t GetDynamicPathRva = 0x34AE80;
-constexpr std::uintptr_t GetUnitClientXRva = 0x34AF60;
-constexpr std::uintptr_t GetUnitClientYRva = 0x34AFB0;
-constexpr std::uintptr_t PathGetXRva = 0x341A20;
-constexpr std::uintptr_t PathGetYRva = 0x341A30;
-constexpr std::uintptr_t ClientUnitHashTableRva = 0x2A23910;
-constexpr std::uintptr_t ServerUnitHashTableRva =
-    ClientUnitHashTableRva + NativeServerUnitHashTableOffsetFromClient;
-constexpr std::uintptr_t ClientUnitHashTableWitnessRva = 0x09A5D0;
-constexpr std::uintptr_t ServerUnitHashTableWitnessRva = 0x09A5A0;
-constexpr std::uintptr_t ClientUnitHashLookupWitnessRva = 0x09F270;
-constexpr std::uintptr_t MissileUnitTypeWitnessRva = 0x3F21E0;
+const std::uintptr_t& ProjectClientToAutomapRva = GameSites::Rva(GameSites::Table::ProjectClientToAutomap);
+const std::uintptr_t& GetUnitIdRva = GameSites::Rva(GameSites::Table::GetUnitId);
+const std::uintptr_t& GetDynamicPathRva = GameSites::Rva(GameSites::Table::GetDynamicPath);
+const std::uintptr_t& GetUnitClientXRva = GameSites::Rva(GameSites::Table::GetUnitClientX);
+const std::uintptr_t& GetUnitClientYRva = GameSites::Rva(GameSites::Table::GetUnitClientY);
+const std::uintptr_t& PathGetXRva = GameSites::Rva(GameSites::Table::PathGetX);
+const std::uintptr_t& PathGetYRva = GameSites::Rva(GameSites::Table::PathGetY);
+const std::uintptr_t& ClientUnitHashTableRva = GameSites::Rva(GameSites::Table::ClientUnitHashTable);
 constexpr std::size_t UnitTypeOffset = 0x00;
 constexpr std::size_t UnitHashNextOffset = 0x158;
 constexpr std::uint32_t FrameSlotCount = 3U;
@@ -122,7 +119,6 @@ std::atomic<std::uint64_t> CurrentServerPublished{};
 static_assert(FrameSlotCount >= 3U);
 static_assert(NativeClientUnitHashTypeStride == 0x400U);
 static_assert(NativeServerUnitHashTableOffsetFromClient == 0x1800U);
-static_assert(ServerUnitHashTableRva == 0x2A25110U);
 static_assert(
     Detail::NativeClientUnitHashTableOffsetForType(NativeMissileUnitType)
     == 0xC00U);
@@ -132,7 +128,8 @@ static_assert(sizeof(NativeAutomapMissileSnapshot) == 56U);
 
 template <typename Function>
 auto At(std::uintptr_t rva) noexcept -> Function {
-    return reinterpret_cast<Function>(Base + rva);
+    // rva 0: the site was not found (game_sites.cpp); never a pointer into the image header.
+    return rva == 0 ? nullptr : reinterpret_cast<Function>(Base + rva);
 }
 
 [[nodiscard]] auto IsAlignedPointer(const void* value) noexcept -> bool {
@@ -527,54 +524,6 @@ void CountDuplicateIdentity(
 
 [[nodiscard]] auto ValidateRuntime(
         const D2RL::PluginContext* context) noexcept -> bool {
-    constexpr std::array<std::uint8_t, 32> projectExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C,
-        0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57,
-        0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20,
-        0x66, 0x0F, 0x6E, 0x41, 0x10, 0x4C, 0x8B, 0xFA};
-    constexpr std::array<std::uint8_t, 46> getUnitIdExpected{
-        0x48, 0x83, 0xEC, 0x28, 0x48, 0x85, 0xC9, 0x75,
-        0x1D, 0x88, 0x4C, 0x24, 0x30, 0x48, 0x8D, 0x4C,
-        0x24, 0x30, 0xE8, 0x39, 0xCA, 0xFF, 0xFF, 0x84,
-        0xC0, 0x74, 0x01, 0xCC, 0xB8, 0xFF, 0xFF, 0xFF,
-        0xFF, 0x48, 0x83, 0xC4, 0x28, 0xC3, 0x8B, 0x41,
-        0x08, 0x48, 0x83, 0xC4, 0x28, 0xC3};
-    constexpr std::array<std::uint8_t, 68> getDynamicPathExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0xD9, 0x48, 0x85, 0xC9, 0x75, 0x13, 0x88, 0x4C,
-        0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24, 0x30, 0xE8,
-        0xD4, 0xB9, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01,
-        0xCC, 0x83, 0x3B, 0x05, 0x75, 0x14, 0x48, 0x8D,
-        0x4C, 0x24, 0x30, 0xC6, 0x44, 0x24, 0x30, 0x00,
-        0xE8, 0xEB, 0xA4, 0xFF, 0xFF, 0x84, 0xC0, 0x74,
-        0x01, 0xCC, 0x48, 0x8B, 0x43, 0x38, 0x48, 0x83,
-        0xC4, 0x20, 0x5B, 0xC3};
-    constexpr std::array<std::uint8_t, 32> getXExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0xD9, 0x48, 0x85, 0xC9, 0x75, 0x13, 0x88, 0x4C,
-        0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24, 0x30, 0xE8,
-        0x94, 0xA3, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01};
-    constexpr std::array<std::uint8_t, 32> getYExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0xD9, 0x48, 0x85, 0xC9, 0x75, 0x13, 0x88, 0x4C,
-        0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24, 0x30, 0xE8,
-        0x94, 0x9D, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01};
-    constexpr std::array<std::uint8_t, 16> pathGetXExpected{
-        0x0F, 0xB7, 0x41, 0x02, 0xC3, 0xCC, 0xCC, 0xCC,
-        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
-    constexpr std::array<std::uint8_t, 16> pathGetYExpected{
-        0x0F, 0xB7, 0x41, 0x06, 0xC3, 0xCC, 0xCC, 0xCC,
-        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
-    constexpr std::array<std::uint8_t, 28> clientUnitHashTableExpected{
-        0x4C, 0x63, 0xCA, 0x48, 0x8D, 0x05, 0x36, 0x93,
-        0x98, 0x02, 0x8B, 0xD1, 0x44, 0x8B, 0xC1, 0x49,
-        0x8B, 0xC9, 0x83, 0xE2, 0x7F, 0x48, 0xC1, 0xE1,
-        0x0A, 0x48, 0x03, 0xC8};
-    constexpr std::array<std::uint8_t, 28> serverUnitHashTableExpected{
-        0x4C, 0x63, 0xCA, 0x48, 0x8D, 0x05, 0x66, 0xAB,
-        0x98, 0x02, 0x8B, 0xD1, 0x44, 0x8B, 0xC1, 0x49,
-        0x8B, 0xC9, 0x83, 0xE2, 0x7F, 0x48, 0xC1, 0xE1,
-        0x0A, 0x48, 0x03, 0xC8};
     constexpr std::array<std::uint8_t, 41> clientUnitHashLookupExpected{
         0x48, 0x63, 0xC2, 0x48, 0x8B, 0x04, 0xC1, 0x48,
         0x85, 0xC0, 0x74, 0x1A, 0x44, 0x39, 0x40, 0x08,
@@ -582,41 +531,18 @@ void CountDuplicateIdentity(
         0x8B, 0x88, 0x58, 0x01, 0x00, 0x00, 0x48, 0x8B,
         0xC1, 0x48, 0x85, 0xC9, 0xEB, 0xE4, 0x33, 0xC0,
         0xC3};
-    constexpr std::array<std::uint8_t, 32> missileUnitTypeExpected{
-        0x40, 0x53, 0x83, 0x39, 0x03, 0x4D, 0x8B, 0xD0,
-        0x48, 0x8B, 0xD9, 0x0F, 0x85, 0x59, 0x01, 0x00,
-        0x00, 0x4C, 0x8B, 0x49, 0x18, 0x48, 0x8D, 0x05,
-        0x30, 0xEC, 0x91, 0x01, 0x48, 0x89, 0x7C, 0x24};
-    const auto check = [context](
-            std::uintptr_t rva,
-            const auto& expected) noexcept {
-        return context->CheckExpectedBytes(
-            rva,
-            expected.data(),
-            static_cast<std::uint32_t>(expected.size()));
-    };
-    return check(ProjectClientToAutomapRva, projectExpected)
-        && check(GetUnitIdRva, getUnitIdExpected)
-        && check(
-            NativeUnitIdentityLayoutWitnessRva,
-            NativeUnitIdentityLayoutWitness)
-        && check(GetDynamicPathRva, getDynamicPathExpected)
-        && check(GetUnitClientXRva, getXExpected)
-        && check(GetUnitClientYRva, getYExpected)
-        && check(PathGetXRva, pathGetXExpected)
-        && check(PathGetYRva, pathGetYExpected)
-        && check(
-            ClientUnitHashTableWitnessRva,
-            clientUnitHashTableExpected)
-        && check(
-            ServerUnitHashTableWitnessRva,
-            serverUnitHashTableExpected)
+    // Every game site the missile markers use (game_patterns.h, feature "missiles"), found by
+    // its own bytes at load (game_sites.cpp).
+    return GameSites::Ready(GameSites::Table::Feature_missiles)
         && Detail::ValidateClientUnitHashLookup(
-            context, clientUnitHashLookupExpected, true)
-        && check(MissileUnitTypeWitnessRva, missileUnitTypeExpected);
+            context, clientUnitHashLookupExpected, true);
 }
 
 } // namespace
+
+auto IsNativeAutomapMissileCollectorActive() noexcept -> bool {
+    return Active.load(std::memory_order_acquire);
+}
 
 auto InitializeNativeAutomapMissile(
         const D2RL::PluginContext* context) noexcept -> bool {
@@ -714,29 +640,30 @@ void ObserveNativeAutomapMissilePlayerPass(
     bool complete = true;
     frame.identities.Reset();
 
-    __try {
-        complete = ScanNativeMissileTable(
-            ClientUnitHashTableRva,
-            NativeMissileTableSource::Client,
-            pass,
-            frame,
-            published,
-            clientPublished,
-            scanEpoch,
-            sequence);
-        if (complete) {
+    if (!RuffnecKk::SehCall([&] {
             complete = ScanNativeMissileTable(
-                ServerUnitHashTableRva,
-                NativeMissileTableSource::Server,
+                ClientUnitHashTableRva,
+                NativeMissileTableSource::Client,
                 pass,
                 frame,
                 published,
-                serverPublished,
+                clientPublished,
                 scanEpoch,
                 sequence);
-        }
-    }
-    __except (EXCEPTION_EXECUTE_HANDLER) {
+            if (complete) {
+                // The server table sits 0x1800 bytes after the client one (0x2A25110 in the
+                // reference image); the client table is found by its bytes.
+                complete = ScanNativeMissileTable(
+                    ClientUnitHashTableRva + NativeServerUnitHashTableOffsetFromClient,
+                    NativeMissileTableSource::Server,
+                    pass,
+                    frame,
+                    published,
+                    serverPublished,
+                    scanEpoch,
+                    sequence);
+            }
+        })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
         complete = false;
     }

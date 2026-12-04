@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace D2RL {
@@ -65,6 +66,16 @@ template <typename PublishedPredicate, typename FailedPredicate>
 [[nodiscard]] auto ComputeGpsRouteInputFingerprint(
     std::span<const std::filesystem::path> excelRoots,
     std::uint64_t& fingerprint) noexcept -> bool;
+
+// Same value as ComputeGpsRouteInputFingerprint, recomputed only when a table's resolved root,
+// size or last-write time changes (stage 2: no table reads per replan under Proton).
+[[nodiscard]] auto CachedGpsRouteInputFingerprint(
+    std::span<const std::filesystem::path> excelRoots,
+    std::uint64_t& fingerprint) noexcept -> bool;
+
+// Cache hits and misses since load (diagnostics and tests).
+[[nodiscard]] auto GpsRouteInputFingerprintCacheCounters() noexcept
+    -> std::pair<std::uint64_t, std::uint64_t>;
 
 [[nodiscard]] auto InitializeGpsRouteProvider(
     const D2RL::PluginContext* context) noexcept -> bool;

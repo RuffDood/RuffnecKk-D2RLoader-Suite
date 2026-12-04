@@ -62,6 +62,21 @@ inline constexpr std::uint32_t ExternalGeometryHelperTimeoutMilliseconds =
     return 0U;
 }
 
+enum class ExternalHelperPriority : std::uint8_t {
+    Normal,
+    Idle,
+};
+
+// Labels and primary geometry answer a reveal the player is waiting on, so they
+// must not lose the CPU to the game and background load (#417). Prewarm only
+// fills the cache ahead of need and yields to everything else.
+[[nodiscard]] constexpr auto ExternalLabelProviderOperationPriority(
+        ExternalLabelProviderOperation operation) noexcept -> ExternalHelperPriority {
+    return operation == ExternalLabelProviderOperation::PrewarmGeometry
+        ? ExternalHelperPriority::Idle
+        : ExternalHelperPriority::Normal;
+}
+
 struct ExternalLabelProviderRequestIdentity final {
     std::uint64_t sessionGeneration{};
     std::uint32_t seed{};
@@ -234,6 +249,7 @@ struct ExternalPhysicalSeamAnchor final {
 struct ExternalLabelProviderCounters final {
     std::uint64_t requests{};
     std::uint64_t processesStarted{};
+    std::uint64_t helperWaitWakeups{};
     std::uint64_t atlasesPublished{};
     std::uint64_t staleResponses{};
     std::uint64_t failedResponses{};

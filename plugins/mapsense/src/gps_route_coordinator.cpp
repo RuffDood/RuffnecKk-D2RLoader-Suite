@@ -56,11 +56,21 @@ void ResetAcceptedNavigationContent() noexcept {
                         ? GpsRouteMode::Walk : GpsRouteMode::Teleport,
                 },
             },
-            .excelRoots = input.excelRoots,
-            .tileRoots = input.tileRoots,
         });
     }
     return count;
+}
+
+// The data roots matter only to the provider. This runs twice per automap
+// frame, so they are copied into a batch when it is submitted, not per tick.
+[[nodiscard]] auto SubmitWithRoots(
+        const GpsRouteCoordinatorInput& input,
+        std::vector<GpsRouteProviderRequest>& requests) -> bool {
+    for (auto& request : requests) {
+        request.excelRoots = input.excelRoots;
+        request.tileRoots = input.tileRoots;
+    }
+    return SubmitGpsRouteProviderRequests(requests);
 }
 
 [[nodiscard]] auto PublishCompleteBatch(
@@ -166,7 +176,7 @@ auto TickGpsRouteCoordinator(
         }
         if (ActiveRequests.empty()) {
             if (!input.allowRequestSubmission) return true;
-            result.submitted = SubmitGpsRouteProviderRequests(candidates);
+            result.submitted = SubmitWithRoots(input, candidates);
             if (!result.submitted) return true;
             ActiveRequests = candidates;
             LastRequestTick = input.nowMilliseconds;
@@ -204,7 +214,7 @@ auto TickGpsRouteCoordinator(
         const auto replanDue = ShouldGpsRouteCoordinatorReplan(
             ActiveRequests.front(), candidates.front(), LastRequestTick,
             input.nowMilliseconds, providerTerminal);
-        if (replanDue && SubmitGpsRouteProviderRequests(candidates)) {
+        if (replanDue && SubmitWithRoots(input, candidates)) {
             ActiveRequests = std::move(candidates);
             LastRequestTick = input.nowMilliseconds;
             ResetAcceptedNavigationContent();

@@ -429,6 +429,10 @@ void InvalidateNativeAutomapLocalPlayerFrame() noexcept;
 [[nodiscard]] auto IsNativeAutomapLocalPlayerFrameAlive() noexcept -> bool;
 [[nodiscard]] auto GetNativeNavigationObservationCounters() noexcept
     -> NativeNavigationObservationCounters;
+// The monster scan's game code was found (markers can be collected); the automap pass itself
+// (objects, POI, missiles, navigation projection) is available whenever
+// InitializeNativeAutomapMarker succeeded.
+[[nodiscard]] auto IsNativeAutomapMonsterScanAvailable() noexcept -> bool;
 void SetNativeAutomapMarkerEnabled(bool enabled) noexcept;
 void SetNativeAutomapImmunityCollectionEnabled(bool enabled) noexcept;
 void SetNativeAutomapLevelObservedCallback(

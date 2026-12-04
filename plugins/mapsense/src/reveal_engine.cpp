@@ -1,4 +1,5 @@
 #include "seed_selector/map_seed_selector.hpp"
+#include "game_sites.hpp"
 #include "reveal_engine.hpp"
 #include "local_provider_windows.hpp"
 
@@ -13,7 +14,9 @@
 #include <D2RLPlugin/api.h>
 #include <D2RLPlugin/core_exports.h>
 
-#include <Windows.h>
+#include <windows.h>
+
+#include <RuffnecKk/seh_call.hpp>
 
 #include <algorithm>
 #include <array>
@@ -32,33 +35,23 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-constexpr std::uintptr_t GetLocalDataContextRva = 0x08B2D0;
-constexpr std::uintptr_t GetLocalPlayerRva = 0x09A480;
-constexpr std::uintptr_t InitLevelRva = 0x3271C0;
-constexpr std::uintptr_t GetLevelRva = 0x3267C0;
-constexpr std::uintptr_t CreateActiveRoomRva = 0x3289A0;
-constexpr std::uintptr_t PrepareRoomWitnessRva = 0x3289B3;
-constexpr std::uintptr_t BuildRoomPipelineWitnessRva = 0x328FDF;
-constexpr std::uintptr_t BuildNearRoomLinksRva = 0x3608A0;
-constexpr std::uintptr_t AddPresetUnitsRva = 0x3DE0E0;
-constexpr std::uintptr_t InitializeStaticRoomRva = 0x3F38D0;
-constexpr std::uintptr_t AddStaticRoomTilesRva = 0x3F3930;
-constexpr std::uintptr_t LoadRoomTileLibrariesRva = 0x3F3970;
-constexpr std::uintptr_t ReleaseStaticRoomRva = 0x3F3AA0;
-constexpr std::uintptr_t ReleaseStaticRoomWitnessRva = 0x3F3ADC;
-constexpr std::uintptr_t PathGetRoomRva = 0x341C30;
-constexpr std::uintptr_t StandardAutomapCallbackRva = 0x0D2240;
-constexpr std::uintptr_t StandardAutomapLayerWitnessRva = 0x0D22A5;
-constexpr std::uintptr_t GetLevelDefRecordRva = 0x32C200;
-constexpr std::uintptr_t GetOrCreateAutomapLayerWitnessRva = 0x0D5360;
-constexpr std::uintptr_t AutomapLayerTreeLayoutWitnessRva = 0x0D53A5;
-constexpr std::uintptr_t CurrentAutomapLayerOwnerWitnessRva = 0x0D541E;
-constexpr std::uintptr_t CurrentAutomapLayerOwnerRva = 0x2A2CF68;
-constexpr std::uintptr_t InsertAutomapCellRva = 0x0D1460;
-constexpr std::uintptr_t FindAutomapCellRva = 0x0D4B70;
-constexpr std::uintptr_t AutomapSerializerLimitWitnessRva = 0x0D7E3F;
-constexpr std::uintptr_t ClientDrlgDifficultyWitnessRva = 0x32766A;
-[[maybe_unused]] constexpr std::uintptr_t DrlgSeedInitializationWitnessRva = 0x326E89;
+const std::uintptr_t& GetLocalDataContextRva = GameSites::Rva(GameSites::Table::GetLocalDataContext);
+const std::uintptr_t& GetLocalPlayerRva = GameSites::Rva(GameSites::Table::GetLocalPlayer);
+const std::uintptr_t& InitLevelRva = GameSites::Rva(GameSites::Table::InitLevel);
+const std::uintptr_t& GetLevelRva = GameSites::Rva(GameSites::Table::GetLevel);
+const std::uintptr_t& CreateActiveRoomRva = GameSites::Rva(GameSites::Table::CreateActiveRoom);
+const std::uintptr_t& BuildNearRoomLinksRva = GameSites::Rva(GameSites::Table::BuildNearRoomLinks);
+const std::uintptr_t& AddPresetUnitsRva = GameSites::Rva(GameSites::Table::AddPresetUnits);
+const std::uintptr_t& InitializeStaticRoomRva = GameSites::Rva(GameSites::Table::InitializeStaticRoom);
+const std::uintptr_t& AddStaticRoomTilesRva = GameSites::Rva(GameSites::Table::AddStaticRoomTiles);
+const std::uintptr_t& LoadRoomTileLibrariesRva = GameSites::Rva(GameSites::Table::LoadRoomTileLibraries);
+const std::uintptr_t& ReleaseStaticRoomRva = GameSites::Rva(GameSites::Table::ReleaseStaticRoom);
+const std::uintptr_t& PathGetRoomRva = GameSites::Rva(GameSites::Table::PathGetRoom);
+const std::uintptr_t& StandardAutomapCallbackRva = GameSites::Rva(GameSites::Table::StandardAutomapCallback);
+const std::uintptr_t& GetLevelDefRecordRva = GameSites::Rva(GameSites::Table::GetLevelDefRecord);
+const std::uintptr_t& CurrentAutomapLayerOwnerRva = GameSites::Rva(GameSites::Table::CurrentAutomapLayerOwner);
+const std::uintptr_t& InsertAutomapCellRva = GameSites::Rva(GameSites::Table::InsertAutomapCell);
+const std::uintptr_t& FindAutomapCellRva = GameSites::Rva(GameSites::Table::FindAutomapCell);
 
 constexpr std::size_t UnitTypeOffset = 0x00;
 constexpr std::size_t UnitDynamicPathOffset = 0x38;
@@ -207,7 +200,26 @@ InsertAutomapCellFn InsertAutomapCell{};
 D2RL::CoreExports::IsInGameFn IsInGame{};
 D2RL::CoreExports::ExecuteConsoleCommandFn ExecuteConsoleCommand{};
 
+// The reveal engine's capabilities, each on only when its game code was found (game_sites.cpp):
+// Active = the level view and the level-init hook; RoomsActive = room materialization;
+// AtlasActive = automap layer publication (and a known seed initializer); BridgeActive = the
+// D2RCore console command used by Reveal Act.
 std::atomic_bool Active{};
+std::atomic_bool RoomsActive{};
+std::atomic_bool AtlasActive{};
+std::atomic_bool BridgeActive{};
+
+[[nodiscard]] auto RoomsReady() noexcept -> bool {
+    return Active.load(std::memory_order_acquire) && RoomsActive.load(std::memory_order_acquire);
+}
+
+[[nodiscard]] auto AtlasReady() noexcept -> bool {
+    return Active.load(std::memory_order_acquire) && AtlasActive.load(std::memory_order_acquire);
+}
+
+[[nodiscard]] auto RevealMapReady() noexcept -> bool {
+    return RoomsReady() && AtlasActive.load(std::memory_order_acquire);
+}
 std::atomic_bool RevealAllArmed{};
 void* ActiveClientDrlg{};
 std::uint8_t ActiveClientDataContext{};
@@ -294,7 +306,8 @@ void StoreClientDrlg(
 
 template <typename Function>
 auto At(std::uintptr_t rva) noexcept -> Function {
-    return reinterpret_cast<Function>(Base + rva);
+    // rva 0: the site was not found (game_sites.cpp); never a pointer into the image header.
+    return rva == 0 ? nullptr : reinterpret_cast<Function>(Base + rva);
 }
 
 [[nodiscard]] auto ResolveNativeAutomapLayer(
@@ -303,19 +316,21 @@ auto At(std::uintptr_t rva) noexcept -> Function {
         std::int32_t& output) noexcept -> bool {
     output = -1;
     if (GetLevelDefRecord == nullptr || levelId <= 0) return false;
-    __try {
-        auto* const record = static_cast<const std::uint8_t*>(
-            GetLevelDefRecord(dataContext, levelId));
-        if (record == nullptr) return false;
-        const auto layer = *reinterpret_cast<const std::int32_t*>(
-            record + LevelDefAutomapLayerOffset);
-        if (layer < 0) return false;
-        output = layer;
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            auto* const record = static_cast<const std::uint8_t*>(
+                GetLevelDefRecord(dataContext, levelId));
+            if (record == nullptr) { sehResult = false; return; }
+            const auto layer = *reinterpret_cast<const std::int32_t*>(
+                record + LevelDefAutomapLayerOffset);
+            if (layer < 0) { sehResult = false; return; }
+            output = layer;
+            { sehResult = true; return; }
+        })) {
         output = -1;
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto BuildNativeLabelLayers(
@@ -454,34 +469,36 @@ auto At(std::uintptr_t rva) noexcept -> Function {
         -> NativeAutomapActiveOwnerState {
     owner = nullptr;
     observedLayer = -1;
-    __try {
-        if (Base == nullptr) {
-            return NativeAutomapActiveOwnerState::Mismatch;
-        }
-        owner = *reinterpret_cast<void**>(
-            Base + CurrentAutomapLayerOwnerRva);
-        if (owner == nullptr) {
-            return NativeAutomapActiveOwnerState::Pending;
-        }
-        if ((reinterpret_cast<std::uintptr_t>(owner)
-                & (alignof(void*) - 1U)) != 0U) {
-            owner = nullptr;
-            return NativeAutomapActiveOwnerState::Mismatch;
-        }
-        observedLayer = *reinterpret_cast<const std::int32_t*>(
-            static_cast<const std::uint8_t*>(owner)
-                + AutomapLayerIdOffset);
-        const auto state = ClassifyNativeAutomapActiveOwner(
-            true,
-            observedLayer,
-            expectedLayer);
-        if (state != NativeAutomapActiveOwnerState::Ready) owner = nullptr;
-        return state;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    NativeAutomapActiveOwnerState sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (Base == nullptr) {
+                { sehResult = NativeAutomapActiveOwnerState::Mismatch; return; }
+            }
+            owner = *reinterpret_cast<void**>(
+                Base + CurrentAutomapLayerOwnerRva);
+            if (owner == nullptr) {
+                { sehResult = NativeAutomapActiveOwnerState::Pending; return; }
+            }
+            if ((reinterpret_cast<std::uintptr_t>(owner)
+                    & (alignof(void*) - 1U)) != 0U) {
+                owner = nullptr;
+                { sehResult = NativeAutomapActiveOwnerState::Mismatch; return; }
+            }
+            observedLayer = *reinterpret_cast<const std::int32_t*>(
+                static_cast<const std::uint8_t*>(owner)
+                    + AutomapLayerIdOffset);
+            const auto state = ClassifyNativeAutomapActiveOwner(
+                true,
+                observedLayer,
+                expectedLayer);
+            if (state != NativeAutomapActiveOwnerState::Ready) owner = nullptr;
+            { sehResult = state; return; }
+        })) {
         owner = nullptr;
         observedLayer = -1;
         return NativeAutomapActiveOwnerState::Mismatch;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto StartNativeLayerPublicationLocked(
@@ -603,13 +620,15 @@ void FailNativeLayerPublicationLocked(std::int32_t layer) noexcept {
         NativeAutomapInsertResult& result,
         const NativeAutomapCellKey& key) noexcept -> bool {
     result = {};
-    __try {
-        return InsertAutomapCell(tree, &result, &key) == &result
-            && result.node != nullptr;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            { sehResult = InsertAutomapCell(tree, &result, &key) == &result
+                && result.node != nullptr; return; }
+        })) {
         result = {};
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto TryFindNativeAutomapCell(
@@ -617,17 +636,19 @@ void FailNativeLayerPublicationLocked(std::int32_t layer) noexcept {
         NativeAutomapFindResult& result,
         const NativeAutomapCellKey& key) noexcept -> bool {
     result = {};
-    __try {
-        return FindAutomapCell != nullptr
-            && FindAutomapCell(tree, &result, &key) == &result
-            && result.node != nullptr
-            && (result.insertionSlot == nullptr
-                || (reinterpret_cast<std::uintptr_t>(result.insertionSlot)
-                    & (alignof(void*) - 1U)) == 0U);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            { sehResult = FindAutomapCell != nullptr
+                && FindAutomapCell(tree, &result, &key) == &result
+                && result.node != nullptr
+                && (result.insertionSlot == nullptr
+                    || (reinterpret_cast<std::uintptr_t>(result.insertionSlot)
+                        & (alignof(void*) - 1U)) == 0U); return; }
+        })) {
         result = {};
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] constexpr auto SameNativeAutomapCellKey(
@@ -671,16 +692,18 @@ void RememberNativeAtlasWitnessLocked(
         const void* tree,
         std::uint64_t& output) noexcept -> bool {
     output = 0U;
-    __try {
-        if (tree == nullptr) return false;
-        output = *reinterpret_cast<const std::uint64_t*>(
-            static_cast<const std::uint8_t*>(tree)
-                + AutomapCellTreeSizeOffset);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (tree == nullptr) { sehResult = false; return; }
+            output = *reinterpret_cast<const std::uint64_t*>(
+                static_cast<const std::uint8_t*>(tree)
+                    + AutomapCellTreeSizeOffset);
+            { sehResult = true; return; }
+        })) {
         output = 0U;
         return false;
     }
+    return sehResult;
 }
 
 void RecordMaximumNativeTreeCellCount(
@@ -855,121 +878,125 @@ void RecordMaximumNativeTreeCellCount(
 auto RevealLevelUnchecked(
         std::uint8_t dataContext,
         void* level) noexcept -> bool {
-    __try {
-        if (level == nullptr || CreateActiveRoom == nullptr || Base == nullptr) {
-            return false;
-        }
-
-        auto* const levelBytes = static_cast<std::uint8_t*>(level);
-        auto* const drlg = *reinterpret_cast<std::uint8_t**>(
-            levelBytes + LevelDrlgOffset);
-        if (drlg == nullptr) return false;
-
-        const auto callback = *reinterpret_cast<RevealActiveRoomFn*>(
-            drlg + DrlgAutomapCallbackOffset);
-        if (callback == nullptr) return false;
-        if (reinterpret_cast<void*>(callback)
-            != Base + StandardAutomapCallbackRva) {
-            return false;
-        }
-
-        auto* room = *reinterpret_cast<std::uint8_t**>(
-            levelBytes + LevelFirstRoomOffset);
-        if (room == nullptr) return false;
-        bool complete = true;
-        std::uint32_t roomCount{};
-        while (room != nullptr && roomCount < MaximumRoomsPerLevel) {
-            if (void* const activeRoom = CreateActiveRoom(dataContext, room)) {
-                callback(activeRoom);
-                RoomsRevealed.fetch_add(1, std::memory_order_relaxed);
-            } else {
-                complete = false;
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (level == nullptr || CreateActiveRoom == nullptr || Base == nullptr) {
+                { sehResult = false; return; }
             }
-            room = *reinterpret_cast<std::uint8_t**>(room + RoomNextOffset);
-            ++roomCount;
-        }
-        if (room != nullptr) {
-            TraversalLimits.fetch_add(1, std::memory_order_relaxed);
-            return false;
-        }
-        if (complete) {
-            LevelsRevealed.fetch_add(1, std::memory_order_relaxed);
-        }
-        return complete;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+
+            auto* const levelBytes = static_cast<std::uint8_t*>(level);
+            auto* const drlg = *reinterpret_cast<std::uint8_t**>(
+                levelBytes + LevelDrlgOffset);
+            if (drlg == nullptr) { sehResult = false; return; }
+
+            const auto callback = *reinterpret_cast<RevealActiveRoomFn*>(
+                drlg + DrlgAutomapCallbackOffset);
+            if (callback == nullptr) { sehResult = false; return; }
+            if (reinterpret_cast<void*>(callback)
+                != Base + StandardAutomapCallbackRva) {
+                { sehResult = false; return; }
+            }
+
+            auto* room = *reinterpret_cast<std::uint8_t**>(
+                levelBytes + LevelFirstRoomOffset);
+            if (room == nullptr) { sehResult = false; return; }
+            bool complete = true;
+            std::uint32_t roomCount{};
+            while (room != nullptr && roomCount < MaximumRoomsPerLevel) {
+                if (void* const activeRoom = CreateActiveRoom(dataContext, room)) {
+                    callback(activeRoom);
+                    RoomsRevealed.fetch_add(1, std::memory_order_relaxed);
+                } else {
+                    complete = false;
+                }
+                room = *reinterpret_cast<std::uint8_t**>(room + RoomNextOffset);
+                ++roomCount;
+            }
+            if (room != nullptr) {
+                TraversalLimits.fetch_add(1, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            if (complete) {
+                LevelsRevealed.fetch_add(1, std::memory_order_relaxed);
+            }
+            { sehResult = complete; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 auto ResolveClientLevel(ClientLevelView& output) noexcept -> bool {
     std::uint8_t clientDataContext{};
     std::uint8_t* clientDrlg{};
     SnapshotClientDrlg(clientDataContext, clientDrlg);
-    __try {
-        if (GetLocalDataContext == nullptr || GetLocalPlayer == nullptr
-            || PathGetRoom == nullptr || GetLevel == nullptr
-            || InitLevel == nullptr || Base == nullptr) {
-            return false;
-        }
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (GetLocalDataContext == nullptr || GetLocalPlayer == nullptr
+                || PathGetRoom == nullptr || GetLevel == nullptr
+                || InitLevel == nullptr || Base == nullptr) {
+                { sehResult = false; return; }
+            }
 
-        const std::int32_t context = GetLocalDataContext();
-        if (context < 0 || context >= 8) return false;
-        auto* const player = static_cast<std::uint8_t*>(GetLocalPlayer(context));
-        if (player == nullptr
-            || *reinterpret_cast<std::uint32_t*>(player + UnitTypeOffset) != 0) {
-            return false;
-        }
-        void* const path = *reinterpret_cast<void**>(
-            player + UnitDynamicPathOffset);
-        if (path == nullptr) return false;
-        auto* const activeRoom = static_cast<std::uint8_t*>(PathGetRoom(path));
-        if (activeRoom == nullptr) return false;
-        auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
-            activeRoom + ActiveRoomDrlgRoomOffset);
-        if (drlgRoom == nullptr) return false;
-        auto* const serverLevel = *reinterpret_cast<std::uint8_t**>(
-            drlgRoom + DrlgRoomLevelOffset);
-        if (serverLevel == nullptr) return false;
-        const auto currentLevelId = *reinterpret_cast<std::uint32_t*>(
-            serverLevel + LevelIdOffset);
+            const std::int32_t context = GetLocalDataContext();
+            if (context < 0 || context >= 8) { sehResult = false; return; }
+            auto* const player = static_cast<std::uint8_t*>(GetLocalPlayer(context));
+            if (player == nullptr
+                || *reinterpret_cast<std::uint32_t*>(player + UnitTypeOffset) != 0) {
+                { sehResult = false; return; }
+            }
+            void* const path = *reinterpret_cast<void**>(
+                player + UnitDynamicPathOffset);
+            if (path == nullptr) { sehResult = false; return; }
+            auto* const activeRoom = static_cast<std::uint8_t*>(PathGetRoom(path));
+            if (activeRoom == nullptr) { sehResult = false; return; }
+            auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
+                activeRoom + ActiveRoomDrlgRoomOffset);
+            if (drlgRoom == nullptr) { sehResult = false; return; }
+            auto* const serverLevel = *reinterpret_cast<std::uint8_t**>(
+                drlgRoom + DrlgRoomLevelOffset);
+            if (serverLevel == nullptr) { sehResult = false; return; }
+            const auto currentLevelId = *reinterpret_cast<std::uint32_t*>(
+                serverLevel + LevelIdOffset);
 
-        if (clientDrlg == nullptr) return false;
-        const auto callback = *reinterpret_cast<RevealActiveRoomFn*>(
-            clientDrlg + DrlgAutomapCallbackOffset);
-        if (reinterpret_cast<void*>(callback)
-            != Base + StandardAutomapCallbackRva) {
-            return false;
-        }
-        const auto difficulty = *reinterpret_cast<const std::uint8_t*>(
-            clientDrlg + DrlgDifficultyOffset);
-        if (difficulty > 2U) return false;
-        const auto mapSeed = *reinterpret_cast<const std::uint32_t*>(
-            clientDrlg + DrlgMapSeedOffset);
-        const auto drlgStartSeed = *reinterpret_cast<const std::uint32_t*>(
-            clientDrlg + DrlgStartSeedOffset);
-        if (DeriveDrlgStartSeed(mapSeed) != drlgStartSeed) return false;
+            if (clientDrlg == nullptr) { sehResult = false; return; }
+            const auto callback = *reinterpret_cast<RevealActiveRoomFn*>(
+                clientDrlg + DrlgAutomapCallbackOffset);
+            if (reinterpret_cast<void*>(callback)
+                != Base + StandardAutomapCallbackRva) {
+                { sehResult = false; return; }
+            }
+            const auto difficulty = *reinterpret_cast<const std::uint8_t*>(
+                clientDrlg + DrlgDifficultyOffset);
+            if (difficulty > 2U) { sehResult = false; return; }
+            const auto mapSeed = *reinterpret_cast<const std::uint32_t*>(
+                clientDrlg + DrlgMapSeedOffset);
+            const auto drlgStartSeed = *reinterpret_cast<const std::uint32_t*>(
+                clientDrlg + DrlgStartSeedOffset);
+            if (DeriveDrlgStartSeed(mapSeed) != drlgStartSeed) { sehResult = false; return; }
 
-        auto* const currentLevel = static_cast<std::uint8_t*>(GetLevel(
-            clientDataContext, clientDrlg, currentLevelId));
-        if (currentLevel == nullptr) return false;
-        if (*reinterpret_cast<void**>(
-                currentLevel + LevelFirstRoomOffset) == nullptr) {
-            InitLevel(clientDataContext, currentLevel);
-        }
-        output = {
-            .dataContext = clientDataContext,
-            .difficulty = difficulty,
-            .levelId = static_cast<std::int32_t>(currentLevelId),
-            .mapSeed = mapSeed,
-            .drlgStartSeed = drlgStartSeed,
-            .activeRoom = activeRoom,
-            .drlg = clientDrlg,
-            .level = currentLevel,
-        };
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+            auto* const currentLevel = static_cast<std::uint8_t*>(GetLevel(
+                clientDataContext, clientDrlg, currentLevelId));
+            if (currentLevel == nullptr) { sehResult = false; return; }
+            if (*reinterpret_cast<void**>(
+                    currentLevel + LevelFirstRoomOffset) == nullptr) {
+                InitLevel(clientDataContext, currentLevel);
+            }
+            output = {
+                .dataContext = clientDataContext,
+                .difficulty = difficulty,
+                .levelId = static_cast<std::int32_t>(currentLevelId),
+                .mapSeed = mapSeed,
+                .drlgStartSeed = drlgStartSeed,
+                .activeRoom = activeRoom,
+                .drlg = clientDrlg,
+                .level = currentLevel,
+            };
+            { sehResult = true; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 [[nodiscard]] auto CollectLevelActiveRooms(
@@ -978,27 +1005,29 @@ auto ResolveClientLevel(ClientLevelView& output) noexcept -> bool {
         std::uint32_t capacity,
         std::uint32_t& count) noexcept -> bool {
     count = 0U;
-    __try {
-        if (level == nullptr || output == nullptr || capacity == 0U) return false;
-        auto* room = *reinterpret_cast<std::uint8_t**>(
-            static_cast<std::uint8_t*>(level) + LevelFirstRoomOffset);
-        while (room != nullptr && count < capacity) {
-            auto* const activeRoom = *reinterpret_cast<std::uint8_t**>(
-                room + RoomActiveRoomOffset);
-            if (activeRoom == nullptr
-                || *reinterpret_cast<void**>(activeRoom + ActiveRoomDrlgRoomOffset)
-                    != room
-                || *reinterpret_cast<void**>(room + DrlgRoomLevelOffset) != level) {
-                return false;
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (level == nullptr || output == nullptr || capacity == 0U) { sehResult = false; return; }
+            auto* room = *reinterpret_cast<std::uint8_t**>(
+                static_cast<std::uint8_t*>(level) + LevelFirstRoomOffset);
+            while (room != nullptr && count < capacity) {
+                auto* const activeRoom = *reinterpret_cast<std::uint8_t**>(
+                    room + RoomActiveRoomOffset);
+                if (activeRoom == nullptr
+                    || *reinterpret_cast<void**>(activeRoom + ActiveRoomDrlgRoomOffset)
+                        != room
+                    || *reinterpret_cast<void**>(room + DrlgRoomLevelOffset) != level) {
+                    { sehResult = false; return; }
+                }
+                output[count++] = activeRoom;
+                room = *reinterpret_cast<std::uint8_t**>(room + RoomNextOffset);
             }
-            output[count++] = activeRoom;
-            room = *reinterpret_cast<std::uint8_t**>(room + RoomNextOffset);
-        }
-        return room == nullptr && count != 0U;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+            { sehResult = room == nullptr && count != 0U; return; }
+        })) {
         count = 0U;
         return false;
     }
+    return sehResult;
 }
 
 #if RUFFNECKK_MAPSENSE_ENABLE_GPS_COLLISION_PROBE
@@ -1035,60 +1064,62 @@ auto ResolveClientLevel(ClientLevelView& output) noexcept -> bool {
         const GpsCollisionProbeIdentity& expected) noexcept -> bool {
     if (userData == nullptr || activeRoom == nullptr) return false;
     const auto& context = *static_cast<const GpsProbeIdentityContext*>(userData);
-    __try {
-        if (context.generation == 0U
-            || context.generation != expected.sessionGeneration
-            || context.drlg == nullptr || context.level == nullptr
-            || GpsProbeSessionGeneration.load(std::memory_order_acquire)
-                != context.generation) {
-            return false;
-        }
-        auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
-            static_cast<std::uint8_t*>(activeRoom) + ActiveRoomDrlgRoomOffset);
-        if (drlgRoom == nullptr) return false;
-        auto* const level = *reinterpret_cast<std::uint8_t**>(
-            drlgRoom + DrlgRoomLevelOffset);
-        auto* const collisionGrid = *reinterpret_cast<std::uint8_t**>(
-            static_cast<std::uint8_t*>(activeRoom) + ActiveRoomCollisionGridOffset);
-        GpsCollisionProbeForeignNeighbourView foreign{
-            .activeRoom = activeRoom,
-            .drlgRoom = drlgRoom,
-            .drlgRoomActiveRoom = *reinterpret_cast<void**>(
-                drlgRoom + DrlgRoomActiveRoomOffset),
-            .level = level,
-            .owningDrlg = level == nullptr ? nullptr : *reinterpret_cast<void**>(
-                level + LevelDrlgOffset),
-            .levelId = level == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
-                level + LevelIdOffset),
-            .roomTileX = *reinterpret_cast<const std::int32_t*>(
-                drlgRoom + DrlgRoomTileXOffset),
-            .roomTileY = *reinterpret_cast<const std::int32_t*>(
-                drlgRoom + DrlgRoomTileYOffset),
-            .roomWidth = *reinterpret_cast<const std::int32_t*>(
-                drlgRoom + DrlgRoomWidthOffset),
-            .roomHeight = *reinterpret_cast<const std::int32_t*>(
-                drlgRoom + DrlgRoomHeightOffset),
-            .collisionGrid = collisionGrid,
-            .gridX = collisionGrid == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
-                collisionGrid + 0x00U),
-            .gridY = collisionGrid == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
-                collisionGrid + 0x04U),
-            .gridWidth = collisionGrid == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
-                collisionGrid + 0x08U),
-            .gridHeight = collisionGrid == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
-                collisionGrid + 0x0CU),
-            .gridCells = collisionGrid == nullptr ? nullptr
-                : *reinterpret_cast<const std::uint16_t* const*>(
-                    collisionGrid + CollisionGridCellsOffset),
-        };
-        return IsGpsCollisionProbeForeignNeighbourValid({
-            .clientDrlg = context.drlg,
-            .currentLevel = context.level,
-            .currentLevelId = expected.levelId,
-        }, foreign);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (context.generation == 0U
+                || context.generation != expected.sessionGeneration
+                || context.drlg == nullptr || context.level == nullptr
+                || GpsProbeSessionGeneration.load(std::memory_order_acquire)
+                    != context.generation) {
+                { sehResult = false; return; }
+            }
+            auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
+                static_cast<std::uint8_t*>(activeRoom) + ActiveRoomDrlgRoomOffset);
+            if (drlgRoom == nullptr) { sehResult = false; return; }
+            auto* const level = *reinterpret_cast<std::uint8_t**>(
+                drlgRoom + DrlgRoomLevelOffset);
+            auto* const collisionGrid = *reinterpret_cast<std::uint8_t**>(
+                static_cast<std::uint8_t*>(activeRoom) + ActiveRoomCollisionGridOffset);
+            GpsCollisionProbeForeignNeighbourView foreign{
+                .activeRoom = activeRoom,
+                .drlgRoom = drlgRoom,
+                .drlgRoomActiveRoom = *reinterpret_cast<void**>(
+                    drlgRoom + DrlgRoomActiveRoomOffset),
+                .level = level,
+                .owningDrlg = level == nullptr ? nullptr : *reinterpret_cast<void**>(
+                    level + LevelDrlgOffset),
+                .levelId = level == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
+                    level + LevelIdOffset),
+                .roomTileX = *reinterpret_cast<const std::int32_t*>(
+                    drlgRoom + DrlgRoomTileXOffset),
+                .roomTileY = *reinterpret_cast<const std::int32_t*>(
+                    drlgRoom + DrlgRoomTileYOffset),
+                .roomWidth = *reinterpret_cast<const std::int32_t*>(
+                    drlgRoom + DrlgRoomWidthOffset),
+                .roomHeight = *reinterpret_cast<const std::int32_t*>(
+                    drlgRoom + DrlgRoomHeightOffset),
+                .collisionGrid = collisionGrid,
+                .gridX = collisionGrid == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
+                    collisionGrid + 0x00U),
+                .gridY = collisionGrid == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
+                    collisionGrid + 0x04U),
+                .gridWidth = collisionGrid == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
+                    collisionGrid + 0x08U),
+                .gridHeight = collisionGrid == nullptr ? 0 : *reinterpret_cast<const std::int32_t*>(
+                    collisionGrid + 0x0CU),
+                .gridCells = collisionGrid == nullptr ? nullptr
+                    : *reinterpret_cast<const std::uint16_t* const*>(
+                        collisionGrid + CollisionGridCellsOffset),
+            };
+            { sehResult = IsGpsCollisionProbeForeignNeighbourValid({
+                .clientDrlg = context.drlg,
+                .currentLevel = context.level,
+                .currentLevelId = expected.levelId,
+            }, foreign); return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 #endif
 
@@ -1184,55 +1215,56 @@ auto ResolveClientLevelByIdUnchecked(
         std::int32_t levelId,
         void*& outputLevel) noexcept -> bool {
     outputLevel = nullptr;
-    __try {
-        if (GetLevel == nullptr || InitLevel == nullptr
-            || current.drlg == nullptr || levelId <= 0) {
-            return false;
-        }
-        auto* const level = static_cast<std::uint8_t*>(GetLevel(
-            current.dataContext,
-            current.drlg,
-            static_cast<std::uint32_t>(levelId)));
-        if (level == nullptr
-            || *reinterpret_cast<void**>(level + LevelDrlgOffset)
-                != current.drlg
-            || *reinterpret_cast<const std::int32_t*>(level + LevelIdOffset)
-                != levelId) {
-            return false;
-        }
-        if (*reinterpret_cast<void**>(level + LevelFirstRoomOffset) == nullptr) {
-            InitLevel(current.dataContext, level);
-        }
-        if (*reinterpret_cast<void**>(level + LevelFirstRoomOffset) == nullptr) {
-            return false;
-        }
-        outputLevel = level;
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            if (GetLevel == nullptr || InitLevel == nullptr
+                || current.drlg == nullptr || levelId <= 0) {
+                { sehResult = false; return; }
+            }
+            auto* const level = static_cast<std::uint8_t*>(GetLevel(
+                current.dataContext,
+                current.drlg,
+                static_cast<std::uint32_t>(levelId)));
+            if (level == nullptr
+                || *reinterpret_cast<void**>(level + LevelDrlgOffset)
+                    != current.drlg
+                || *reinterpret_cast<const std::int32_t*>(level + LevelIdOffset)
+                    != levelId) {
+                { sehResult = false; return; }
+            }
+            if (*reinterpret_cast<void**>(level + LevelFirstRoomOffset) == nullptr) {
+                InitLevel(current.dataContext, level);
+            }
+            if (*reinterpret_cast<void**>(level + LevelFirstRoomOffset) == nullptr) {
+                { sehResult = false; return; }
+            }
+            outputLevel = level;
+            { sehResult = true; return; }
+        })) {
         return false;
     }
+    return sehResult;
 }
 
 void CaptureClientDrlg(
         std::uint8_t dataContext,
         void* level) noexcept {
     void* capturedDrlg{};
-    __try {
-        auto* const levelBytes = static_cast<std::uint8_t*>(level);
-        auto* const drlg = levelBytes
-            ? *reinterpret_cast<std::uint8_t**>(
-                levelBytes + LevelDrlgOffset)
-            : nullptr;
-        const auto callback = drlg
-            ? *reinterpret_cast<RevealActiveRoomFn*>(
-                drlg + DrlgAutomapCallbackOffset)
-            : nullptr;
-        if (reinterpret_cast<void*>(callback)
-            == Base + StandardAutomapCallbackRva) {
-            capturedDrlg = drlg;
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-    }
+    (void)RuffnecKk::SehCall([&] {
+            auto* const levelBytes = static_cast<std::uint8_t*>(level);
+            auto* const drlg = levelBytes
+                ? *reinterpret_cast<std::uint8_t**>(
+                    levelBytes + LevelDrlgOffset)
+                : nullptr;
+            const auto callback = drlg
+                ? *reinterpret_cast<RevealActiveRoomFn*>(
+                    drlg + DrlgAutomapCallbackOffset)
+                : nullptr;
+            if (reinterpret_cast<void*>(callback)
+                == Base + StandardAutomapCallbackRva) {
+                capturedDrlg = drlg;
+            }
+        });
     if (capturedDrlg != nullptr) {
         StoreClientDrlg(dataContext, capturedDrlg);
     }
@@ -1256,224 +1288,11 @@ __declspec(noinline) void __fastcall HookInitLevel(
     }
 }
 
-auto ValidateRuntime() noexcept -> bool {
-    constexpr std::array<std::uint8_t, 10> localContextExpected{
-        0x8B, 0x05, 0x2E, 0x84, 0x99, 0x02, 0xC3, 0xCC, 0xCC, 0xCC};
-    constexpr std::array<std::uint8_t, 19> localPlayerExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
-        0xEC, 0x20, 0x83, 0xF9, 0x08, 0x0F, 0x83, 0x85,
-        0x00, 0x00, 0x00};
-    constexpr std::array<std::uint8_t, 32> getLevelExpected{
-        0x48, 0x89, 0x6C, 0x24, 0x10, 0x48, 0x89, 0x74,
-        0x24, 0x18, 0x57, 0x48, 0x81, 0xEC, 0x80, 0x02,
-        0x00, 0x00, 0x48, 0x8B, 0x82, 0x68, 0x08, 0x00,
-        0x00, 0x41, 0x8B, 0xF8, 0x48, 0x8B, 0xF2, 0x0F};
-    constexpr std::array<std::uint8_t, 16> pathGetRoomExpected{
-        0x48, 0x8B, 0x41, 0x20, 0xC3, 0xCC, 0xCC, 0xCC,
-        0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC, 0xCC};
-    constexpr std::array<std::uint8_t, 32> initLevelExpected{
-        0x48, 0x89, 0x6C, 0x24, 0x20, 0x56, 0x41, 0x56,
-        0x41, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0x82, 0xC8, 0x01, 0x00, 0x00, 0x4C, 0x8B, 0xF2,
-        0x44, 0x0F, 0xB6, 0xF9, 0x8B, 0x90, 0x60, 0x08};
-    constexpr std::array<std::uint8_t, 32> createRoomExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
-        0xEC, 0x20, 0x8B, 0x42, 0x50, 0x48, 0x8B, 0xDA,
-        0x0F, 0xB6, 0xF9, 0x0F, 0xBA, 0xE0, 0x18, 0x72,
-        0x08, 0xE8, 0xB2, 0xAF, 0x0C, 0x00, 0x8B, 0x43};
-    // The native wrapper proves the exact static preconditions: tile-library
-    // bit 24, preset-descriptor bit 25 for preset rooms, then HAS_ROOM bit 20.
-    constexpr std::array<std::uint8_t, 59> prepareRoomExpected{
-        0x0F, 0xBA, 0xE0, 0x18, 0x72, 0x08, 0xE8, 0xB2,
-        0xAF, 0x0C, 0x00, 0x8B, 0x43, 0x50, 0x0F, 0xBA,
-        0xE0, 0x19, 0x72, 0x15, 0x83, 0x7B, 0x74, 0x02,
-        0x75, 0x0F, 0x48, 0x8B, 0xD3, 0x40, 0x0F, 0xB6,
-        0xCF, 0xE8, 0x07, 0x57, 0x0B, 0x00, 0x8B, 0x43,
-        0x50, 0x0F, 0xBA, 0xE0, 0x14, 0x72, 0x0C, 0x48,
-        0x8B, 0xD3, 0x40, 0x0F, 0xB6, 0xCF, 0xE8, 0xE2,
-        0x05, 0x00, 0x00};
-    // This witness is the safety boundary: near-room/static-grid/static-tile
-    // calls occur before the separate ActiveRoom allocator at 0x326480.
-    constexpr std::array<std::uint8_t, 76> buildRoomPipelineExpected{
-        0x48, 0x83, 0x7A, 0x18, 0x00, 0x48, 0x8B, 0xDA,
-        0x48, 0x8B, 0x82, 0x90, 0x00, 0x00, 0x00, 0x0F,
-        0xB6, 0xF1, 0x48, 0x8B, 0xB8, 0xC8, 0x01, 0x00,
-        0x00, 0x75, 0x05, 0xE8, 0xA1, 0x78, 0x03, 0x00,
-        0x48, 0x8B, 0xD3, 0x40, 0x0F, 0xB6, 0xCE, 0xE8,
-        0xC5, 0xA8, 0x0C, 0x00, 0x48, 0x8B, 0xD3, 0x40,
-        0x0F, 0xB6, 0xCE, 0xE8, 0x19, 0xA9, 0x0C, 0x00,
-        0x48, 0x8B, 0xD3, 0x48, 0x8B, 0xCF, 0xE8, 0x5E,
-        0xD4, 0xFF, 0xFF, 0xFE, 0x87, 0x24, 0x01, 0x00,
-        0x00, 0xFF, 0x47, 0x08};
-    constexpr std::array<std::uint8_t, 31> buildNearRoomLinksExpected{
-        0x88, 0x4C, 0x24, 0x08, 0x53, 0x56, 0x41, 0x55,
-        0x48, 0x83, 0xEC, 0x70, 0x48, 0x89, 0x7C, 0x24,
-        0x60, 0x48, 0x8B, 0xF2, 0x0F, 0xB6, 0xF9, 0x48,
-        0x8B, 0xCA, 0xE8, 0x01, 0x0C, 0x00, 0x00};
-    constexpr std::array<std::uint8_t, 30> addPresetUnitsExpected{
-        0x40, 0x55, 0x56, 0x57, 0x41, 0x56, 0x41, 0x57,
-        0x48, 0x8D, 0xAC, 0x24, 0x60, 0xFC, 0xFF, 0xFF,
-        0x48, 0x81, 0xEC, 0xA0, 0x04, 0x00, 0x00, 0x48,
-        0x8B, 0x05, 0xCA, 0xD1, 0x5E, 0x02};
-    constexpr std::array<std::uint8_t, 31> initializeStaticRoomExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
-        0xEC, 0x20, 0x0F, 0xB6, 0xF9, 0x48, 0x8B, 0xDA,
-        0x48, 0x8D, 0x4A, 0x30, 0x8B, 0x52, 0x08, 0xE8,
-        0x24, 0x38, 0xF7, 0xFF, 0x8B, 0x53, 0x74};
-    constexpr std::array<std::uint8_t, 43> addStaticRoomTilesExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B,
-        0xDA, 0x8B, 0x52, 0x74, 0x83, 0xEA, 0x01, 0x74,
-        0x1A, 0x83, 0xFA, 0x01, 0x75, 0x1D, 0x48, 0x8B,
-        0xD3, 0xE8, 0x92, 0xAD, 0xFE, 0xFF, 0x81, 0x4B,
-        0x50, 0x00, 0x00, 0x10, 0x00, 0x48, 0x83, 0xC4,
-        0x20, 0x5B, 0xC3};
-    constexpr std::array<std::uint8_t, 32> loadRoomTileLibrariesExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x56, 0x57,
-        0x48, 0x81, 0xEC, 0x40, 0x01, 0x00, 0x00, 0x48,
-        0x8B, 0x05, 0x42, 0x79, 0x5D, 0x02, 0x48, 0x33,
-        0xC4, 0x48, 0x89, 0x84, 0x24, 0x30, 0x01, 0x00};
-    constexpr std::array<std::uint8_t, 32> releaseStaticRoomExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x20, 0x55, 0x57, 0x41,
-        0x54, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0x81,
-        0x90, 0x00, 0x00, 0x00, 0x8B, 0xEA, 0x48, 0x8B,
-        0xF9, 0x48, 0x8B, 0x98, 0xC8, 0x01, 0x00, 0x00};
-    constexpr std::array<std::uint8_t, 43> releaseStaticRoomWitnessExpected{
-        0x48, 0x8B, 0xCF, 0x4C, 0x89, 0x67, 0x58, 0xE8,
-        0x88, 0xDB, 0xFE, 0xFF, 0x8B, 0x47, 0x50, 0x0F,
-        0xBA, 0xE0, 0x14, 0x0F, 0x83, 0x47, 0x01, 0x00,
-        0x00, 0x0F, 0xBA, 0xF8, 0x14, 0x4C, 0x89, 0x7C,
-        0x24, 0x50, 0x89, 0x47, 0x50, 0xFF, 0x83, 0x50,
-        0x08, 0x00, 0x00};
-    constexpr std::array<std::uint8_t, 32> callbackExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x74,
-        0x24, 0x10, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x48,
-        0x8B, 0xF1, 0xE8, 0x79, 0x90, 0xFB, 0xFF, 0x8B,
-        0xC8, 0xE8, 0x22, 0x82, 0xFC, 0xFF, 0x48, 0x85};
-    constexpr std::array<std::uint8_t, 32> getLevelDefExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x55, 0x56, 0x57,
-        0x48, 0x83, 0xEC, 0x30, 0x48, 0x63, 0xDA, 0x0F,
-        0xB6, 0xF1, 0xE8, 0x79, 0x48, 0xFD, 0xFF, 0x48,
-        0x8B, 0xE8, 0x85, 0xDB, 0x78, 0x34, 0x40, 0x0F};
-    constexpr std::array<std::uint8_t, 32> getLayerExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83,
-        0xEC, 0x20, 0x48, 0x8B, 0x1D, 0xEF, 0x7B, 0x95,
-        0x02, 0x8B, 0xF9, 0x48, 0x85, 0xDB, 0x74, 0x14,
-        0x39, 0x3B, 0x0F, 0x84, 0x9E, 0x00, 0x00, 0x00};
-    // These two witnesses close every owner surface MapSense reads: layer id at
-    // +0x00, floor/wall tree layouts at +0x08/+0x30, and the current-owner
-    // global at D2R+0x2A2CF68. The latter also proves that a foreign owner would
-    // enter D2R's destructive layer-switch routine, which MapSense never calls.
-    constexpr std::array<std::uint8_t, 45> layerTreeLayoutExpected{
-        0x48, 0x8D, 0x43, 0x08, 0x48, 0x89, 0x4B, 0x30,
-        0x48, 0x89, 0x08, 0x48, 0x89, 0x40, 0x08, 0x48,
-        0x89, 0x40, 0x10, 0x88, 0x48, 0x18, 0x48, 0x89,
-        0x48, 0x20, 0x48, 0x8D, 0x43, 0x30, 0x48, 0x89,
-        0x40, 0x08, 0x48, 0x89, 0x40, 0x10, 0x88, 0x48,
-        0x18, 0x48, 0x89, 0x48, 0x20};
-    constexpr std::array<std::uint8_t, 32> currentOwnerExpected{
-        0x48, 0x3B, 0x1D, 0x43, 0x7B, 0x95, 0x02, 0x74,
-        0x0F, 0x48, 0x8D, 0x4C, 0x24, 0x38, 0x48, 0x89,
-        0x5C, 0x24, 0x38, 0xE8, 0xDA, 0xC2, 0xFF, 0xFF,
-        0x48, 0x8B, 0xC3, 0x48, 0x8B, 0x5C, 0x24, 0x30};
-    constexpr std::array<std::uint8_t, 32> insertCellExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x48, 0x89, 0x6C,
-        0x24, 0x10, 0x48, 0x89, 0x74, 0x24, 0x18, 0x57,
-        0x48, 0x83, 0xEC, 0x30, 0x48, 0x8B, 0xFA, 0x49,
-        0x8B, 0xE8, 0x48, 0x8D, 0x54, 0x24, 0x20, 0x48};
-    constexpr std::array<std::uint8_t, 32> findCellExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x74,
-        0x24, 0x18, 0x41, 0x56, 0x4C, 0x8B, 0x09, 0x4C,
-        0x8D, 0x35, 0xDA, 0x63, 0x95, 0x02, 0x4D, 0x8B,
-        0xD8, 0x48, 0x8B, 0xF1, 0x4C, 0x8B, 0xD1, 0x4D};
-    // The standard room callback proves both the Levels record +0x08 Layer
-    // field and the GetOrCreateLayer ABI before it reveals the ActiveRoom.
-    constexpr std::array<std::uint8_t, 31> layerWitnessExpected{
-        0x8B, 0xD0, 0x40, 0x0F, 0xB6, 0xCF, 0xE8, 0x50,
-        0x9F, 0x25, 0x00, 0x8B, 0x48, 0x08, 0xE8, 0xA8,
-        0x30, 0x00, 0x00, 0x4C, 0x8B, 0xC8, 0x41, 0xB8,
-        0x01, 0x00, 0x00, 0x00, 0x48, 0x8B, 0xD6};
-    // RBP is the client Drlg and R8 is a Level in this unique witness.
-    // Both Drlg+0x830 reads index three per-difficulty LevelDef arrays.
-    constexpr std::array<std::uint8_t, 59> clientDifficultyExpected{
-        0x48, 0x8B, 0xEA, 0x49, 0x8B, 0xD8, 0x41, 0x8B,
-        0x90, 0xF8, 0x01, 0x00, 0x00, 0x44, 0x0F, 0xB6,
-        0xF1, 0xE8, 0x80, 0x4B, 0x00, 0x00, 0x44, 0x0F,
-        0xB6, 0x8D, 0x30, 0x08, 0x00, 0x00, 0x45, 0x33,
-        0xDB, 0x48, 0x8B, 0xF8, 0x41, 0x8B, 0xF3, 0x44,
-        0x8B, 0x40, 0x2C, 0x46, 0x8B, 0x54, 0x88, 0x0C,
-        0x44, 0x89, 0x53, 0x2C, 0x0F, 0xB6, 0x8D, 0x30,
-        0x08, 0x00, 0x00};
-    // DRLG allocation initializes {seed, 0x29A}, advances the native LCG once,
-    // stores the original seed at +0x840 and its low result at +0x860.
-    [[maybe_unused]] constexpr std::array<std::uint8_t, 129> seedInitializationExpected{
-        0x8B, 0xD3, 0x48, 0x89, 0x87, 0x58, 0x08, 0x00,
-        0x00, 0x44, 0x88, 0xAF, 0x70, 0x08, 0x00, 0x00,
-        0xE8, 0x72, 0x02, 0x04, 0x00, 0x8B, 0x07, 0x4C,
-        0x69, 0xC8, 0xC5, 0x90, 0xC6, 0x6A, 0x8B, 0x47,
-        0x04, 0x4C, 0x03, 0xC8, 0x89, 0x9F, 0x40, 0x08,
-        0x00, 0x00, 0x8B, 0x85, 0x28, 0x08, 0x00, 0x00,
-        0x49, 0x8B, 0xD1, 0x89, 0x87, 0x10, 0x01, 0x00,
-        0x00, 0x48, 0x8B, 0x85, 0x30, 0x08, 0x00, 0x00,
-        0x48, 0x89, 0x87, 0x28, 0x01, 0x00, 0x00, 0x0F,
-        0xB6, 0x85, 0x38, 0x08, 0x00, 0x00, 0x88, 0x87,
-        0x30, 0x08, 0x00, 0x00, 0x48, 0x8B, 0x85, 0x40,
-        0x08, 0x00, 0x00, 0x48, 0xC1, 0xEA, 0x20, 0x48,
-        0x89, 0x87, 0x38, 0x08, 0x00, 0x00, 0x48, 0x8B,
-        0x85, 0x48, 0x08, 0x00, 0x00, 0x48, 0x89, 0x87,
-        0x78, 0x08, 0x00, 0x00, 0x89, 0x57, 0x04, 0x44,
-        0x89, 0x0F, 0x44, 0x89, 0x8F, 0x60, 0x08, 0x00,
-        0x00};
-    const auto check = [](std::uintptr_t rva, const auto& expected) noexcept {
-        return Context->CheckExpectedBytes(
-            rva,
-            expected.data(),
-            static_cast<std::uint32_t>(expected.size()));
-    };
-    const auto checkSerializerByteCount = []() noexcept {
-        std::array<std::uint8_t, 13U> live{};
-        const auto* const address = reinterpret_cast<const std::uint8_t*>(
-            Context->exeBase + AutomapSerializerLimitWitnessRva);
-        std::copy_n(address, live.size(), live.begin());
-        if (IsSupportedNativeAutomapSerializerByteCount(live)) return true;
-        Context->LogError(
-            "MapSense: automap serializer byte-count witness matched neither the complete vanilla nor RuffnecKk fixed state.");
-        return false;
-    };
-    return check(GetLocalDataContextRva, localContextExpected)
-        && check(GetLocalPlayerRva, localPlayerExpected)
-        && check(GetLevelRva, getLevelExpected)
-        && check(PathGetRoomRva, pathGetRoomExpected)
-        && check(InitLevelRva, initLevelExpected)
-        && check(CreateActiveRoomRva, createRoomExpected)
-        && check(PrepareRoomWitnessRva, prepareRoomExpected)
-        && check(BuildRoomPipelineWitnessRva, buildRoomPipelineExpected)
-        && check(BuildNearRoomLinksRva, buildNearRoomLinksExpected)
-        && check(AddPresetUnitsRva, addPresetUnitsExpected)
-        && check(InitializeStaticRoomRva, initializeStaticRoomExpected)
-        && check(AddStaticRoomTilesRva, addStaticRoomTilesExpected)
-        && check(LoadRoomTileLibrariesRva, loadRoomTileLibrariesExpected)
-        && check(ReleaseStaticRoomRva, releaseStaticRoomExpected)
-        && check(
-            ReleaseStaticRoomWitnessRva,
-            releaseStaticRoomWitnessExpected)
-        && check(StandardAutomapCallbackRva, callbackExpected)
-        && check(GetLevelDefRecordRva, getLevelDefExpected)
-        && check(GetOrCreateAutomapLayerWitnessRva, getLayerExpected)
-        && check(
-            AutomapLayerTreeLayoutWitnessRva,
-            layerTreeLayoutExpected)
-        && check(CurrentAutomapLayerOwnerWitnessRva, currentOwnerExpected)
-        && check(FindAutomapCellRva, findCellExpected)
-        && check(InsertAutomapCellRva, insertCellExpected)
-        && checkSerializerByteCount()
-        && check(
-            StandardAutomapLayerWitnessRva,
-            layerWitnessExpected)
-        && check(
-            ClientDrlgDifficultyWitnessRva,
-            clientDifficultyExpected)
-        && (MapSeedSelector::OwnsSeedInitializer(Context->exeBase)
-            || LocalProviderCompat::SeedSelector(Context->exeBase));
+// The automap publication also needs the DRLG seed initializer in a known state: MapSense's own
+// seed hook, or the local map provider's.
+auto SeedInitializerKnown() noexcept -> bool {
+    return MapSeedSelector::OwnsSeedInitializer(Context->exeBase)
+        || LocalProviderCompat::SeedSelector(Context->exeBase);
 }
 
 } // namespace
@@ -1487,19 +1306,20 @@ auto InitializeRevealEngine(
     (void)diagnostics;
     RevealAllArmed.store(false, std::memory_order_release);
     ResetRevealSession();
-    if (!ResolveCoreBridge()) {
-        Context->LogError(
-            "MapSense: D2RCore public reveal command bridge is unavailable.");
-        Context = nullptr;
-        Base = nullptr;
-        return false;
+    // Each capability is on only when its game code was found (game_patterns.h features
+    // level_view, rooms, atlas); a missing one leaves the others and the plugin working.
+    const bool bridge = ResolveCoreBridge();
+    if (!bridge) {
+        Context->LogWarn(
+            "MapSense: D2RCore public reveal command bridge is unavailable; Reveal Act stays off.");
     }
-    if (!ValidateRuntime()) {
-        Context->LogError(
-            "MapSense: D2R automap native fingerprint or ABI mismatch; plugin refused.");
-        Context = nullptr;
-        Base = nullptr;
-        return false;
+    bool level = GameSites::Ready(GameSites::Table::Feature_level_view);
+    const bool rooms = GameSites::Ready(GameSites::Table::Feature_rooms);
+    bool atlas = GameSites::Ready(GameSites::Table::Feature_atlas);
+    if (atlas && !SeedInitializerKnown()) {
+        Context->LogWarn(
+            "MapSense: the DRLG seed initializer is neither MapSense's nor the local provider's; automap publication (Reveal Map, labels) stays off.");
+        atlas = false;
     }
 
     GetLocalDataContext = At<GetLocalDataContextFn>(GetLocalDataContextRva);
@@ -1520,28 +1340,34 @@ auto InitializeRevealEngine(
     InsertAutomapCell = At<InsertAutomapCellFn>(InsertAutomapCellRva);
     ResetNativeAutomapAtlasPublication(0U);
     if (!InitializeGpsCollisionProbe(context)) {
-        Context->LogError(
-            "MapSense: GPS collision diagnostic native profile mismatch; plugin refused.");
-        ShutdownRevealEngine();
-        return false;
+        Context->LogWarn(
+            "MapSense: GPS collision diagnostic native profile mismatch; the collision probe stays off.");
     }
 
     constexpr std::array<std::uint8_t, 14> hookExpected{
         0x48, 0x89, 0x6C, 0x24, 0x20, 0x56, 0x41,
         0x56, 0x41, 0x57, 0x48, 0x83, 0xEC, 0x20};
-    if (!Context->InstallInlineHook(
+    if (level && !Context->InstallInlineHook(
             InitLevelRva,
             hookExpected.data(),
             static_cast<std::uint32_t>(hookExpected.size()),
             HookInitLevel,
             &OriginalInitLevel)) {
-        Context->LogError(
-            "MapSense: native level-initialization hook was refused.");
-        ShutdownRevealEngine();
-        return false;
+        Context->LogWarn(
+            "MapSense: native level-initialization hook was refused; the level view stays off.");
+        level = false;
     }
 
-    Active.store(true, std::memory_order_release);
+    BridgeActive.store(bridge, std::memory_order_release);
+    RoomsActive.store(level && rooms, std::memory_order_release);
+    AtlasActive.store(level && atlas, std::memory_order_release);
+    Active.store(level, std::memory_order_release);
+    char message[256]{};
+    std::snprintf(message, sizeof(message),
+        "MapSense: reveal engine: level view %s, room materialization %s, automap publication %s, Reveal Act command %s.",
+        level ? "on" : "off", level && rooms ? "on" : "off", level && atlas ? "on" : "off",
+        bridge ? "on" : "off");
+    (level && rooms && atlas && bridge ? Context->LogInfo(message) : Context->LogWarn(message));
     return true;
 }
 
@@ -1559,6 +1385,9 @@ void SetRevealLevelInitializedCallback(
 
 void ShutdownRevealEngine() noexcept {
     Active.store(false, std::memory_order_release);
+    RoomsActive.store(false, std::memory_order_release);
+    AtlasActive.store(false, std::memory_order_release);
+    BridgeActive.store(false, std::memory_order_release);
     ShutdownGpsCollisionProbe();
     SetRevealLevelInitializedCallback(nullptr, nullptr);
     RevealAllArmed.store(false, std::memory_order_release);
@@ -1610,7 +1439,7 @@ void ResetRevealSession() noexcept {
 }
 
 auto RevealCurrentZone() noexcept -> RevealOutcome {
-    if (!Active.load(std::memory_order_acquire)) {
+    if (!RevealMapReady()) {
         return RevealOutcome::Unavailable;
     }
     ClientLevelView current{};
@@ -1625,7 +1454,7 @@ auto RevealCurrentZone() noexcept -> RevealOutcome {
 
 void CaptureGpsCollisionDiagnosticForRevealMap() noexcept {
 #if RUFFNECKK_MAPSENSE_ENABLE_GPS_COLLISION_PROBE
-    if (!Active.load(std::memory_order_acquire)
+    if (!RoomsReady()
         || !IsGpsCollisionProbeActive()) {
         return;
     }
@@ -1664,7 +1493,7 @@ auto PublishNativeAutomapLabelLayers(
         const ExternalAtlasGeometrySnapshot& snapshot,
         const ClientLevelView& current,
         std::int32_t resolvedAct) noexcept -> bool {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || snapshot.sessionGeneration == 0U || snapshot.geometry == nullptr
         || snapshot.seed != current.mapSeed || snapshot.difficulty != current.difficulty
         || snapshot.act != resolvedAct || snapshot.currentLevelId != current.levelId
@@ -1698,7 +1527,7 @@ auto BeginNativeAutomapAtlasPublication(
         const ClientLevelView& current,
         std::int32_t resolvedAct) noexcept
         -> NativeAutomapAtlasPublicationStatus {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || sessionGeneration == 0U || snapshot == nullptr
         || snapshot->geometry == nullptr
         || snapshot->sessionGeneration != sessionGeneration
@@ -1853,7 +1682,7 @@ auto PumpNativeAutomapAtlasPublication(
         const ClientLevelView& current,
         std::uint32_t maximumCells) noexcept
         -> NativeAutomapAtlasPublicationStatus {
-    if (!Active.load(std::memory_order_acquire) || maximumCells == 0U) {
+    if (!AtlasReady() || maximumCells == 0U) {
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
     maximumCells = std::min(
@@ -1867,7 +1696,7 @@ auto QueryNativeAutomapAtlasPublication(
         const ClientLevelView& current,
         std::int32_t resolvedAct) noexcept
         -> NativeAutomapAtlasPublicationStatus {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || sessionGeneration == 0U || current.levelId <= 0) {
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
@@ -1923,7 +1752,7 @@ auto QueryNativeAutomapAtlasPublication(
 auto TryWakeNativeAutomapAtlasPublication(
         std::uint64_t sessionGeneration,
         std::int32_t observedLevelId) noexcept -> bool {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || sessionGeneration == 0U || observedLevelId <= 0) {
         return false;
     }
@@ -1954,7 +1783,7 @@ auto ObserveNativeAutomapAtlasPublication(
         std::uint64_t sessionGeneration,
         std::int32_t observedLevelId) noexcept
         -> NativeAutomapAtlasPublicationStatus {
-    if (!Active.load(std::memory_order_acquire)
+    if (!AtlasReady()
         || sessionGeneration == 0U || observedLevelId <= 0) {
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
@@ -2102,15 +1931,17 @@ auto GetNativeAutomapAtlasCounters() noexcept
 auto MaterializeClientRoom(
         std::uint8_t dataContext,
         void* drlgRoom) noexcept -> void* {
-    if (!Active.load(std::memory_order_acquire)
+    if (!RoomsReady()
         || CreateActiveRoom == nullptr || drlgRoom == nullptr) {
         return nullptr;
     }
-    __try {
-        return CreateActiveRoom(dataContext, drlgRoom);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    void* sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            { sehResult = CreateActiveRoom(dataContext, drlgRoom); return; }
+        })) {
         return nullptr;
     }
+    return sehResult;
 }
 
 auto PrepareStaticClientRoom(
@@ -2118,7 +1949,7 @@ auto PrepareStaticClientRoom(
         void* drlgRoom,
         StaticClientRoomLease& lease) noexcept -> bool {
     lease = {};
-    if (!Active.load(std::memory_order_acquire)
+    if (!RoomsReady()
         || dataContext >= 8U || drlgRoom == nullptr
         || BuildNearRoomLinks == nullptr || AddPresetUnits == nullptr
         || InitializeStaticRoom == nullptr || AddStaticRoomTiles == nullptr
@@ -2127,70 +1958,72 @@ auto PrepareStaticClientRoom(
         return false;
     }
     StaticRoomCandidates.fetch_add(1U, std::memory_order_relaxed);
-    __try {
-        auto* const room = static_cast<std::uint8_t*>(drlgRoom);
-        auto flags = *reinterpret_cast<std::uint32_t*>(
-            room + RoomFlagsOffset);
-        if ((flags & (StaticPoiRoomWarpMask | StaticPoiRoomWaypointMask))
-                == 0U) {
-            StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
-            || (flags & StaticPoiRoomHasRoomMask) != 0U) {
-            return true;
-        }
-
-        if ((flags & 0x01000000U) == 0U) {
-            LoadRoomTileLibraries(dataContext, room);
-        }
-        flags = *reinterpret_cast<std::uint32_t*>(room + RoomFlagsOffset);
-        if ((flags & 0x02000000U) == 0U
-            && *reinterpret_cast<std::int32_t*>(room + RoomTypeOffset) == 2) {
-            AddPresetUnits(dataContext, room);
-        }
-        flags = *reinterpret_cast<std::uint32_t*>(room + RoomFlagsOffset);
-        if ((flags & StaticPoiRoomWarpMask) == 0U) {
-            if ((flags & StaticPoiRoomWaypointMask) == 0U
-                || (flags & StaticPoiRoomPresetUnitsAddedMask) == 0U
-                || *reinterpret_cast<void**>(
-                    room + RoomPresetUnitOffset) == nullptr) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            auto* const room = static_cast<std::uint8_t*>(drlgRoom);
+            auto flags = *reinterpret_cast<std::uint32_t*>(
+                room + RoomFlagsOffset);
+            if ((flags & (StaticPoiRoomWarpMask | StaticPoiRoomWaypointMask))
+                    == 0U) {
                 StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
-                return false;
+                { sehResult = false; return; }
             }
-            return true;
-        }
-        if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
-            || (flags & StaticPoiRoomHasRoomMask) != 0U) {
-            StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
+            if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
+                || (flags & StaticPoiRoomHasRoomMask) != 0U) {
+                { sehResult = true; return; }
+            }
 
-        if (*reinterpret_cast<std::uint64_t*>(
-                room + RoomNearCountOffset) == 0U) {
-            BuildNearRoomLinks(dataContext, room);
-        }
-        InitializeStaticRoom(dataContext, room);
-        AddStaticRoomTiles(dataContext, room);
-        flags = *reinterpret_cast<std::uint32_t*>(room + RoomFlagsOffset);
-        if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
-            || (flags & StaticPoiRoomHasRoomMask) == 0U) {
-            if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset)
-                    == nullptr
-                && (flags & StaticPoiRoomHasRoomMask) != 0U) {
-                ReleaseStaticRoom(room, 0);
+            if ((flags & 0x01000000U) == 0U) {
+                LoadRoomTileLibraries(dataContext, room);
             }
-            StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        lease = {.room = room, .owned = true};
-        StaticRoomsMaterialized.fetch_add(1U, std::memory_order_relaxed);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+            flags = *reinterpret_cast<std::uint32_t*>(room + RoomFlagsOffset);
+            if ((flags & 0x02000000U) == 0U
+                && *reinterpret_cast<std::int32_t*>(room + RoomTypeOffset) == 2) {
+                AddPresetUnits(dataContext, room);
+            }
+            flags = *reinterpret_cast<std::uint32_t*>(room + RoomFlagsOffset);
+            if ((flags & StaticPoiRoomWarpMask) == 0U) {
+                if ((flags & StaticPoiRoomWaypointMask) == 0U
+                    || (flags & StaticPoiRoomPresetUnitsAddedMask) == 0U
+                    || *reinterpret_cast<void**>(
+                        room + RoomPresetUnitOffset) == nullptr) {
+                    StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
+                    { sehResult = false; return; }
+                }
+                { sehResult = true; return; }
+            }
+            if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
+                || (flags & StaticPoiRoomHasRoomMask) != 0U) {
+                StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+
+            if (*reinterpret_cast<std::uint64_t*>(
+                    room + RoomNearCountOffset) == 0U) {
+                BuildNearRoomLinks(dataContext, room);
+            }
+            InitializeStaticRoom(dataContext, room);
+            AddStaticRoomTiles(dataContext, room);
+            flags = *reinterpret_cast<std::uint32_t*>(room + RoomFlagsOffset);
+            if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
+                || (flags & StaticPoiRoomHasRoomMask) == 0U) {
+                if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset)
+                        == nullptr
+                    && (flags & StaticPoiRoomHasRoomMask) != 0U) {
+                    ReleaseStaticRoom(room, 0);
+                }
+                StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            lease = {.room = room, .owned = true};
+            StaticRoomsMaterialized.fetch_add(1U, std::memory_order_relaxed);
+            { sehResult = true; return; }
+        })) {
         StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
         lease = {};
         return false;
     }
+    return sehResult;
 }
 
 auto ReleaseStaticClientRoom(
@@ -2201,31 +2034,33 @@ auto ReleaseStaticClientRoom(
     }
     auto* const room = static_cast<std::uint8_t*>(lease.room);
     lease = {};
-    __try {
-        const auto flags = *reinterpret_cast<std::uint32_t*>(
-            room + RoomFlagsOffset);
-        if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
-            || (flags & StaticPoiRoomHasRoomMask) == 0U) {
-            StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        ReleaseStaticRoom(room, 0);
-        if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
-            || (*reinterpret_cast<std::uint32_t*>(room + RoomFlagsOffset)
-                & StaticPoiRoomHasRoomMask) != 0U) {
-            StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
-            return false;
-        }
-        StaticRoomsReleased.fetch_add(1U, std::memory_order_relaxed);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    bool sehResult{};
+    if (!RuffnecKk::SehCall([&] {
+            const auto flags = *reinterpret_cast<std::uint32_t*>(
+                room + RoomFlagsOffset);
+            if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
+                || (flags & StaticPoiRoomHasRoomMask) == 0U) {
+                StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            ReleaseStaticRoom(room, 0);
+            if (*reinterpret_cast<void**>(room + RoomActiveRoomOffset) != nullptr
+                || (*reinterpret_cast<std::uint32_t*>(room + RoomFlagsOffset)
+                    & StaticPoiRoomHasRoomMask) != 0U) {
+                StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
+                { sehResult = false; return; }
+            }
+            StaticRoomsReleased.fetch_add(1U, std::memory_order_relaxed);
+            { sehResult = true; return; }
+        })) {
         StaticRoomFailures.fetch_add(1U, std::memory_order_relaxed);
         return false;
     }
+    return sehResult;
 }
 
 auto RevealCurrentAct() noexcept -> RevealOutcome {
-    if (!Active.load(std::memory_order_acquire)) {
+    if (!BridgeActive.load(std::memory_order_acquire)) {
         return RevealOutcome::Unavailable;
     }
     if (SubmitNativeActReveal()) return RevealOutcome::Complete;
@@ -2234,7 +2069,7 @@ auto RevealCurrentAct() noexcept -> RevealOutcome {
 }
 
 auto ArmRevealAll() noexcept -> RevealOutcome {
-    if (!Active.load(std::memory_order_acquire)) {
+    if (!RevealMapReady()) {
         return RevealOutcome::Unavailable;
     }
     if (RevealAllArmed.load(std::memory_order_acquire)) {
@@ -2245,7 +2080,7 @@ auto ArmRevealAll() noexcept -> RevealOutcome {
 }
 
 auto ToggleRevealAll() noexcept -> RevealOutcome {
-    if (!Active.load(std::memory_order_acquire)) {
+    if (!RevealMapReady()) {
         return RevealOutcome::Unavailable;
     }
     if (RevealAllArmed.exchange(true, std::memory_order_acq_rel)) {

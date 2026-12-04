@@ -57,6 +57,7 @@ target_link_libraries(
     INTERFACE
         RuffnecKk::BuildPolicy
         D2RLPlugin::D2RLPlugin
+        RuffnecKk::SehCall
 )
 
 add_library(RuffnecKkSuiteCommonV4 INTERFACE)
@@ -69,10 +70,26 @@ target_link_libraries(
         D2RLPluginV4::D2RLPluginV4
 )
 
+# Structured exception guard (include/RuffnecKk/seh_call.hpp). The one __try lives in a C file
+# built with real asynchronous SEH: cl on MSVC; on mingw, clang for the msvc target with
+# -fasync-exceptions (clang's mingw target compiles __try without catching faults).
+enable_language(C)
+add_library(RuffnecKkSuiteSehCall STATIC src/seh_call.c)
+add_library(RuffnecKk::SehCall ALIAS RuffnecKkSuiteSehCall)
+target_include_directories(RuffnecKkSuiteSehCall PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_compile_features(RuffnecKkSuiteSehCall PUBLIC cxx_std_20)
+if(MINGW)
+    if(NOT CMAKE_C_COMPILER_ID MATCHES "Clang")
+        message(FATAL_ERROR "The mingw build needs clang for src/seh_call.c (asynchronous SEH).")
+    endif()
+    set_source_files_properties(src/seh_call.c PROPERTIES
+        COMPILE_OPTIONS "--target=x86_64-pc-windows-msvc;-fasync-exceptions")
+endif()
+
 add_library(RuffnecKkSuiteNativeStatCompat STATIC src/native_stat_compat.cpp)
 add_library(RuffnecKk::NativeStatCompat ALIAS RuffnecKkSuiteNativeStatCompat)
 target_include_directories(RuffnecKkSuiteNativeStatCompat PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(RuffnecKkSuiteNativeStatCompat PUBLIC RuffnecKk::BuildPolicy)
+target_link_libraries(RuffnecKkSuiteNativeStatCompat PUBLIC RuffnecKk::BuildPolicy PRIVATE RuffnecKk::SehCall)
 
 # Optional Maps compatibility is statically linked into each consuming DLL.
 # Private SDK-v3 compilation does not change a consumer's own SDK/API selection.
@@ -90,6 +107,10 @@ if(BUILD_TESTING)
     add_executable(ruffneckk_native_stat_compat_tests tests/native_stat_compat_tests.cpp)
     target_link_libraries(ruffneckk_native_stat_compat_tests PRIVATE RuffnecKk::NativeStatCompat)
     add_test(NAME ruffneckk.common.native-stat-compat COMMAND ruffneckk_native_stat_compat_tests)
+
+    add_executable(ruffneckk_seh_call_tests tests/seh_call_tests.cpp)
+    target_link_libraries(ruffneckk_seh_call_tests PRIVATE RuffnecKk::SehCall)
+    add_test(NAME ruffneckk.common.seh-call COMMAND ruffneckk_seh_call_tests)
 
     add_executable(ruffneckk_localization_service_tests tests/localization_tests.cpp)
     target_link_libraries(ruffneckk_localization_service_tests PRIVATE RuffnecKk::Common)

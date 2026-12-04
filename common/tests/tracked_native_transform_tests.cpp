@@ -11,7 +11,7 @@ int main() {
     static_assert(std::is_same_v<
         decltype(Transform::Observation::ownerPluginId),
         Transform::OwnerPluginId>);
-    constexpr auto Owner = "celestialrayone.max-life-one";
+    constexpr char Owner[] = "celestialrayone.max-life-one";
     constexpr Transform::Observation pristine{
         Transform::State::Unchanged, Transform::Kind::Unknown, 0, "", true, true};
     if (!Expect(Transform::Evaluate(pristine, true, Owner, Transform::Kind::InlineHook),

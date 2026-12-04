@@ -1,0 +1,983 @@
+# MapSense's game pattern table: every game function, code site, global and small function
+# MapSense uses, with the feature(s) each one gates. game_patterns.h is generated from it by the
+# shared game-patterns tool (tools/game-patterns, README.md there) and checked in, so the build
+# needs neither Python nor the dumps. At load, src/game_sites.cpp finds every site once (known
+# place first, else one search of the game's code) and logs each site that moved, is missing or
+# was found more than once, and one line per feature; each feature checks its own sites.
+#
+# Known RVAs are in the D2R 3.4.95041 / D2RLoader 1.3.1 image (6ab3782c). `cover` is the length of
+# the byte check the pattern replaced: the pattern includes at least those bytes. `own_patch`
+# marks the bytes MapSense patches itself.
+#
+# Regenerate (Python >= 3.11, numpy, GNU objdump; the reference dump first, then check dumps; a
+# dump taken with MapSense running goes after --dirty):
+#   python3 -I tools/game-patterns/make_patterns.py --table plugins/mapsense/patterns/patterns.toml \
+#       --out plugins/mapsense/patterns/game_patterns.h <1.3.1 dump> <preview.9 dump>
+# Test with the real matcher: configure with -DRUFFNECKK_MAPSENSE_GAME_DUMPS="<dump>;<dump>"
+# (and -DRUFFNECKK_MAPSENSE_DIRTY_GAME_DUMPS=...) and run ctest -R game-patterns: known place,
+# code moved by 0x40 bytes, each site changed alone (only its features off), jump hooks at entries.
+
+[plugin]
+namespace = "mapsense_patterns"
+reference = "D2R 3.4.95041, D2RLoader 1.3.1"
+
+[features]
+# What the code checks; plugin src/game_features.hpp maps the user-facing features onto these.
+level_view = "Level view (reveal_engine.cpp: current level, levels by id, level-init hook)"
+rooms = "Room materialization (reveal_engine.cpp: active and static rooms)"
+atlas = "Automap publication (reveal_engine.cpp: Reveal Map and label layers)"
+collision_probe = "GPS collision probe (gps_collision_probe.cpp, diagnostic builds)"
+automap_pass = "Automap pass (native_automap_marker.cpp: the automap hook, player, level, projection)"
+monsters = "Monster scan (native_automap_marker.cpp, game_stat_entries.hpp)"
+missiles = "Missile markers (native_automap_missile.cpp)"
+poi = "Labels, objects and POI (native_automap_poi.cpp)"
+navigation = "Navigation and GPS targets (navigation_resolver.cpp)"
+ui_state = "Native panel state (native_ui_state.cpp)"
+seed_selector = "Map seed selector hooks (seed_selector/map_seed_selector.cpp)"
+dropdown_art = "Seed dropdown art (seed_selector/native_dropdown_art.cpp)"
+sfilllocation = "sFillLocation diagnostic suppression (sfilllocation_diagnostic.cpp)"
+item_tooltip = "Ground item tooltip (ground_item_tooltip.hpp)"
+local_provider = "Local map provider gold-move compatibility (local_provider_compat.hpp)"
+
+[[site]]
+name = "GetLocalDataContext"
+kind = "callee"
+rva = 0x8b2d0
+features = ["level_view", "automap_pass", "navigation", "item_tooltip"]
+note = "mov eax,[rip+x]; ret: too small for a pattern of its own"
+
+[[site]]
+name = "GetLocalPlayer"
+kind = "func"
+rva = 0x9a480
+features = ["level_view", "automap_pass", "navigation", "item_tooltip"]
+cover = 32
+
+[[site]]
+name = "GetUnitId"
+kind = "func"
+rva = 0x34a330
+features = ["monsters", "missiles", "poi"]
+cover = 46
+
+[[site]]
+name = "GetUnitDataContext"
+kind = "func"
+rva = 0x34a0e0
+features = ["monsters", "navigation", "missiles"]
+cover = 47
+
+[[site]]
+name = "GetUnitMode"
+kind = "func"
+rva = 0x34ab60
+features = ["automap_pass", "poi"]
+cover = 43
+
+[[site]]
+name = "GetUnitModeTail"
+kind = "site"
+rva = 0x34ab84
+features = ["item_tooltip"]
+cover = 7
+
+[[site]]
+name = "GetDynamicPath"
+kind = "func"
+rva = 0x34ae80
+features = ["automap_pass", "missiles"]
+cover = 68
+
+[[site]]
+name = "GetUnitClientX"
+kind = "func"
+rva = 0x34af60
+features = ["automap_pass", "missiles", "poi", "navigation"]
+cover = 32
+
+[[site]]
+name = "GetUnitClientY"
+kind = "func"
+rva = 0x34afb0
+features = ["automap_pass", "missiles", "poi", "navigation"]
+cover = 32
+
+[[site]]
+name = "PathGetX"
+kind = "callee"
+rva = 0x341a20
+features = ["automap_pass", "missiles"]
+note = "a 4-byte accessor"
+
+[[site]]
+name = "PathGetY"
+kind = "callee"
+rva = 0x341a30
+features = ["automap_pass", "missiles"]
+note = "a 4-byte accessor"
+
+[[site]]
+name = "PathGetRoom"
+kind = "callee"
+rva = 0x341c30
+features = ["level_view", "automap_pass"]
+note = "a 5-byte accessor"
+
+[[site]]
+name = "GetUnitRoom"
+kind = "func"
+rva = 0x34b440
+features = ["automap_pass", "poi", "navigation"]
+cover = 90
+
+[[site]]
+name = "UnitRoomLayoutWitness"
+kind = "site"
+rva = 0x34b461
+features = ["automap_pass", "poi"]
+cover = 36
+
+[[site]]
+name = "GetNextUnitInRoom"
+kind = "func"
+rva = 0x34b4a0
+features = ["navigation"]
+cover = 46
+
+[[site]]
+name = "NativeUnitIdentityLayoutWitness"
+kind = "site"
+rva = 0x34b7b2
+features = ["monsters", "missiles", "poi", "navigation"]
+cover = 20
+note = "navigation_engine.hpp"
+
+[[site]]
+name = "GetUnitType"
+kind = "func"
+rva = 0x34b9d0
+features = ["navigation"]
+cover = 32
+
+[[site]]
+name = "GetUnitTypeTail"
+kind = "site"
+rva = 0x34b9f6
+features = ["item_tooltip"]
+cover = 7
+
+[[site]]
+name = "ActiveRoomGetDrlgRoom"
+kind = "callee"
+rva = 0x192b20
+features = ["collision_probe", "automap_pass", "poi", "navigation"]
+note = "mov rax,[rcx+18h]; ret"
+
+[[site]]
+name = "IsRoomInTown"
+kind = "callee"
+rva = 0x2f0750
+features = ["automap_pass", "navigation"]
+
+[[site]]
+name = "GetDrlgRoomLevelId"
+kind = "callee"
+rva = 0x360fc0
+features = ["automap_pass", "poi", "navigation"]
+
+[[site]]
+name = "GetFirstUnitInRoom"
+kind = "callee"
+rva = 0x2efd90
+features = ["navigation"]
+
+[[site]]
+name = "ClientUnitHashTable"
+kind = "data"
+rva = 0x2a23910
+features = ["monsters", "missiles", "poi"]
+note = "the client unit hash buckets"
+
+[[site]]
+name = "GetUnitByIdAndType"
+kind = "callee"
+rva = 0x9a5d0
+features = ["monsters", "missiles", "poi", "item_tooltip"]
+note = "client-table lookup; the same bytes as the server one but for its rip-relative table"
+
+[[site]]
+name = "GetServerUnitByIdAndType"
+kind = "callee"
+rva = 0x9a5a0
+features = ["missiles"]
+note = "server-table twin of GetUnitByIdAndType"
+
+[[site]]
+name = "ClientUnitHashLookup"
+kind = "func"
+rva = 0x9f270
+features = ["monsters", "missiles", "poi", "item_tooltip"]
+cover = 41
+note = "D2RLoader detours the entry (jmp to its own shim): accepted as a hook at a func entry"
+
+[[site]]
+name = "ProjectClientToAutomap"
+kind = "func"
+rva = 0xd4910
+features = ["automap_pass", "missiles"]
+cover = 32
+
+[[site]]
+name = "GetNativeHeight"
+kind = "func"
+rva = 0x7f4a0
+features = ["automap_pass"]
+cover = 38
+
+[[site]]
+name = "GetNativeWidth"
+kind = "callee"
+rva = 0x7f510
+features = ["automap_pass"]
+
+[[site]]
+name = "GetDataTablesForContext"
+kind = "func"
+rva = 0x300a90
+features = ["monsters", "missiles"]
+cover = 67
+
+[[site]]
+name = "GetMonStatsRecord"
+kind = "func"
+rva = 0x976e0
+features = ["monsters"]
+cover = 42
+
+[[site]]
+name = "GetSuperUniqueIndex"
+kind = "func"
+rva = 0x38e3d0
+features = ["monsters"]
+cover = 92
+
+[[site]]
+name = "MonsterRankWitness"
+kind = "site"
+rva = 0x51f280
+features = ["monsters"]
+cover = 27
+
+[[site]]
+name = "RenderAutomapUnit"
+kind = "func"
+rva = 0xd76e0
+features = ["automap_pass"]
+cover = 32
+own_patch = 5
+note = "MapSense hooks it (automap_visibility.cpp) or routes through a loot filter's hook (automap_hook_bridge.cpp): func, so another plugin's hook at the entry is accepted; the loader checks the original bytes when MapSense installs its own"
+
+[[site]]
+name = "GetUnitStat"
+kind = "func"
+rva = 0x2f5020
+features = ["monsters"]
+cover = 64
+note = "the loader's jmp [slot] into D2RCore at the entry is accepted"
+
+[[site]]
+name = "GetUnitAlignment"
+kind = "func"
+rva = 0x2f4190
+features = ["monsters"]
+cover = 64
+note = "the loader's jmp [slot] into D2RCore at the entry is accepted"
+
+[[site]]
+name = "MissileUnitTypeWitness"
+kind = "site"
+rva = 0x3f21e0
+features = ["missiles"]
+cover = 32
+
+[[site]]
+name = "GetObjectRuntimeFlagsC8"
+kind = "func"
+rva = 0x4903d0
+features = ["poi"]
+cover = 59
+
+[[site]]
+name = "ObjectInteractGetter"
+kind = "callee"
+rva = 0x34ad40
+features = ["poi"]
+cover = 72
+ignore = [62, 8]
+note = "bytes +62..+70 may hold another plugin's split-byte relay jump: native_object_interact_contract.hpp checks them"
+
+[[site]]
+name = "ObjectInteractSetter"
+kind = "callee"
+rva = 0x34e9d0
+features = ["poi"]
+cover = 84
+ignore = [74, 8]
+note = "bytes +74..+82 may hold another plugin's split-byte relay jump: native_object_interact_contract.hpp checks them"
+
+[[site]]
+name = "InitLevel"
+kind = "hook"
+rva = 0x3271c0
+features = ["level_view"]
+cover = 32
+own_patch = 5
+
+[[site]]
+name = "GetLevel"
+kind = "func"
+rva = 0x3267c0
+features = ["level_view", "navigation"]
+cover = 48
+note = "also the level-list layout witness of navigation_resolver.cpp"
+
+[[site]]
+name = "CreateActiveRoom"
+kind = "func"
+rva = 0x3289a0
+features = ["rooms"]
+cover = 32
+
+[[site]]
+name = "PrepareRoomWitness"
+kind = "site"
+rva = 0x3289b3
+features = ["rooms"]
+cover = 59
+
+[[site]]
+name = "DrlgRoomActiveRoomWitness"
+kind = "site"
+rva = 0x3289ee
+features = ["collision_probe", "navigation"]
+cover = 24
+
+[[site]]
+name = "BuildRoomPipelineWitness"
+kind = "site"
+rva = 0x328fdf
+features = ["rooms"]
+cover = 76
+
+[[site]]
+name = "BuildNearRoomLinks"
+kind = "func"
+rva = 0x3608a0
+features = ["rooms"]
+cover = 31
+
+[[site]]
+name = "AddPresetUnits"
+kind = "func"
+rva = 0x3de0e0
+features = ["rooms"]
+cover = 30
+
+[[site]]
+name = "InitializeStaticRoom"
+kind = "func"
+rva = 0x3f38d0
+features = ["rooms"]
+cover = 31
+
+[[site]]
+name = "AddStaticRoomTiles"
+kind = "func"
+rva = 0x3f3930
+features = ["rooms"]
+cover = 43
+
+[[site]]
+name = "LoadRoomTileLibraries"
+kind = "func"
+rva = 0x3f3970
+features = ["rooms"]
+cover = 32
+
+[[site]]
+name = "ReleaseStaticRoom"
+kind = "func"
+rva = 0x3f3aa0
+features = ["rooms"]
+cover = 32
+
+[[site]]
+name = "ReleaseStaticRoomWitness"
+kind = "site"
+rva = 0x3f3adc
+features = ["rooms"]
+cover = 43
+
+[[site]]
+name = "StandardAutomapCallback"
+kind = "func"
+rva = 0xd2240
+features = ["level_view"]
+cover = 32
+
+[[site]]
+name = "StandardAutomapLayerWitness"
+kind = "site"
+rva = 0xd22a5
+features = ["level_view"]
+cover = 31
+
+[[site]]
+name = "GetLevelDefRecord"
+kind = "func"
+rva = 0x32c200
+features = ["atlas"]
+cover = 32
+
+[[site]]
+name = "GetOrCreateAutomapLayerWitness"
+kind = "site"
+rva = 0xd5360
+features = ["atlas"]
+cover = 32
+
+[[site]]
+name = "AutomapLayerTreeLayoutWitness"
+kind = "site"
+rva = 0xd53a5
+features = ["atlas"]
+cover = 45
+
+[[site]]
+name = "CurrentAutomapLayerOwnerWitness"
+kind = "site"
+rva = 0xd541e
+features = ["atlas"]
+cover = 32
+
+[[site]]
+name = "CurrentAutomapLayerOwner"
+kind = "data"
+rva = 0x2a2cf68
+features = ["atlas"]
+
+[[site]]
+name = "InsertAutomapCell"
+kind = "func"
+rva = 0xd1460
+features = ["atlas"]
+cover = 32
+
+[[site]]
+name = "FindAutomapCell"
+kind = "func"
+rva = 0xd4b70
+features = ["atlas"]
+cover = 32
+
+[[site]]
+name = "AutomapSerializerLimitWitness"
+kind = "site"
+rva = 0xd7e3f
+features = ["atlas"]
+alternatives = ["0fb74e086603c90fbfc941890f", "33c98b560803d20f43ca41890f"]
+note = "vanilla, or RuffnecKk's fixed (wide) byte count"
+
+[[site]]
+name = "ClientDrlgDifficultyWitness"
+kind = "site"
+rva = 0x32766a
+features = ["level_view"]
+cover = 59
+
+[[site]]
+name = "CollisionGridGetter"
+kind = "callee"
+rva = 0x2efb30
+features = ["collision_probe", "navigation"]
+
+[[site]]
+name = "ActiveRoomCoordinates"
+kind = "callee"
+rva = 0x2efb40
+features = ["collision_probe"]
+
+[[site]]
+name = "FloorTilesAccessor"
+kind = "func"
+rva = 0x2efb70
+features = ["collision_probe"]
+cover = 116
+
+[[site]]
+name = "RoofTilesAccessor"
+kind = "func"
+rva = 0x2efd30
+features = ["collision_probe"]
+cover = 82
+
+[[site]]
+name = "ActiveRoomNeighbours"
+kind = "callee"
+rva = 0x2efde0
+features = ["collision_probe"]
+
+[[site]]
+name = "WallTilesAccessor"
+kind = "func"
+rva = 0x2efdf0
+features = ["collision_probe"]
+cover = 81
+
+[[site]]
+name = "CollisionGridSetter"
+kind = "callee"
+rva = 0x2f0540
+features = ["collision_probe"]
+
+[[site]]
+name = "ActiveRoomCloneSizeWitness"
+kind = "site"
+rva = 0x2ef36e
+features = ["collision_probe"]
+cover = 41
+
+[[site]]
+name = "CollisionFreeGrid"
+kind = "func"
+rva = 0x363a10
+features = ["collision_probe"]
+cover = 121
+
+[[site]]
+name = "CollisionAllocateGrid"
+kind = "func"
+rva = 0x363a90
+features = ["collision_probe"]
+cover = 467
+
+[[site]]
+name = "CollisionStampTiles"
+kind = "func"
+rva = 0x365520
+features = ["collision_probe"]
+cover = 589
+
+[[site]]
+name = "CollisionGridLayoutWitness"
+kind = "site"
+rva = 0x36697b
+features = ["collision_probe", "navigation"]
+cover = 43
+
+[[site]]
+name = "CollisionGridHeightWitness"
+kind = "site"
+rva = 0x3669e6
+features = ["collision_probe", "navigation"]
+cover = 15
+
+[[site]]
+name = "PlayerPathMaskWitness"
+kind = "site"
+rva = 0x2ef8f9
+features = ["navigation"]
+cover = 61
+
+[[site]]
+name = "StaffTombLevelIdThunk"
+kind = "callee"
+rva = 0x2efe90
+features = ["navigation"]
+note = "test rcx,rcx; je; mov rcx,[rcx+70h]; jmp GetHoradricStaffTombLevelId"
+
+[[site]]
+name = "GetHoradricStaffTombLevelId"
+kind = "callee"
+rva = 0x326a70
+features = ["navigation"]
+through = "StaffTombLevelIdThunk"
+through_at = 0x2efe99
+note = "the game reaches it only through the thunk's tail jump"
+
+[[site]]
+name = "GetQuestState"
+kind = "func"
+rva = 0x325c50
+features = ["navigation"]
+cover = 32
+
+[[site]]
+name = "ClientQuestRecordPointer"
+kind = "data"
+rva = 0x2a48778
+features = ["navigation"]
+
+[[site]]
+name = "ClientQuestRecordWitness"
+kind = "site"
+rva = 0x114c20
+features = ["navigation"]
+cover = 21
+
+[[site]]
+name = "GetLevelVisCore"
+kind = "func"
+rva = 0x360800
+features = ["navigation"]
+cover = 31
+
+[[site]]
+name = "GetLevelVisNodeWitness"
+kind = "site"
+rva = 0x36083a
+features = ["navigation"]
+cover = 44
+
+[[site]]
+name = "GetLevelVisDynamicWitness"
+kind = "site"
+rva = 0x360866
+features = ["navigation"]
+cover = 20
+
+[[site]]
+name = "GetLevelVis"
+kind = "callee"
+rva = 0x360880
+features = ["navigation"]
+
+[[site]]
+name = "NearRoomLayoutWitness"
+kind = "site"
+rva = 0x3614c0
+features = ["navigation"]
+cover = 64
+
+[[site]]
+name = "NearRoomGeometryWitness"
+kind = "site"
+rva = 0x361530
+features = ["navigation"]
+cover = 68
+
+[[site]]
+name = "NearRoomSortWitness"
+kind = "site"
+rva = 0x3616a9
+features = ["navigation"]
+cover = 100
+
+[[site]]
+name = "OutdoorVisibilityFlagWitness"
+kind = "site"
+rva = 0x36177b
+features = ["navigation"]
+cover = 50
+
+[[site]]
+name = "OutdoorVisibilityGeometryWitness"
+kind = "site"
+rva = 0x3617b3
+features = ["navigation"]
+cover = 66
+
+[[site]]
+name = "GetObjectsTxtRecordCount"
+kind = "callee"
+rva = 0x38fc70
+features = ["navigation"]
+
+[[site]]
+name = "GetObjectsTxtRecord"
+kind = "func"
+rva = 0x38fd00
+features = ["navigation"]
+cover = 36
+
+[[site]]
+name = "RoomTileLayoutWitness"
+kind = "site"
+rva = 0x3da910
+features = ["navigation"]
+cover = 88
+
+[[site]]
+name = "RoomTileDestinationLayoutWitness"
+kind = "site"
+rva = 0x3da9fb
+features = ["navigation"]
+cover = 15
+
+[[site]]
+name = "GetLevelWarp"
+kind = "func"
+rva = 0x3daad0
+features = ["navigation"]
+cover = 40
+
+[[site]]
+name = "GetLevelWarpNodeWitness"
+kind = "site"
+rva = 0x3dab1d
+features = ["navigation"]
+cover = 28
+
+[[site]]
+name = "GetLevelWarpDynamicWitness"
+kind = "site"
+rva = 0x3dab4e
+features = ["navigation"]
+cover = 6
+
+[[site]]
+name = "FindWaypointRoomAndCoordinates"
+kind = "func"
+rva = 0x3dad90
+features = ["navigation"]
+cover = 24
+
+[[site]]
+name = "WaypointLayoutWitness"
+kind = "site"
+rva = 0x3dadec
+features = ["navigation"]
+cover = 112
+
+[[site]]
+name = "SuperUniquePresetEncodingWitness"
+kind = "site"
+rva = 0x3e02c5
+features = ["navigation"]
+cover = 105
+
+[[site]]
+name = "MonasteryAnchorWitness"
+kind = "site"
+rva = 0x3ffb60
+features = ["navigation"]
+cover = 60
+
+[[site]]
+name = "UiStateTable"
+kind = "data"
+rva = 0x2a2ada0
+features = ["ui_state"]
+
+[[site]]
+name = "CloseUiStateWriteWitness"
+kind = "site"
+rva = 0xc7df1
+features = ["ui_state"]
+cover = 19
+
+[[site]]
+name = "OpenUiStateReadWitness"
+kind = "site"
+rva = 0xcd7fb
+features = ["ui_state"]
+cover = 9
+
+[[site]]
+name = "ToggleUiStateReadWitness"
+kind = "site"
+rva = 0xcde3c
+features = ["ui_state"]
+cover = 9
+
+[[site]]
+name = "FindTopLevelPanel"
+kind = "callee"
+rva = 0x846170
+features = ["ui_state"]
+
+[[site]]
+name = "DrlgSeedInitializationWitness"
+kind = "site"
+rva = 0x326e89
+features = ["seed_selector"]
+cover = 129
+own_patch = [21, 15]
+note = "MapSense's hook stands at +21 (15 bytes)"
+
+[[site]]
+name = "SavedSeedCopyAWitness"
+kind = "site"
+rva = 0x4210ba
+features = ["seed_selector"]
+cover = 23
+own_patch = [17, 6]
+note = "MapSense's hook stands at +17 (6 bytes)"
+
+[[site]]
+name = "GameSeedIngress"
+kind = "site"
+rva = 0x48aadb
+features = ["seed_selector"]
+cover = 18
+own_patch = 18
+note = "MapSense hooks it (18 bytes)"
+
+[[site]]
+name = "SavedSeedCopyBWitness"
+kind = "site"
+rva = 0x532432
+features = ["seed_selector"]
+cover = 23
+own_patch = [17, 6]
+note = "MapSense's hook stands at +17 (6 bytes)"
+
+[[site]]
+name = "SavedSeedCopyCWitness"
+kind = "site"
+rva = 0x532b63
+features = ["seed_selector"]
+cover = 23
+own_patch = [17, 6]
+note = "MapSense's hook stands at +17 (6 bytes)"
+
+[[site]]
+name = "FileClose"
+kind = "callee"
+rva = 0x9ffe50
+features = ["dropdown_art"]
+note = "a jmp thunk"
+
+[[site]]
+name = "FileSize"
+kind = "callee"
+rva = 0xa00050
+features = ["dropdown_art"]
+
+[[site]]
+name = "FileRead"
+kind = "func"
+rva = 0xa00ec0
+features = ["dropdown_art"]
+cover = 10
+
+[[site]]
+name = "FirstNegativeIndexGuardWitness"
+kind = "site"
+rva = 0x3e1c32
+features = ["sfilllocation"]
+cover = 19
+
+[[site]]
+name = "FirstNegativeIndexTailWitness"
+kind = "site"
+rva = 0x3e1d24
+features = ["sfilllocation"]
+cover = 18
+own_patch = [11, 5]
+note = "MapSense NOPs the call at +11"
+
+[[site]]
+name = "SecondNegativeIndexBranchWitness"
+kind = "site"
+rva = 0x3e1f1a
+features = ["sfilllocation"]
+cover = 27
+own_patch = [17, 5]
+note = "MapSense NOPs the call at +17"
+
+[[site]]
+name = "TooltipSelectedUnit"
+kind = "func"
+rva = 0xf1900
+features = ["item_tooltip"]
+cover = 340
+
+[[site]]
+name = "TooltipSelectedUnitClear"
+kind = "site"
+rva = 0xf15ec
+features = ["item_tooltip"]
+cover = 31
+
+[[site]]
+name = "TooltipBuild"
+kind = "func"
+rva = 0x2bd480
+features = ["item_tooltip"]
+cover = 32
+
+[[site]]
+name = "TooltipBuildCopy"
+kind = "site"
+rva = 0x2be488
+features = ["item_tooltip"]
+cover = 181
+
+[[site]]
+name = "TooltipCheckFlag"
+kind = "func"
+rva = 0x36e2d0
+features = ["item_tooltip"]
+cover = 32
+
+[[site]]
+name = "TooltipCheckFlagBody"
+kind = "site"
+rva = 0x36e2f0
+features = ["item_tooltip"]
+cover = 99
+
+[[site]]
+name = "TooltipGetAllocator"
+kind = "callee"
+rva = 0x12063c0
+features = ["item_tooltip"]
+cover = 24
+
+[[site]]
+name = "TooltipHitTest"
+kind = "hook"
+rva = 0x1517b30
+features = ["item_tooltip"]
+cover = 26
+own_patch = 5
+note = "MapSense hooks it"
+
+[[site]]
+name = "TooltipHitTestBody"
+kind = "site"
+rva = 0x1517b48
+features = ["item_tooltip"]
+cover = 122
+
+[[site]]
+name = "TooltipHitTestSelected"
+kind = "site"
+rva = 0x1517bc2
+features = ["item_tooltip"]
+cover = 34
+
+[[site]]
+name = "TooltipHitTestSelectedReturn"
+kind = "site"
+rva = 0x1517be8
+features = ["item_tooltip"]
+cover = 40
+
+# --- local map provider compatibility (local_provider_compat.hpp; the seed initializer it also
+#     checks is DrlgSeedInitializationWitness above)
+[[site]]
+name = "MoveGoldWitness"
+kind = "site"
+rva = 0x19329d
+features = ["local_provider"]
+cover = 60
+note = "the provider may redirect the call at +47 (its distance is left out of the compare)"
+
+[[site]]
+name = "MoveGoldOriginal"
+kind = "func"
+rva = 0xfe3b0
+features = ["local_provider"]
+note = "where the call at MoveGoldWitness+47 goes natively"

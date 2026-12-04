@@ -10,7 +10,7 @@
 // used, modified, and redistributed with permission obtained 2026-08-16.
 
 #include <MinHook.h>
-#include <CommCtrl.h>
+#include <commctrl.h>
 #include <d3d12.h>
 #include <dxgi1_4.h>
 #include <imgui.h>
@@ -58,6 +58,17 @@ struct FrameContext {
     D3D12_CPU_DESCRIPTOR_HANDLE descriptor{};
     std::uint64_t fenceValue{};
 };
+
+// Stage 2: the overlay records into a ring of command allocators that is two longer than the
+// swap chain, stepped once per submitted overlay frame. Dear ImGui's DX12 backend gets the same
+// frame count, so its per-frame vertex/index buffers rotate in lockstep with this ring. A slot is
+// reused only after its own fence completed; the present path never waits on the GPU. If the GPU
+// is that many overlay frames behind, the overlay is left out of that one frame and counted.
+struct OverlaySlot {
+    ComPtr<ID3D12CommandAllocator> allocator;
+    std::uint64_t fenceValue{};
+};
+constexpr UINT OverlayExtraSlots = 2U;
 
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, UINT);
 using ResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(
@@ -483,6 +494,12 @@ std::atomic<bool> TransientMinHookInstallFailureLogged{};
 std::atomic<bool> PermanentMinHookInstallFailureLogged{};
 std::atomic<bool> PermanentMinHookInstallFailure{};
 std::atomic<bool> MenuOpen{};
+// A pending warm request is consumed by the first Present that
+// passes the swap-chain checks; armed stays set so a ResizeBuffers reset rebuilds
+// the renderer on the next Present instead of on the next automap open.
+std::atomic<bool> WarmRequestPending{};
+std::atomic<bool> WarmInitArmed{};
+std::atomic<std::uint8_t> WarmRequestReason{};
 std::atomic<bool> AwaitingFirstBounds{};
 std::atomic<std::uint32_t> OwnedMouseButtons{};
 std::atomic<std::uint32_t> CanceledMouseButtons{};
@@ -509,6 +526,9 @@ std::atomic<std::uint64_t> ExactQueueBindings{};
 std::atomic<std::uint64_t> RendererInitAttempts{};
 std::atomic<std::uint64_t> RendererInitFailures{};
 std::atomic<std::uint64_t> RenderedFrames{};
+std::atomic<std::uint64_t> OverlayFramesSkipped{};
+std::vector<OverlaySlot> OverlaySlots;
+std::uint64_t OverlaySlotCursor{};
 std::atomic<std::uint32_t> LastInitFailureStage{};
 std::atomic<bool> HooksInstalledPublished{};
 std::atomic<bool> RendererInitializedPublished{};
@@ -1320,7 +1340,7 @@ private:
     if (MapSenseAutomapSpritePath.empty()) return false;
     try {
         std::ifstream input(
-            MapSenseAutomapSpritePath,
+            std::filesystem::path{MapSenseAutomapSpritePath},
             std::ios::binary | std::ios::ate);
         if (!input) return false;
         const auto size = input.tellg();
@@ -1719,8 +1739,11 @@ auto CALLBACK HostWindowSubclassProc(
     const std::uint32_t ownedBefore = OwnedMouseButtons.load(
         std::memory_order_acquire);
     const bool hasOwnedButton = ownedBefore != 0U;
-    const POINT point = MousePointFromMessage(window, message, lParam);
-    const bool insidePanel = PointInsidePublishedPanel(point);
+    // Only an open menu has a panel to hit; asking for the cursor position on
+    // every other message is a display-server round trip under Wine.
+    const bool insidePanel = MenuOpen.load(std::memory_order_acquire)
+        && PointInsidePublishedPanel(
+            MousePointFromMessage(window, message, lParam));
 
     const std::uint32_t buttonBit = ButtonBitFromMessage(message, wParam);
     const std::uint32_t canceledBefore = CanceledMouseButtons.load(
@@ -2060,6 +2083,8 @@ void ResetRendererStateLocked(bool clearInputSubclassState = true) noexcept {
     PublishedGameWindow.store(nullptr, std::memory_order_release);
     ActiveSwapChain = nullptr;
     Frames.clear();
+    OverlaySlots.clear();
+    OverlaySlotCursor = 0U;
     CommandList.Reset();
     RtvHeap.Reset();
     SrvHeap.Reset();
@@ -2547,11 +2572,63 @@ auto STDMETHODCALLTYPE HookCreateSwapChainForComposition(
     return result;
 }
 
+// FNV-1a over the atlas as 64-bit words (the RGBA size is a
+// multiple of 4 bytes; a 4-byte tail is folded in last). Identical atlases give
+// identical values, so the log shows that a warm build matches the old one.
+[[nodiscard]] auto HashFontAtlasPixels(
+        const unsigned char* pixels, std::size_t size) noexcept -> std::uint64_t {
+    std::uint64_t hash = 0xcbf29ce484222325ULL;
+    std::size_t offset = 0U;
+    for (; offset + sizeof(std::uint64_t) <= size; offset += sizeof(std::uint64_t)) {
+        std::uint64_t word{};
+        std::memcpy(&word, pixels + offset, sizeof(word));
+        hash = (hash ^ word) * 0x100000001b3ULL;
+    }
+    for (; offset < size; ++offset)
+        hash = (hash ^ pixels[offset]) * 0x100000001b3ULL;
+    return hash;
+}
+
+void LogRendererInitTiming(
+        const char* trigger,
+        std::chrono::steady_clock::time_point started) noexcept {
+    const auto elapsedMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - started).count();
+    const auto& atlas = *ImGui::GetIO().Fonts;
+    int glyphs = 0;
+    for (const auto* font : atlas.Fonts) glyphs += font->Glyphs.Size;
+    const auto bytes = atlas.TexPixelsRGBA32 == nullptr ? std::size_t{0}
+        : static_cast<std::size_t>(atlas.TexWidth)
+            * static_cast<std::size_t>(atlas.TexHeight) * 4U;
+    const auto hash = bytes == 0U ? 0ULL
+        : HashFontAtlasPixels(reinterpret_cast<const unsigned char*>(
+            atlas.TexPixelsRGBA32), bytes);
+    char message[256]{};
+    const int written = std::snprintf(message, sizeof(message),
+        "MapSense: renderer initialization took %.1f ms (trigger=%s); font atlas %dx%d, %d fonts, %d glyphs, rgba-fnv64=%016llX.",
+        elapsedMs, trigger != nullptr ? trigger : "unknown",
+        atlas.TexWidth, atlas.TexHeight, atlas.Fonts.Size, glyphs,
+        static_cast<unsigned long long>(hash));
+    if (written > 0) LogInfo(message);
+}
+
+[[nodiscard]] constexpr auto WarmInitTriggerName(std::uint8_t reason) noexcept
+        -> const char* {
+    switch (static_cast<D3D12ImGuiWarmInitReason>(reason)) {
+        case D3D12ImGuiWarmInitReason::GameJoined: return "warm-game-joined";
+        case D3D12ImGuiWarmInitReason::LanguageReady: return "warm-language-ready";
+        case D3D12ImGuiWarmInitReason::ResizeBuffers: return "warm-resize-buffers";
+    }
+    return "warm";
+}
+
 auto InitializeRenderer(
     IDXGISwapChain3* swapChain,
     const std::array<ExternalClientEntry, MaximumExternalClients>&
-        externalClients) noexcept -> bool {
+        externalClients,
+    const char* trigger) noexcept -> bool {
     RendererInitAttempts.fetch_add(1, std::memory_order_relaxed);
+    const auto initStarted = std::chrono::steady_clock::now();
     try {
         ComPtr<ID3D12Device> swapChainDevice;
         if (!swapChain
@@ -2659,6 +2736,19 @@ auto InitializeRenderer(
                 frame.renderTarget.Get(), nullptr, descriptor);
             descriptor.ptr += descriptorSize;
         }
+        OverlaySlots.clear();
+        OverlaySlots.resize(swapDesc.BufferCount + OverlayExtraSlots);
+        OverlaySlotCursor = 0U;
+        for (auto& slot : OverlaySlots) {
+            if (FAILED(device->CreateCommandAllocator(
+                    D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    IID_PPV_ARGS(&slot.allocator)))) {
+                return FailRendererInitialization(
+                    6,
+                    "MapSense: renderer initialization failed at command allocator creation.");
+            }
+            GpuDiagnostics::NameObject(slot.allocator.Get(), L"RuffnecKk MapSense overlay allocator");
+        }
         const auto backBufferDesc = Frames.front().renderTarget->GetDesc();
         const auto menuScale = ComputeMapSenseMenuScale(backBufferDesc.Height);
 
@@ -2746,7 +2836,7 @@ auto InitializeRenderer(
         NotifyContextCreatedLocked(externalClients);
         if (!ImGui_ImplDX12_Init(
                 device.Get(),
-                swapDesc.BufferCount,
+                static_cast<int>(OverlaySlots.size()),
                 BackBufferFormat,
                 SrvHeap.Get(),
                 SrvHeap->GetCPUDescriptorHandleForHeapStart(),
@@ -2817,6 +2907,7 @@ auto InitializeRenderer(
             MapSenseMenuFontCount);
         if (menuScaleWritten > 0) LogInfo(menuScaleMessage.data());
         LogInfo("MapSense: in-frame D3D12/ImGui host initialized on D2R's window.");
+        LogRendererInitTiming(trigger, initStarted);
         return true;
     }
     catch (...) {
@@ -2873,17 +2964,25 @@ auto RenderPanelFrame(
     const UINT frameIndex = swapChain->GetCurrentBackBufferIndex();
     if (frameIndex >= Frames.size()) return false;
     auto& frame = Frames[frameIndex];
-    // Each allocator belongs to one swap-chain back buffer. Do not begin a new
-    // recording pass until the GPU has completed the preceding submission for
-    // that allocator; skipping this wait can race D2R's presentation path and
-    // produce transient visual corruption even when the overlay frame itself
-    // is omitted.
-    if (!WaitForFenceValueLocked(frame.fenceValue)) {
-        RendererPoisoned = true;
-        RendererInitializedPublished.store(false, std::memory_order_release);
-        LogWarning(
-            "MapSense: the current overlay frame did not reach its fence safely.");
-        return false;
+    if (OverlaySlots.empty()) return false;
+    auto& slot = OverlaySlots[OverlaySlotCursor % OverlaySlots.size()];
+    // Never begin a recording pass on an allocator (or reuse ImGui's frame
+    // buffers) before the GPU completed that slot's previous submission. The
+    // slot is OverlaySlots.size() overlay frames old, so it has completed
+    // unless the GPU is far behind; then this frame goes without the overlay
+    // instead of blocking D2R's present.
+    const auto completed = Fence ? Fence->GetCompletedValue() : 0U;
+    if (!Fence || completed == UINT64_MAX) {
+        if (!WaitForFenceValueLocked(slot.fenceValue)) {
+            RendererPoisoned = true;
+            RendererInitializedPublished.store(false, std::memory_order_release);
+            LogWarning(
+                "MapSense: the current overlay frame did not reach its fence safely.");
+            return false;
+        }
+    } else if (completed < slot.fenceValue) {
+        OverlayFramesSkipped.fetch_add(1U, std::memory_order_relaxed);
+        return true;
     }
 
     if (!EnsureMapSenseLanguageFontsLocked()) return false;
@@ -2900,8 +2999,22 @@ auto RenderPanelFrame(
     }
 
     ImGui_ImplDX12_NewFrame();
-    ImGui_ImplWin32_NewFrame();
     ImGuiIO& io = ImGui::GetIO();
+    if (MenuOpen.load(std::memory_order_acquire)
+        || OwnedMouseButtons.load(std::memory_order_acquire) != 0U
+        || HasExternalFrameClient(externalClients)) {
+        ImGui_ImplWin32_NewFrame();
+    } else {
+        // Nothing reads ImGui input while only MapSense's own map overlay
+        // draws. The backend's new-frame would ask for the cursor position
+        // every frame (no mouse messages are fed with the menu closed), a
+        // display-server round trip under Wine; only the display size is needed.
+        RECT clientRect{};
+        if (GameWindow != nullptr) GetClientRect(GameWindow, &clientRect);
+        io.DisplaySize = ImVec2(
+            static_cast<float>(clientRect.right - clientRect.left),
+            static_cast<float>(clientRect.bottom - clientRect.top));
+    }
     io.DeltaTime = deltaSeconds > 0.0F && deltaSeconds <= 0.1F
         ? deltaSeconds
         : (1.0F / 60.0F);
@@ -2946,7 +3059,7 @@ auto RenderPanelFrame(
         return true;
     }
 
-    HRESULT result = frame.allocator->Reset();
+    HRESULT result = slot.allocator->Reset();
     if (FAILED(result)) {
         RendererPoisoned = true;
         RendererInitializedPublished.store(false, std::memory_order_release);
@@ -2955,7 +3068,7 @@ auto RenderPanelFrame(
             "MapSense: GPU rendering disabled after command-allocator reset failed.");
         return false;
     }
-    result = CommandList->Reset(frame.allocator.Get(), nullptr);
+    result = CommandList->Reset(slot.allocator.Get(), nullptr);
     if (FAILED(result)) {
         RendererPoisoned = true;
         RendererInitializedPublished.store(false, std::memory_order_release);
@@ -3002,7 +3115,9 @@ auto RenderPanelFrame(
             "MapSense: GPU rendering disabled after command-queue signaling failed.");
         return false;
     }
+    slot.fenceValue = fenceValue;
     frame.fenceValue = fenceValue;
+    ++OverlaySlotCursor;
     RenderedFrames.fetch_add(1U, std::memory_order_relaxed);
     return true;
 }
@@ -3067,15 +3182,33 @@ auto STDMETHODCALLTYPE HookPresent(
                 || OwnedMouseButtons.load(std::memory_order_acquire) != 0U
                 || wantsOwnedOverlay
                 || hasExternalClient;
-            if (wantsFrame
+            const auto work = Detail::SelectPresentRendererWork(
+                wantsFrame,
+                WarmRequestPending.load(std::memory_order_acquire),
+                RendererInitialized);
+            if (work != Detail::PresentRendererWork::None
                 && (!RendererInitialized
                     || ActiveSwapChain == swapChain)
                 && SelectRealSwapChainCandidateLocked(swapChain)
                 && SelectExactSwapChainQueueLocked(swapChain)) {
-                if (!RendererInitialized) {
-                    InitializeRenderer(swapChain, externalClients);
+                if (work != Detail::PresentRendererWork::Frame) {
+                    // One attempt per request: a failed warm build is not
+                    // retried per Present; the on-demand path still applies.
+                    const auto reason = WarmRequestReason.load(
+                        std::memory_order_acquire);
+                    WarmRequestPending.store(false, std::memory_order_release);
+                    if (work == Detail::PresentRendererWork::WarmInitialize) {
+                        InitializeRenderer(swapChain, externalClients,
+                            WarmInitTriggerName(reason));
+                    } else {
+                        static_cast<void>(EnsureMapSenseLanguageFontsLocked());
+                    }
+                } else if (!RendererInitialized) {
+                    InitializeRenderer(swapChain, externalClients,
+                        "overlay-frame");
                 }
-                if (RendererInitialized) {
+                if (work == Detail::PresentRendererWork::Frame
+                    && RendererInitialized) {
                     if (!InputSubclassInstalled.load(
                             std::memory_order_acquire)
                         && !QueueInputSubclassInstallLocked()
@@ -3136,6 +3269,12 @@ auto STDMETHODCALLTYPE HookResizeBuffers(
         std::scoped_lock lock(HostMutex);
         if (RendererInitialized && ActiveSwapChain == swapChain)
             ResetRendererStateLocked();
+        if (WarmInitArmed.load(std::memory_order_acquire)) {
+            WarmRequestReason.store(static_cast<std::uint8_t>(
+                D3D12ImGuiWarmInitReason::ResizeBuffers),
+                std::memory_order_release);
+            WarmRequestPending.store(true, std::memory_order_release);
+        }
     }
     return original != nullptr
         ? original(
@@ -3884,6 +4023,13 @@ void ShutdownD3D12ImGuiHostAndNotifyClients() noexcept {
     }
 }
 
+void RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason reason) noexcept {
+    WarmInitArmed.store(true, std::memory_order_release);
+    WarmRequestReason.store(static_cast<std::uint8_t>(reason),
+        std::memory_order_release);
+    WarmRequestPending.store(true, std::memory_order_release);
+}
+
 void ToggleD3D12ImGuiMenu() noexcept {
     std::scoped_lock lock(HostMutex);
     bool wasOpen = MenuOpen.load(std::memory_order_acquire);
@@ -3941,6 +4087,7 @@ auto GetD3D12ImGuiHostStatus() noexcept -> D3D12ImGuiHostStatus {
         .rendererInitFailures = RendererInitFailures.load(
             std::memory_order_relaxed),
         .renderedFrames = RenderedFrames.load(std::memory_order_relaxed),
+        .overlayFramesSkipped = OverlayFramesSkipped.load(std::memory_order_relaxed),
         .lastInitFailureStage = LastInitFailureStage.load(
             std::memory_order_relaxed),
         .configured = ConfiguredPublished.load(std::memory_order_acquire),

@@ -1,10 +1,11 @@
 #include "process_lifetime_worker.hpp"
 #include "gps_route_provider.hpp"
+#include "gps_route_serve_client.hpp"
 #include "navigation_engine.hpp"
 
 #include <D2RLPlugin/api.h>
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -63,6 +64,10 @@ std::vector<GpsRouteProviderPath> Published{};
 std::filesystem::path HelperPath;
 std::filesystem::path OutputRoot;
 HANDLE ActiveChildProcess{};
+// Stage 3/4: one long-lived `serve` helper per session, shared with the label provider
+// (RouteServe::SharedClient); the one-shot helper below (RunRouteHelper) remains the fallback.
+HANDLE ServeStopEvent{};
+bool ServeClientAcquired{};
 
 class UniqueHandle final {
 public:
@@ -293,9 +298,11 @@ void FingerprintBytes(
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION processInfo{};
+    // The player waits on this route, and a timeout is not retried until the
+    // destinations change. Below Normal let a busy PC starve the helper (#417).
     if (!CreateProcessW(
             HelperPath.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr,
+            CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS, nullptr,
             HelperPath.parent_path().c_str(), &startup, &processInfo)) {
         artifactPath.clear();
         return false;
@@ -346,6 +353,24 @@ void FingerprintBytes(
     }
 }
 
+[[nodiscard]] auto MakeServeRequest(const GpsRouteProviderRequest& request) -> RouteServe::RouteRequest {
+    const auto& identity = request.identity.artifact;
+    RouteServe::RouteRequest serve{};
+    serve.seed = identity.seed;
+    serve.difficulty = identity.difficulty;
+    serve.levelId = identity.levelId;
+    serve.fromX = identity.fromSubtileX;
+    serve.fromY = identity.fromSubtileY;
+    serve.toX = identity.toSubtileX;
+    serve.toY = identity.toSubtileY;
+    serve.teleport = identity.mode != GpsRouteMode::Walk;
+    serve.follow = true;
+    serve.fingerprint = identity.dataFingerprint;
+    serve.excelRoots.assign(request.excelRoots.begin(), request.excelRoots.end());
+    serve.tileRoots.assign(request.tileRoots.begin(), request.tileRoots.end());
+    return serve;
+}
+
 void WorkerMain() noexcept {
     (void)SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     for (;;) {
@@ -377,15 +402,49 @@ void WorkerMain() noexcept {
         std::vector<std::uint8_t> bytes;
         GpsRouteArtifact artifact{};
         std::uint64_t inputFingerprint{};
-        const bool fingerprintReady = ComputeGpsRouteInputFingerprint(
+        const bool fingerprintReady = CachedGpsRouteInputFingerprint(
             request.excelRoots, inputFingerprint);
         if (fingerprintReady) {
             request.identity.artifact.dataFingerprint = inputFingerprint;
         }
         DWORD helperExitCode{STILL_ACTIVE};
-        const bool invoked = fingerprintReady
-            && RunRouteHelper(request, artifactPath, helperExitCode);
-        const bool artifactRead = invoked && ReadArtifact(artifactPath, bytes);
+        bool invoked{};
+        bool artifactRead{};
+        std::string serveStage;
+        if (fingerprintReady) {
+            RouteServe::Result served{};
+            try {
+                served = RouteServe::SharedClient().Route(
+                    MakeServeRequest(request), RouteTimeoutMilliseconds, ServeStopEvent);
+            } catch (...) {
+                served.outcome = RouteServe::Outcome::RouteFailed;
+                served.stage = "serve-request";
+            }
+            switch (served.outcome) {
+            case RouteServe::Outcome::Route:
+                invoked = true;
+                artifactRead = true;
+                bytes = std::move(served.bytes);
+                break;
+            case RouteServe::Outcome::Stopped:
+                continue;
+            case RouteServe::Outcome::RouteFailed:
+            case RouteServe::Outcome::HelperFailed:
+            case RouteServe::Outcome::Busy:
+            case RouteServe::Outcome::Cancelled:  // routes carry no cancel event
+                try {
+                    serveStage = served.text.empty()
+                        ? std::string(served.stage)
+                        : std::string(served.stage) + ":" + served.text.substr(0U, 64U);
+                } catch (...) {
+                }
+                break;
+            case RouteServe::Outcome::Unavailable:
+                invoked = RunRouteHelper(request, artifactPath, helperExitCode);
+                artifactRead = invoked && ReadArtifact(artifactPath, bytes);
+                break;
+            }
+        }
         const bool artifactParsed = artifactRead
             && ParseGpsRouteArtifact(bytes, request.identity.artifact, artifact);
         const bool valid = artifactParsed;
@@ -407,6 +466,7 @@ void WorkerMain() noexcept {
                     char detail[512]{};
                     const auto& identity = request.identity.artifact;
                     const char* stage = !fingerprintReady ? "fingerprint"
+                        : !serveStage.empty() ? serveStage.c_str()
                         : !invoked ? "helper-process"
                         : !artifactRead ? "artifact-read" : "artifact-parse";
                     std::snprintf(
@@ -526,6 +586,101 @@ auto ComputeGpsRouteInputFingerprint(
     }
 }
 
+namespace {
+
+// One stat per candidate table file (no open or read) decides whether the last fingerprint still
+// applies. GetFileAttributesExW reports size and last-write time in one call; under Wine it does
+// not open the file. Any doubt (an error other than "not found", or a directory where a table is
+// expected) falls back to the full computation, so the value is always the one
+// ComputeGpsRouteInputFingerprint gives for the same files.
+struct FingerprintTableStamp final {
+    std::int32_t rootIndex{-1};
+    std::uint64_t size{};
+    std::uint64_t lastWrite{};
+    auto operator==(const FingerprintTableStamp&) const noexcept -> bool = default;
+};
+
+struct FingerprintCacheEntry final {
+    std::vector<std::filesystem::path> roots;
+    std::array<FingerprintTableStamp, InputTableNames.size()> stamps{};
+    std::uint64_t fingerprint{};
+    bool valid{};
+};
+
+std::mutex FingerprintCacheMutex;
+FingerprintCacheEntry FingerprintCache{};
+std::atomic_uint64_t FingerprintCacheHits{};
+std::atomic_uint64_t FingerprintCacheMisses{};
+
+[[nodiscard]] auto StampInputTables(
+        std::span<const std::filesystem::path> excelRoots,
+        std::array<FingerprintTableStamp, InputTableNames.size()>& stamps) noexcept -> bool {
+    try {
+        for (std::size_t table = 0U; table < InputTableNames.size(); ++table) {
+            stamps[table] = {};
+            for (std::size_t root = 0U; root < excelRoots.size(); ++root) {
+                const auto path = excelRoots[root] / std::string{InputTableNames[table]};
+                WIN32_FILE_ATTRIBUTE_DATA data{};
+                if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) {
+                    const auto error = GetLastError();
+                    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) continue;
+                    return false;
+                }
+                if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0U) return false;
+                stamps[table] = {
+                    .rootIndex = static_cast<std::int32_t>(root),
+                    .size = (static_cast<std::uint64_t>(data.nFileSizeHigh) << 32U)
+                        | data.nFileSizeLow,
+                    .lastWrite = (static_cast<std::uint64_t>(data.ftLastWriteTime.dwHighDateTime) << 32U)
+                        | data.ftLastWriteTime.dwLowDateTime,
+                };
+                break;
+            }
+        }
+        return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+} // namespace
+
+auto CachedGpsRouteInputFingerprint(
+        std::span<const std::filesystem::path> excelRoots,
+        std::uint64_t& fingerprint) noexcept -> bool {
+    std::array<FingerprintTableStamp, InputTableNames.size()> stamps{};
+    const bool stamped = StampInputTables(excelRoots, stamps);
+    if (stamped) {
+        std::scoped_lock lock(FingerprintCacheMutex);
+        if (FingerprintCache.valid && FingerprintCache.stamps == stamps
+            && std::equal(FingerprintCache.roots.begin(), FingerprintCache.roots.end(),
+                excelRoots.begin(), excelRoots.end())) {
+            fingerprint = FingerprintCache.fingerprint;
+            FingerprintCacheHits.fetch_add(1U, std::memory_order_relaxed);
+            return true;
+        }
+    }
+    FingerprintCacheMisses.fetch_add(1U, std::memory_order_relaxed);
+    if (!ComputeGpsRouteInputFingerprint(excelRoots, fingerprint)) return false;
+    if (!stamped) return true;
+    try {
+        std::scoped_lock lock(FingerprintCacheMutex);
+        FingerprintCache.roots.assign(excelRoots.begin(), excelRoots.end());
+        FingerprintCache.stamps = stamps;
+        FingerprintCache.fingerprint = fingerprint;
+        FingerprintCache.valid = true;
+    } catch (...) {
+        std::scoped_lock lock(FingerprintCacheMutex);
+        FingerprintCache.valid = false;
+    }
+    return true;
+}
+
+auto GpsRouteInputFingerprintCacheCounters() noexcept -> std::pair<std::uint64_t, std::uint64_t> {
+    return {FingerprintCacheHits.load(std::memory_order_relaxed),
+        FingerprintCacheMisses.load(std::memory_order_relaxed)};
+}
+
 auto InitializeGpsRouteProvider(
         const D2RL::PluginContext* context) noexcept -> bool {
     if (!D2RL::HasContext(context)) return false;
@@ -551,6 +706,18 @@ auto InitializeGpsRouteProvider(
         Failed.clear();
         Published.clear();
         ActiveChildProcess = nullptr;
+        if (ServeStopEvent == nullptr) {
+            ServeStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+        }
+        if (ServeStopEvent != nullptr) ResetEvent(ServeStopEvent);
+        RouteServe::AcquireSharedClient(HelperPath,
+            [](bool warning, const std::string& message) {
+                const auto* const context = Context;
+                if (context == nullptr) return;
+                if (warning) context->LogWarn(message.c_str());
+                else context->LogInfo(message.c_str());
+            });
+        ServeClientAcquired = true;
         Worker.Start(WorkerMain);
         Active.store(true, std::memory_order_release);
     } catch (...) {
@@ -572,8 +739,12 @@ void ShutdownGpsRouteProvider() noexcept {
         Published.clear();
         CancelActiveChildLocked();
     }
+    if (ServeStopEvent != nullptr) SetEvent(ServeStopEvent);
     StateCondition.notify_all();
     if (Worker.joinable()) Worker.join();
+    // The worker has stopped: release the shared helper (the last user shuts it down).
+    if (ServeClientAcquired) RouteServe::ReleaseSharedClient(1'000U);
+    ServeClientAcquired = false;
     {
         std::scoped_lock lock(StateMutex);
         StopRequested = false;

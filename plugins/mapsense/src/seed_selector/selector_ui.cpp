@@ -13,6 +13,8 @@
 #include "map_seed_selector.hpp"
 #include "native_dropdown_art.hpp"
 #include "add_seed_button_sprite.hpp"
+#include "dropdown_hit_test.hpp"
+#include "../d3d12_imgui_host.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -330,6 +332,11 @@ std::atomic_bool PanelSyncPending{};
 std::atomic_bool DropdownSyncPending{};
 std::atomic_bool DropdownExpanded{};
 std::atomic_bool DropdownScreenRectValid{};
+// The loader's getWidgetScreenRect answers in the game window's
+// client pixels, the legacy mapping in desktop pixels. A mouse hook point is in
+// desktop pixels and has to be converted for the former (DropdownHitPoint).
+std::atomic_bool DropdownRectInClientSpace{};
+std::atomic_bool DropdownWindowWarningLogged{};
 std::atomic<float> DropdownScreenRectX{};
 std::atomic<float> DropdownScreenRectY{};
 std::atomic<float> DropdownScreenRectWidth{};
@@ -738,6 +745,7 @@ void SchedulePickerAction(int action) noexcept {
 
 constexpr UINT AddSeedLoadFieldMessage = WM_APP + 74;
 constexpr UINT AddSeedShutdownMessage = WM_APP + 75;
+constexpr UINT AddSeedMouseHookMessage = WM_APP + 76;
 
 HWND AddSeedEdit{};
 HHOOK AddSeedKeyboardHook{};
@@ -747,6 +755,7 @@ std::atomic<DWORD> AddSeedKeyboardThreadId{};
 std::atomic_bool AddSeedKeyboardReady{};
 std::atomic_bool AddSeedKeyboardFailed{};
 std::atomic_bool AddSeedMouseFailed{};
+std::atomic_bool AddSeedMouseHookWanted{true};
 std::array<bool, 256> AddSeedForwardedKeys{};
 std::array<bool, 256> AddSeedConsumedKeys{};
 LRESULT CALLBACK AddSeedMouseProc(int code, WPARAM message,
@@ -1310,6 +1319,7 @@ void CacheSeedDropdownScreenRect(
                 MapSeedSelector::WidgetServiceGetWidgetScreenRectFieldEnd)
             && WidgetService->getWidgetScreenRect != nullptr) {
         MapSeedSelector::ScreenRect screenRect{};
+        DropdownRectInClientSpace.store(true, std::memory_order_release);
         if (WidgetService->getWidgetScreenRect(context, dropdown,
                     &screenRect) == D2RL::Widgets::Result::Success
                 && publishRect(screenRect.x, screenRect.y,
@@ -1363,6 +1373,7 @@ void CacheSeedDropdownScreenRect(
         + static_cast<float>(panelY + localRect.y) * uiScale;
     const float screenWidth = static_cast<float>(localRect.width) * uiScale;
     const float screenHeight = static_cast<float>(localRect.height) * uiScale;
+    DropdownRectInClientSpace.store(false, std::memory_order_release);
     if (!publishRect(screenX, screenY, screenWidth, screenHeight)) return;
 
     if (!LegacyScreenRectMappingLogged.exchange(true,
@@ -1377,40 +1388,81 @@ void CacheSeedDropdownScreenRect(
     }
 }
 
+// The point must be in the cached rectangle's coordinate space; a mouse hook
+// point goes through DropdownHitPoint first.
 auto DropdownEntryAtScreenPoint(LONG x, LONG y,
         std::size_t& seedIndex) noexcept -> bool {
     seedIndex = static_cast<std::size_t>(-1);
     if (!DropdownScreenRectValid.load(std::memory_order_acquire)) return false;
-    const auto rectX = DropdownScreenRectX.load(std::memory_order_relaxed);
-    const auto rectY = DropdownScreenRectY.load(std::memory_order_relaxed);
-    const auto rectWidth = DropdownScreenRectWidth.load(std::memory_order_relaxed);
-    const auto rectHeight = DropdownScreenRectHeight.load(std::memory_order_relaxed);
-    const auto optionCount = MapSeedSelector::GetSeedEntryCount() + 1;
-    if (optionCount == 0 || rectWidth <= 0.0F || rectHeight <= 0.0F) {
+    const MapSeedSelector::DropdownHitGeometry geometry{
+        .controlX = DropdownScreenRectX.load(std::memory_order_relaxed),
+        .controlY = DropdownScreenRectY.load(std::memory_order_relaxed),
+        .controlWidth = DropdownScreenRectWidth.load(
+            std::memory_order_relaxed),
+        .controlHeight = DropdownScreenRectHeight.load(
+            std::memory_order_relaxed),
+        .rowHeightUnits = MapSeedSelector::GetDropdownRowHeight(),
+        .controlHeightUnits = MapSeedSelector::GetDropdownControlHeight(),
+        .optionCount = MapSeedSelector::GetSeedEntryCount() + 1,
+        .expandedAbove = MapSeedSelector::IsDropdownExpandedAbove(),
+    };
+    std::size_t optionIndex{};
+    if (!MapSeedSelector::DropdownOptionAtPoint(geometry,
+            static_cast<float>(x), static_cast<float>(y), optionIndex)) {
         return false;
     }
-    const float rowHeight = rectHeight
-        * static_cast<float>(MapSeedSelector::GetDropdownRowHeight())
-        / static_cast<float>(MapSeedSelector::GetDropdownControlHeight());
-    if (rowHeight <= 0.0F) return false;
-    const float listTop = MapSeedSelector::IsDropdownExpandedAbove()
-        ? rectY - rowHeight * static_cast<float>(optionCount)
-        : rectY + rectHeight;
-    const float pointX = static_cast<float>(x);
-    const float pointY = static_cast<float>(y);
-    const float rowOffset = pointY - listTop;
-    if (pointX < rectX || pointX >= rectX + rectWidth
-            || rowOffset < 0.0F
-            || rowOffset >= rowHeight * static_cast<float>(optionCount)) {
-        return false;
-    }
-    const auto visualRow = static_cast<std::size_t>(rowOffset / rowHeight);
-    const auto optionIndex = MapSeedSelector::IsDropdownExpandedAbove()
-        ? optionCount - 1 - visualRow : visualRow;
     if (optionIndex > 0 && optionIndex <= MapSeedSelector::GetSeedEntryCount()) {
         seedIndex = optionIndex - 1;
     }
     return true;
+}
+
+// Converts a mouse hook point (desktop pixels) into the cached rectangle's
+// space. The game window is asked for its client origin at the time of the
+// click: the window can be anywhere on the desktop and can have moved since
+// the rectangle was cached. Before the overlay host knows the window (it
+// learns it with the first game), the foreground window is the game's: the
+// hook procedure only acts while a window of this process is in front.
+auto DropdownHitPoint(POINT screen, POINT& point) noexcept -> bool {
+    point = screen;
+    if (!DropdownRectInClientSpace.load(std::memory_order_acquire)) return true;
+    HWND window = RuffnecKk::MapSense::GetD3D12ImGuiHostStatus().gameWindow;
+    if (window == nullptr || !IsWindow(window)) {
+        window = GetForegroundWindow();
+        DWORD processId{};
+        if (window == nullptr
+                || GetWindowThreadProcessId(window, &processId) == 0
+                || processId != GetCurrentProcessId()) {
+            window = nullptr;
+        }
+    }
+    if (window == nullptr || !ScreenToClient(window, &point)) {
+        if (Context != nullptr && !DropdownWindowWarningLogged.exchange(true,
+                std::memory_order_acq_rel)) {
+            Context->LogWarn("MapSeedSelector: the game window could not be resolved; clicks on the seed dropdown cannot be placed (right-click seed deletion is unavailable).");
+        }
+        return false;
+    }
+    return true;
+}
+
+// A low-level mouse hook makes every mouse event of the session wait for this plugin's
+// keyboard thread. AddSeedMouseProc only acts while the picker shows, so the hook is kept
+// installed only then. The thread starts with it installed.
+void SyncAddSeedMouseHook() noexcept {
+    const bool wanted = Operational.load(std::memory_order_acquire)
+        && ShouldShowPickerPanel();
+    const DWORD threadId = AddSeedKeyboardThreadId.load(
+        std::memory_order_acquire);
+    if (threadId == 0
+            || AddSeedMouseHookWanted.load(std::memory_order_acquire)
+                == wanted) {
+        return;
+    }
+    if (PostThreadMessageW(threadId, AddSeedMouseHookMessage,
+            wanted ? 1 : 0, 0)) {
+        AddSeedMouseHookWanted.store(wanted, std::memory_order_release);
+    }
 }
 
 auto AddSeedGameIsForeground() noexcept -> bool {
@@ -1430,6 +1482,10 @@ LRESULT CALLBACK AddSeedMouseProc(int code, WPARAM message,
         return CallNextHookEx(AddSeedMouseHook, code, message, parameter);
     }
     const auto* mouse = reinterpret_cast<const MSLLHOOKSTRUCT*>(parameter);
+    POINT hitPoint{};
+    const bool haveHitPoint = (message == WM_LBUTTONDOWN
+            || message == WM_RBUTTONDOWN || message == WM_RBUTTONUP)
+        && DropdownHitPoint(mouse->pt, hitPoint);
     if (message == WM_LBUTTONDOWN) {
         if (!AddSeedDialogOpen.load(std::memory_order_acquire)
                 && !CurrentSeedPanelOpen.load(std::memory_order_acquire)
@@ -1444,9 +1500,10 @@ LRESULT CALLBACK AddSeedMouseProc(int code, WPARAM message,
                 std::memory_order_relaxed);
             const float rectHeight = DropdownScreenRectHeight.load(
                 std::memory_order_relaxed);
-            const float pointX = static_cast<float>(mouse->pt.x);
-            const float pointY = static_cast<float>(mouse->pt.y);
-            const bool onControl = DropdownScreenRectValid.load(
+            const float pointX = static_cast<float>(hitPoint.x);
+            const float pointY = static_cast<float>(hitPoint.y);
+            const bool onControl = haveHitPoint
+                && DropdownScreenRectValid.load(
                     std::memory_order_acquire)
                 && pointX >= rectX && pointX < rectX + rectWidth
                 && pointY >= rectY && pointY < rectY + rectHeight;
@@ -1467,8 +1524,8 @@ LRESULT CALLBACK AddSeedMouseProc(int code, WPARAM message,
             && !CurrentSeedPanelOpen.load(std::memory_order_acquire)
             && !DeleteSeedDialogOpen.load(std::memory_order_acquire)) {
         std::size_t seedIndex{};
-        if (DropdownEntryAtScreenPoint(mouse->pt.x, mouse->pt.y,
-                seedIndex)) {
+        if (haveHitPoint && DropdownEntryAtScreenPoint(hitPoint.x,
+                hitPoint.y, seedIndex)) {
             return 1;
         }
     }
@@ -1478,12 +1535,13 @@ LRESULT CALLBACK AddSeedMouseProc(int code, WPARAM message,
             && !CurrentSeedPanelOpen.load(std::memory_order_acquire)
             && !DeleteSeedDialogOpen.load(std::memory_order_acquire)) {
         std::size_t seedIndex{};
-        if (DropdownEntryAtScreenPoint(mouse->pt.x, mouse->pt.y,
-                seedIndex)) {
+        if (haveHitPoint && DropdownEntryAtScreenPoint(hitPoint.x,
+                hitPoint.y, seedIndex)) {
             if (seedIndex != static_cast<std::size_t>(-1)) {
-                PendingDeletePointX.store(mouse->pt.x,
+                // Already converted; the UI thread tests this same point.
+                PendingDeletePointX.store(hitPoint.x,
                     std::memory_order_relaxed);
-                PendingDeletePointY.store(mouse->pt.y,
+                PendingDeletePointY.store(hitPoint.y,
                     std::memory_order_relaxed);
                 ScheduleAddSeedAction(8);
             }
@@ -1656,6 +1714,16 @@ DWORD WINAPI AddSeedKeyboardMain(void*) {
     AddSeedKeyboardReady.store(true, std::memory_order_release);
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
         if (message.message == AddSeedShutdownMessage) break;
+        if (message.message == AddSeedMouseHookMessage) {
+            if (message.wParam != 0 && AddSeedMouseHook == nullptr) {
+                AddSeedMouseHook = SetWindowsHookExW(WH_MOUSE_LL,
+                    AddSeedMouseProc, module, 0);
+            } else if (message.wParam == 0 && AddSeedMouseHook != nullptr) {
+                (void)UnhookWindowsHookEx(AddSeedMouseHook);
+                AddSeedMouseHook = nullptr;
+            }
+            continue;
+        }
         if (message.message == AddSeedLoadFieldMessage) {
             const bool seedField = message.wParam != 0;
             std::wstring text;
@@ -1719,6 +1787,7 @@ auto StartAddSeedKeyboard() noexcept -> bool {
     AddSeedKeyboardReady.store(false, std::memory_order_release);
     AddSeedKeyboardFailed.store(false, std::memory_order_release);
     AddSeedMouseFailed.store(false, std::memory_order_release);
+    AddSeedMouseHookWanted.store(true, std::memory_order_release);
     AddSeedForwardedKeys.fill(false);
     AddSeedConsumedKeys.fill(false);
     AddSeedKeyboardThread = CreateThread(nullptr, 0, AddSeedKeyboardMain,
@@ -1734,6 +1803,7 @@ auto StartAddSeedKeyboard() noexcept -> bool {
             Context->LogWarn("MapSeedSelector: right-click seed deletion is unavailable because the mouse input hook could not be started.");
         }
     }
+    SyncAddSeedMouseHook();
     return AddSeedKeyboardReady.load(std::memory_order_acquire)
         && !AddSeedKeyboardFailed.load(std::memory_order_acquire);
 }
@@ -2058,6 +2128,7 @@ void __cdecl AddSeedActionOnUi(const D2RL::PluginContext* context,
 void __cdecl ApplyPanelState(const D2RL::PluginContext* context,
         void*) noexcept {
     PanelSyncPending.store(false, std::memory_order_release);
+    SyncAddSeedMouseHook();
     if (context == nullptr || context != Context
             || !Operational.load(std::memory_order_acquire)
             || PanelService == nullptr
@@ -2430,6 +2501,16 @@ auto QueryServices(const D2RL::PluginContext* context) noexcept -> bool {
     if (!NativeDropdownAvailable) {
         D2RL::LogInfoF(context,
             "MapSeedSelector: native dropdown callbacks are unavailable (widget service size=%u, version=%u); composing D2R button and row artwork for the fallback panel.",
+            WidgetService->serviceSize, WidgetService->serviceVersion);
+    } else {
+        // D2R's native DropdownListWidget draws its frame from game sprites
+        // (PANEL/DropdownButton_*) and opens the game's DropdownListContentsPanel. Inside a
+        // plugin panel on D2RLoader 1.4 it renders as a dot with no frame, text or list, while
+        // the composed fallback (game art copied into this plugin's own sprites, ButtonWidget
+        // rows) is unaffected. Use the fallback on every loader; it looks the same.
+        NativeDropdownAvailable = false;
+        D2RL::LogInfoF(context,
+            "MapSeedSelector: using the composed D2R dropdown (plugin-owned artwork) instead of the native dropdown widget (widget service size=%u, version=%u).",
             WidgetService->serviceSize, WidgetService->serviceVersion);
     }
     if (context->QueryService(D2RL::ServiceId::Lifecycle,

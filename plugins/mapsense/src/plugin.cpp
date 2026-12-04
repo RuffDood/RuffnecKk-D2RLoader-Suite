@@ -1,10 +1,11 @@
 #include "seed_selector/map_seed_selector.hpp"
+#include "game_sites.hpp"
 #include "seed_selector/selector_ui.hpp"
 #include <D2RLPlugin/api.h>
 #include <RuffnecKk/iht/i_hate_tomls_client.h>
 #include <RuffnecKk/live_settings.hpp>
 
-#include <Windows.h>
+#include <windows.h>
 #include <shellapi.h>
 
 #include "d3d12_imgui_host.hpp"
@@ -68,7 +69,9 @@ constexpr std::uint32_t ProgressiveRevealSettlementDelayMilliseconds = 50U;
 constexpr std::uint32_t ProgressiveRevealSettlementRetryLimit = 8U;
 constexpr std::uint32_t ProgressiveRevealUiQueueRetryLimit = 8U;
 constexpr std::uint32_t NativeAtlasCellsPerUiPump = 4'096U;
-constexpr std::uint32_t NativeAtlasPumpDelayMilliseconds = 1U;
+// Stage 2: the pump re-queues itself on the UI thread (it runs in a later root-widget
+// update); the threadpool timer only retries when queueing fails.
+constexpr std::uint32_t NativeAtlasPumpRetryDelayMilliseconds = 16U;
 constexpr std::uint32_t NavigationRefreshRetryLimit = 8U;
 constexpr std::uint32_t NavigationRefreshRetryDelayMilliseconds = 250U;
 constexpr std::uint64_t DynamicNavigationRefreshIntervalMilliseconds = 1'000U;
@@ -663,6 +666,10 @@ void ApplyNativeAutomapPoiCollectionSettings() noexcept {
 
     const auto firstReady = !UiLanguageReady.exchange(
         true, std::memory_order_acq_rel);
+    // The language picks the overlay's font set; bring it up to
+    // date now rather than on the first automap frame.
+    if (firstReady)
+        RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason::LanguageReady);
     if (firstReady && Context != nullptr) {
         const auto language = UiLanguageCode(CurrentUiLanguage());
         char message[160]{};
@@ -1291,6 +1298,7 @@ void CALLBACK NavigationRefreshTimerCallback(
 
 void ScheduleNativeAtlasPump(
     std::uint32_t delayMilliseconds) noexcept;
+void RequestNativeAtlasPump() noexcept;
 void CompleteNativeAtlasLayerRevealIntent(
     const ClientLevelView& current) noexcept;
 #if defined(RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS) \
@@ -1331,7 +1339,7 @@ void OnNativeAutomapLevelObserved(
         }
         if (TryWakeNativeAutomapAtlasPublication(
                 sessionGeneration, currentLevelId)) {
-            ScheduleNativeAtlasPump(1U);
+            RequestNativeAtlasPump();
         }
     }
     if (RevealPreference.load(std::memory_order_acquire) != RevealMode::LabelsOnly
@@ -1566,6 +1574,17 @@ void CancelNativeAtlasPublication(
     return true;
 }
 
+void RequestNativeAtlasPump() noexcept {
+    {
+        std::scoped_lock lock(NativeAtlasPumpMutex);
+        if (NativeAtlasPumpTimer == nullptr) return;
+        NativeAtlasPumpRequested = true;
+    }
+    if (!QueueNativeAtlasPumpOnUi()) {
+        ScheduleNativeAtlasPump(NativeAtlasPumpRetryDelayMilliseconds);
+    }
+}
+
 void CompleteNativeAtlasLayerRevealIntent(
         const ClientLevelView& current) noexcept {
     const auto difficulty = static_cast<std::int32_t>(current.difficulty);
@@ -1686,7 +1705,7 @@ void __cdecl RunNativeAtlasPumpOnUi(
         current,
         NativeAtlasCellsPerUiPump);
     if (pumped == NativeAutomapAtlasPublicationStatus::InProgress) {
-        ScheduleNativeAtlasPump(NativeAtlasPumpDelayMilliseconds);
+        RequestNativeAtlasPump();
         return;
     }
     if (pumped
@@ -1721,7 +1740,7 @@ void CALLBACK NativeAtlasPumpTimerCallback(
         PTP_TIMER) noexcept {
     if (!Operational.load(std::memory_order_acquire)) return;
     if (!QueueNativeAtlasPumpOnUi()) {
-        ScheduleNativeAtlasPump(NativeAtlasPumpDelayMilliseconds);
+        ScheduleNativeAtlasPump(NativeAtlasPumpRetryDelayMilliseconds);
     }
 }
 
@@ -1747,7 +1766,7 @@ void OnExternalLabelAtlasResult(
         sessionGeneration,
         currentLevelId,
         true);
-    ScheduleNativeAtlasPump(1U);
+    RequestNativeAtlasPump();
 }
 
 void __cdecl RunProgressiveRevealStepOnUi(
@@ -2393,7 +2412,7 @@ void __cdecl RetryRememberedRevealOnUi(
                     == NativeAutomapAtlasPublicationStatus::Accepted
                 || publication
                     == NativeAutomapAtlasPublicationStatus::InProgress) {
-                ScheduleNativeAtlasPump(NativeAtlasPumpDelayMilliseconds);
+                RequestNativeAtlasPump();
             }
             CompletePendingRevealReplay(attempt.sessionGeneration);
             return;
@@ -2878,7 +2897,7 @@ auto ExecuteTrackedRevealAction(Action action) noexcept -> RevealOutcome {
     if (IsRevealAllArmAction(action)) {
         CancelPendingRevealReplay();
         if (priorMode == RevealMode::LabelsOnly && outcome == RevealOutcome::Armed) {
-            ScheduleNativeAtlasPump(1U);
+            RequestNativeAtlasPump();
         }
         if (outcome == RevealOutcome::Disarmed) {
             CancelProgressiveReveal();
@@ -2944,6 +2963,9 @@ void __cdecl OnGameplayEvent(
         return;
     }
     if (event->kind == D2RL::Lifecycle::GameplayEventKind::GameJoined) {
+        // Build the overlay renderer while the game loads, not
+        // on the first automap frame (about 350 ms, mostly the font atlas).
+        RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason::GameJoined);
         ResetNativeUiPanelVisibility();
         LastNativeUiDiagnosticSnapshot.store(
             ~std::uint64_t{0}, std::memory_order_release);
@@ -3108,7 +3130,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         message,
         sizeof(message),
-            "RuffnecKk MapSense 2.2.14: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-hooks=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; presents=%llu; rendered=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; buckets=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
+            "RuffnecKk MapSense 2.2.15: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-hooks=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; presents=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; buckets=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
         IsRevealEngineActive() ? "true" : "false",
         IsExternalLabelProviderActive() ? "ready" : "unavailable",
         GameplayReady.load(std::memory_order_acquire) ? "ready" : "inactive",
@@ -3131,6 +3153,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
             : "launcher",
         static_cast<unsigned long long>(renderer.presentCalls),
         static_cast<unsigned long long>(renderer.renderedFrames),
+        static_cast<unsigned long long>(renderer.overlayFramesSkipped),
         static_cast<unsigned long long>(counters.levels),
         static_cast<unsigned long long>(counters.rooms),
         static_cast<unsigned long long>(counters.failures),
@@ -6388,7 +6411,7 @@ constexpr D2RL::PluginInfo PluginInfo{
     .apiVersion = D2RL_PLUGIN_API_VERSION,
     .id = "ruffneckk-mapsense",
     .name = "RuffnecKk MapSense",
-    .version = "2.2.14",
+    .version = "2.2.15",
     .author = "RuffnecKk",
     .description = "Reveals maps, marks monsters, and draws navigation guidance.",
     .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -6494,8 +6517,12 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         "MapSense: D2R build-name '%s' is diagnostic only; native compatibility is decided by the complete fail-closed fingerprint.",
         buildName != nullptr ? buildName : "unavailable");
     context->LogInfo(buildDiagnostic);
+    // Finds all of MapSense's game code by its bytes, once, before any feature checks it.
+    GameSites::Resolve(context);
 
-    if (!ValidateSFillLocationDiagnosticSuppression(context)) return false;
+    // A missing sFillLocation site switches off only the suppression (game_features.hpp).
+    const bool sFillLocationSuppressionAvailable =
+        ValidateSFillLocationDiagnosticSuppression(context);
 
     if (context->QueryService(
             D2RL::ServiceId::Input,
@@ -6651,23 +6678,9 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         return false;
     }
 
-    if (!InstallSFillLocationDiagnosticSuppression(context)) {
-        HostApiAvailable.store(false, std::memory_order_release);
-        SetNativeAutomapLevelObservedCallback(nullptr, nullptr);
-        ShutdownRevealReplayTimer();
-        ShutdownNavigationRefreshTimer();
-        ShutdownNativeAutomapMarker();
-        ShutdownNativeAutomapPoi();
-        ShutdownNavigationResolver();
-        ShutdownNavigationEngine();
-        StopImGuiHost();
-        ShutdownNativeUiState();
-        ShutdownRevealEngine();
-        UnregisterServices();
-        PoiAvailable.store(false, std::memory_order_release);
-        PoiRuntimeAvailable.store(false, std::memory_order_release);
-        DataCatalog.store({}, std::memory_order_release);
-        return false;
+    if (sFillLocationSuppressionAvailable && !InstallSFillLocationDiagnosticSuppression(context)) {
+        context->LogWarn(
+            "MapSense: the sFillLocation diagnostic suppression could not be installed; everything else stays on.");
     }
 
     const auto externalLabelsAvailable = poiRuntimeAvailable
@@ -6722,7 +6735,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     std::snprintf(
         loadedMessage,
         sizeof(loadedMessage),
-        "RuffnecKk MapSense 2.2.14 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
+        "RuffnecKk MapSense 2.2.15 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
         poiRuntimeAvailable ? "pending-localization" : "unavailable",
         externalLabelsAvailable ? "active" : "unavailable",
         markerAvailable ? "active" : "unavailable",

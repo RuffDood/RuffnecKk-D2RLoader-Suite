@@ -5,7 +5,7 @@
 // locbones authorized its use, modification, and redistribution on
 // 2026-08-16. No upstream license is claimed or applied by this notice.
 
-#include <Windows.h>
+#include <windows.h>
 
 #include "overlay_host_api.hpp"
 
@@ -191,6 +191,7 @@ struct D3D12ImGuiHostStatus {
     std::uint64_t rendererInitAttempts{};
     std::uint64_t rendererInitFailures{};
     std::uint64_t renderedFrames{};
+    std::uint64_t overlayFramesSkipped{};
     std::uint32_t lastInitFailureStage{};
     bool configured{};
     bool hooksInstalled{};
@@ -239,6 +240,19 @@ void ShutdownD3D12ImGuiHost() noexcept;
 // only after the renderer resources and all owned hooks are gone, allowing an
 // autonomous client to claim the D3D12 methods without racing MapSense.
 void ShutdownD3D12ImGuiHostAndNotifyClients() noexcept;
+
+// Why the overlay renderer is built ahead of its first frame.
+enum class D3D12ImGuiWarmInitReason : std::uint8_t {
+    GameJoined = 1,
+    LanguageReady = 2,
+    ResizeBuffers = 3,
+};
+
+// Asks the next Present on D2R's swap chain to build the overlay
+// renderer now (one attempt), or, if it already exists, to bring its language
+// font set up to date, so neither cost lands on the first automap or menu frame.
+// Called on game events only; the same initialization code runs as on demand.
+void RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason reason) noexcept;
 
 void ToggleD3D12ImGuiMenu() noexcept;
 void SetD3D12ImGuiMenuOpen(bool open) noexcept;

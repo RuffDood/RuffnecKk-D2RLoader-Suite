@@ -1,4 +1,5 @@
 #include "../local_provider_windows.hpp"
+#include "../game_sites.hpp"
 #include <RuffnecKk/live_settings_windows.hpp>
 
 #include "map_seed_selector.hpp"
@@ -6,7 +7,7 @@
 #include <D2RLPlugin/logging.h>
 #include <D2RLPlugin/lifecycle_events.h>
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -39,27 +40,25 @@ void* gOriginalSavedSeedCopyC{};
 namespace MapSeedSelector {
 namespace {
 
-constexpr std::uintptr_t DrlgSeedInitializationWitnessRva = 0x326E89;
-constexpr std::uintptr_t DrlgSeedInitializationRva = 0x326E9E;
+const std::uintptr_t& DrlgSeedInitializationWitnessRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::DrlgSeedInitializationWitness);
 constexpr std::size_t DrlgSeedInitializationHookOffset = 21;
 constexpr std::size_t DrlgSeedInitializationOverwriteSize = 15;
-constexpr std::uintptr_t GameSeedIngressRva = 0x48AADB;
-constexpr std::array<std::uint8_t, 18> GameSeedIngressWitness{
+const std::uintptr_t& GameSeedIngressRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::GameSeedIngress);
+constexpr std::array<std::uint8_t, 18> GameSeedIngressCanonical{
     0x44, 0x8B, 0x87, 0x2C, 0x01, 0x00, 0x00,
     0x40, 0x0F, 0xB6, 0xD5,
     0x0F, 0xB6, 0x8F, 0x06, 0x01, 0x00, 0x00,
 };
-constexpr std::uintptr_t SavedSeedCopyAWitnessRva = 0x4210BA;
-constexpr std::uintptr_t SavedSeedCopyBWitnessRva = 0x532432;
-constexpr std::uintptr_t SavedSeedCopyCWitnessRva = 0x532B63;
+const std::uintptr_t& SavedSeedCopyAWitnessRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::SavedSeedCopyAWitness);
+const std::uintptr_t& SavedSeedCopyBWitnessRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::SavedSeedCopyBWitness);
+const std::uintptr_t& SavedSeedCopyCWitnessRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::SavedSeedCopyCWitness);
 constexpr std::size_t SavedSeedCopyStoreOffset = 17;
 constexpr std::size_t SavedSeedCopyStoreSize = 6;
-constexpr std::uintptr_t SavedSeedCopyAHookRva =
-    SavedSeedCopyAWitnessRva + SavedSeedCopyStoreOffset;
-constexpr std::uintptr_t SavedSeedCopyBHookRva =
-    SavedSeedCopyBWitnessRva + SavedSeedCopyStoreOffset;
-constexpr std::uintptr_t SavedSeedCopyCHookRva =
-    SavedSeedCopyCWitnessRva + SavedSeedCopyStoreOffset;
+// The hook places are at fixed offsets from the witnesses, which are found by their bytes
+// (game_patterns.h); DrlgSeedInitializationRva() etc. read where they were found.
+[[nodiscard]] auto DrlgSeedInitializationRva() noexcept -> std::uintptr_t {
+    return DrlgSeedInitializationWitnessRva + DrlgSeedInitializationHookOffset;
+}
 constexpr std::size_t MaximumConfigBytes = 65536;
 constexpr std::size_t MaximumSeeds = 16;
 constexpr std::size_t MaximumSeedNameLength = 48;
@@ -87,7 +86,7 @@ constexpr char ChoiceMessagePrefix[] = "ruffneckk-mapsense/Choose_";
 
 // The DRLG initializer creates {seed, 0x29A}, advances the native LCG once,
 // then stores the original and derived values at +0x840 and +0x860.
-constexpr std::array<std::uint8_t, 129> DrlgSeedInitializationWitness{
+constexpr std::array<std::uint8_t, 129> DrlgSeedInitializationCanonical{
     0x8B, 0xD3, 0x48, 0x89, 0x87, 0x58, 0x08, 0x00,
     0x00, 0x44, 0x88, 0xAF, 0x70, 0x08, 0x00, 0x00,
     0xE8, 0x72, 0x02, 0x04, 0x00, 0x8B, 0x07, 0x4C,
@@ -110,17 +109,17 @@ constexpr std::array<std::uint8_t, 129> DrlgSeedInitializationWitness{
 // The 3.2.92777 reverse-engineering notes identify these as saved-seed copies
 // into Game+0x12C. All three complete witnesses matched the running 3.3.93847
 // image before these guarded hooks were added.
-constexpr std::array<std::uint8_t, 23> SavedSeedCopyAWitness{
+constexpr std::array<std::uint8_t, 23> SavedSeedCopyACanonical{
     0xE8, 0x51, 0x4F, 0xC5, 0xFF, 0x40, 0x38, 0xB8,
     0x24, 0x0B, 0x00, 0x00, 0x75, 0x09, 0x8B, 0x45,
     0x1E, 0x89, 0x86, 0x2C, 0x01, 0x00, 0x00,
 };
-constexpr std::array<std::uint8_t, 23> SavedSeedCopyBWitness{
+constexpr std::array<std::uint8_t, 23> SavedSeedCopyBCanonical{
     0xE8, 0xD9, 0x3B, 0xB4, 0xFF, 0x44, 0x38, 0xA8,
     0x24, 0x0B, 0x00, 0x00, 0x75, 0x09, 0x8B, 0x45,
     0x4B, 0x89, 0x87, 0x2C, 0x01, 0x00, 0x00,
 };
-constexpr std::array<std::uint8_t, 23> SavedSeedCopyCWitness{
+constexpr std::array<std::uint8_t, 23> SavedSeedCopyCCanonical{
     0xE8, 0xA8, 0x34, 0xB4, 0xFF, 0x44, 0x38, 0xA8,
     0x24, 0x0B, 0x00, 0x00, 0x75, 0x09, 0x8B, 0x45,
     0x3B, 0x89, 0x87, 0x2C, 0x01, 0x00, 0x00,
@@ -150,7 +149,14 @@ std::vector<SeedChoice> Seeds{};
 std::atomic_size_t PublishedSeedCount{};
 std::string ConfigText{};
 std::filesystem::path ConfigPath;
-std::array<std::uint8_t, DrlgSeedInitializationWitness.size()> InstalledSeedWitness{};
+// The witnesses as they are in this game image: the canonical bytes, with the call and jump
+// distances the patterns leave out taken from where each was found (LoadSeedWitnesses).
+std::array<std::uint8_t, DrlgSeedInitializationCanonical.size()> DrlgSeedInitializationWitness{};
+std::array<std::uint8_t, GameSeedIngressCanonical.size()> GameSeedIngressWitness{};
+std::array<std::uint8_t, SavedSeedCopyACanonical.size()> SavedSeedCopyAWitness{};
+std::array<std::uint8_t, SavedSeedCopyBCanonical.size()> SavedSeedCopyBWitness{};
+std::array<std::uint8_t, SavedSeedCopyCCanonical.size()> SavedSeedCopyCWitness{};
+std::array<std::uint8_t, DrlgSeedInitializationCanonical.size()> InstalledSeedWitness{};
 std::size_t SelectedChoice{};
 std::int32_t PanelX{};
 std::int32_t PanelY{};
@@ -578,14 +584,14 @@ auto InstallEarlierSeedPathHooks(
         SavedSeedCopyCWitness);
 
     D2RL::LogInfoF(context,
-        "MapSeedSelector: saved-seed copy fingerprint A at D2R+0x4210BA: %s",
-        matchA ? "match" : "mismatch");
+        "MapSeedSelector: saved-seed copy fingerprint A at D2R+0x%llX: %s",
+        static_cast<unsigned long long>(SavedSeedCopyAWitnessRva), matchA ? "match" : "mismatch");
     D2RL::LogInfoF(context,
-        "MapSeedSelector: saved-seed copy fingerprint B at D2R+0x532432: %s",
-        matchB ? "match" : "mismatch");
+        "MapSeedSelector: saved-seed copy fingerprint B at D2R+0x%llX: %s",
+        static_cast<unsigned long long>(SavedSeedCopyBWitnessRva), matchB ? "match" : "mismatch");
     D2RL::LogInfoF(context,
-        "MapSeedSelector: saved-seed copy fingerprint C at D2R+0x532B63: %s",
-        matchC ? "match" : "mismatch");
+        "MapSeedSelector: saved-seed copy fingerprint C at D2R+0x%llX: %s",
+        static_cast<unsigned long long>(SavedSeedCopyCWitnessRva), matchC ? "match" : "mismatch");
     if (!matchA || !matchB || !matchC) {
         context->LogWarn(
             "MapSeedSelector: an earlier saved-seed copy fingerprint did not match; the seed picker is disabled without installing those hooks.");
@@ -595,7 +601,7 @@ auto InstallEarlierSeedPathHooks(
     const auto* const copyAInstructions = SavedSeedCopyAWitness.data()
         + SavedSeedCopyStoreOffset;
     const auto copyAInstalled = context->InstallInlineHook(
-        SavedSeedCopyAHookRva, copyAInstructions,
+        SavedSeedCopyAWitnessRva + SavedSeedCopyStoreOffset, copyAInstructions,
         static_cast<std::uint32_t>(SavedSeedCopyStoreSize),
         reinterpret_cast<void*>(MapSavedSeedCopyAHook),
         &gOriginalSavedSeedCopyA)
@@ -609,7 +615,7 @@ auto InstallEarlierSeedPathHooks(
     const auto* const copyBInstructions = SavedSeedCopyBWitness.data()
         + SavedSeedCopyStoreOffset;
     const auto copyBInstalled = context->InstallInlineHook(
-        SavedSeedCopyBHookRva, copyBInstructions,
+        SavedSeedCopyBWitnessRva + SavedSeedCopyStoreOffset, copyBInstructions,
         static_cast<std::uint32_t>(SavedSeedCopyStoreSize),
         reinterpret_cast<void*>(MapSavedSeedCopyBHook),
         &gOriginalSavedSeedCopyB)
@@ -623,7 +629,7 @@ auto InstallEarlierSeedPathHooks(
     const auto* const copyCInstructions = SavedSeedCopyCWitness.data()
         + SavedSeedCopyStoreOffset;
     const auto copyCInstalled = context->InstallInlineHook(
-        SavedSeedCopyCHookRva, copyCInstructions,
+        SavedSeedCopyCWitnessRva + SavedSeedCopyStoreOffset, copyCInstructions,
         static_cast<std::uint32_t>(SavedSeedCopyStoreSize),
         reinterpret_cast<void*>(MapSavedSeedCopyCHook),
         &gOriginalSavedSeedCopyC)
@@ -659,7 +665,7 @@ auto InstallGameSeedIngressHook(
         return false;
     }
     context->LogInfo(
-        "MapSeedSelector: guarded Game+0x12C seed-consumer hook installed at D2R+0x48AADB; it avoids rewriting an already-matching saved seed.");
+        "MapSeedSelector: guarded Game+0x12C seed-consumer hook installed; it avoids rewriting an already-matching saved seed.");
     return true;
 }
 
@@ -668,11 +674,29 @@ auto SeedHookTargetsPicker(std::uintptr_t gameBase) noexcept -> bool {
     const Memory memory{Read};
     const auto picker = reinterpret_cast<std::uintptr_t>(MapDrlgSeedInitializationHook);
     std::uintptr_t target{};
-    return Relative(memory, gameBase + DrlgSeedInitializationRva, 0xE9, target)
+    return Relative(memory, gameBase + DrlgSeedInitializationRva(), 0xE9, target)
         && (target == picker || Absolute(memory, target, picker));
 }
 
+// Fills the witness arrays from the canonical bytes and the game image. False (and the seed
+// picker stays off) when one of the five sites was not found (game_sites.cpp logged it).
+auto LoadSeedWitnesses() noexcept -> bool {
+    using RuffnecKk::MapSense::GameSites::ExpectedBytes;
+    namespace Table = RuffnecKk::MapSense::GameSites::Table;
+    return ExpectedBytes(Table::DrlgSeedInitializationWitness, 0U,
+               DrlgSeedInitializationCanonical, DrlgSeedInitializationWitness)
+        && ExpectedBytes(Table::GameSeedIngress, 0U, GameSeedIngressCanonical, GameSeedIngressWitness)
+        && ExpectedBytes(Table::SavedSeedCopyAWitness, 0U, SavedSeedCopyACanonical, SavedSeedCopyAWitness)
+        && ExpectedBytes(Table::SavedSeedCopyBWitness, 0U, SavedSeedCopyBCanonical, SavedSeedCopyBWitness)
+        && ExpectedBytes(Table::SavedSeedCopyCWitness, 0U, SavedSeedCopyCCanonical, SavedSeedCopyCWitness);
+}
+
 auto InstallSeedHook(const D2RL::PluginContext* context) noexcept -> bool {
+    if (!RuffnecKk::MapSense::GameSites::Ready(RuffnecKk::MapSense::GameSites::Table::Feature_seed_selector) || !LoadSeedWitnesses()) {
+        context->LogWarn(
+            "MapSeedSelector: the seed initializer's game code was not found; the seed picker is disabled.");
+        return false;
+    }
     if (!CheckWitness(context, DrlgSeedInitializationWitnessRva,
                 DrlgSeedInitializationWitness)) {
         return false;
@@ -682,7 +706,7 @@ auto InstallSeedHook(const D2RL::PluginContext* context) noexcept -> bool {
 
     const auto* const seedInstructions = DrlgSeedInitializationWitness.data()
         + DrlgSeedInitializationHookOffset;
-    const auto primaryInstalled = context->InstallInlineHook(DrlgSeedInitializationRva,
+    const auto primaryInstalled = context->InstallInlineHook(DrlgSeedInitializationRva(),
                 seedInstructions,
                 static_cast<std::uint32_t>(
                     DrlgSeedInitializationOverwriteSize),

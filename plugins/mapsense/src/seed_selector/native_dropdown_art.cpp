@@ -1,8 +1,9 @@
 #include "native_dropdown_art.hpp"
+#include "../game_sites.hpp"
 
 #include <D2RLPlugin/api.h>
 
-#include <Windows.h>
+#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -17,20 +18,12 @@
 namespace MapSeedSelector::NativeDropdownArt {
 namespace {
 
-constexpr std::uintptr_t FileSizeRva = 0xA00050;
-constexpr std::uintptr_t FileReadRva = 0xA00EC0;
-constexpr std::uintptr_t FileCloseRva = 0x9FFE50;
+const std::uintptr_t& FileSizeRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::FileSize);
+const std::uintptr_t& FileReadRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::FileRead);
+const std::uintptr_t& FileCloseRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::FileClose);
 constexpr std::uint16_t FileOpenOrdinal = 160;
 constexpr std::size_t SpriteHeaderSize = 40;
 constexpr std::size_t MaximumArchiveFileBytes = 64U * 1024U * 1024U;
-
-constexpr std::array<std::uint8_t, 7> FileSizeWitness{
-    0x48, 0x8B, 0x01, 0x48, 0xFF, 0x60, 0x30,
-};
-constexpr std::array<std::uint8_t, 10> FileReadWitness{
-    0x4C, 0x89, 0x44, 0x24, 0x18, 0x48, 0x89, 0x54, 0x24, 0x10,
-};
-constexpr std::array<std::uint8_t, 1> FileCloseWitness{0xE9};
 
 using FileOpenFunction = void* (*)(const char*) noexcept;
 using FileSizeFunction = std::uint64_t (*)(void*) noexcept;
@@ -74,15 +67,8 @@ void WriteUnsigned(std::vector<std::uint8_t>& bytes, std::size_t offset,
 auto ReadArchiveFile(const D2RL::PluginContext* context,
         const char* path, std::string& bytes, std::string& error) -> bool {
     if (context == nullptr
-            || !context->CheckExpectedBytes(FileSizeRva,
-                FileSizeWitness.data(),
-                static_cast<std::uint32_t>(FileSizeWitness.size()))
-            || !context->CheckExpectedBytes(FileReadRva,
-                FileReadWitness.data(),
-                static_cast<std::uint32_t>(FileReadWitness.size()))
-            || !context->CheckExpectedBytes(FileCloseRva,
-                FileCloseWitness.data(),
-                static_cast<std::uint32_t>(FileCloseWitness.size()))) {
+            || !RuffnecKk::MapSense::GameSites::Ready(
+                RuffnecKk::MapSense::GameSites::Table::Feature_dropdown_art)) {
         error = "the game's archive file functions did not match their validated signatures";
         return false;
     }
