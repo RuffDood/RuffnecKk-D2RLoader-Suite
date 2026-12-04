@@ -1,6 +1,6 @@
 # Changelog
 
-## MapSense 2.2.14 - Unreleased
+## MapSense 2.2.15 - Unreleased
 
 Thanks to [latedozer](https://github.com/latedozer), who did this update in
 the MapSense fork and contributed it back to the Suite.
