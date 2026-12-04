@@ -453,6 +453,7 @@ struct RendererStorage {
     ComPtr<ID3D12Fence> fence;
     HANDLE fenceEvent{};
     std::vector<FrameContext> frames;
+    std::vector<OverlaySlot> overlaySlots;
 };
 
 RendererStorage* const ProcessRendererStorage = new RendererStorage{};
@@ -527,7 +528,7 @@ std::atomic<std::uint64_t> RendererInitAttempts{};
 std::atomic<std::uint64_t> RendererInitFailures{};
 std::atomic<std::uint64_t> RenderedFrames{};
 std::atomic<std::uint64_t> OverlayFramesSkipped{};
-std::vector<OverlaySlot> OverlaySlots;
+auto& OverlaySlots = ProcessRendererStorage->overlaySlots;
 std::uint64_t OverlaySlotCursor{};
 std::atomic<std::uint32_t> LastInitFailureStage{};
 std::atomic<bool> HooksInstalledPublished{};
