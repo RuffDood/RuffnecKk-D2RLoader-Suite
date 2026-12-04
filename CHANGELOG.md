@@ -1,5 +1,18 @@
 # Changelog
 
+## MapSense 2.2.14 - Unreleased
+
+Thanks to [latedozer](https://github.com/latedozer), who did this update in
+the MapSense fork and contributed it back to the Suite.
+
+- Added D2RLoader 1.4 support. MapSense finds the game code it uses by its own bytes, so it no longer depends on one D2RLoader or D2RCore build.
+- Coexists with other plugins that hook the same game functions.
+- The MapSense Bridge is no longer needed. Remove `d2rl-mapsense-bridge.dll` when you update.
+- When the game code for a feature is not found, only that feature turns off. The rest of MapSense keeps working.
+- Runs under Proton and Wine, with a Linux build (clang and mingw-w64).
+- One map helper now runs for the whole game session, instead of a new helper for each route, label or map request.
+- Map helpers that you wait on run at normal priority, so a busy PC no longer makes GPS routes and labels time out.
+
 ## Floating Damage 1.5.4 - 2026-11-02
 
 - Fix startup refusal when Reimagined Maps redirects the stat reader.
