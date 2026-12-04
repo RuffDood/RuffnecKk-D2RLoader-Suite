@@ -1,6 +1,6 @@
 #pragma once
 
-// MapSense's game code, found by its own bytes (MapSense Fork, stage 5).
+// MapSense's game code, found by its own bytes.
 //
 // Every game function, code site and global MapSense uses is an entry of the generated table
 // patterns/game_patterns.h (made from patterns/patterns.toml by tools/game-patterns). Resolve()

@@ -290,7 +290,9 @@ auto Client::Start(Result& result) noexcept -> bool {
     startup.StartupInfo.hStdError = childErr;
     startup.lpAttributeList = attributes;
     PROCESS_INFORMATION info{};
-    const DWORD flags = CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED
+    // Routes, labels and the atlas all go through this one helper, and the player waits on each.
+    // Below Normal let a busy PC starve the helper past its timeouts (#417).
+    const DWORD flags = CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS | CREATE_SUSPENDED
         | EXTENDED_STARTUPINFO_PRESENT;
     const auto workingDirectory = helperPath_.parent_path();
     const BOOL created = CreateProcessW(helperPath_.c_str(), mutableCommand.data(), nullptr, nullptr, TRUE,

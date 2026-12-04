@@ -494,7 +494,7 @@ std::atomic<bool> TransientMinHookInstallFailureLogged{};
 std::atomic<bool> PermanentMinHookInstallFailureLogged{};
 std::atomic<bool> PermanentMinHookInstallFailure{};
 std::atomic<bool> MenuOpen{};
-// MapSense Fork: a pending warm request is consumed by the first Present that
+// A pending warm request is consumed by the first Present that
 // passes the swap-chain checks; armed stays set so a ResizeBuffers reset rebuilds
 // the renderer on the next Present instead of on the next automap open.
 std::atomic<bool> WarmRequestPending{};
@@ -2572,7 +2572,7 @@ auto STDMETHODCALLTYPE HookCreateSwapChainForComposition(
     return result;
 }
 
-// MapSense Fork: FNV-1a over the atlas as 64-bit words (the RGBA size is a
+// FNV-1a over the atlas as 64-bit words (the RGBA size is a
 // multiple of 4 bytes; a 4-byte tail is folded in last). Identical atlases give
 // identical values, so the log shows that a warm build matches the old one.
 [[nodiscard]] auto HashFontAtlasPixels(

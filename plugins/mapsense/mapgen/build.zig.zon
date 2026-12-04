@@ -1,6 +1,6 @@
 .{
     .name = .ruffneckk_mapsense_mapgen,
-    .version = "1.0.2-fork.4",
+    .version = "1.0.3",
     .minimum_zig_version = "0.16.0",
     .fingerprint = 0xf18085daa732040c,
     .dependencies = .{

@@ -332,7 +332,7 @@ std::atomic_bool PanelSyncPending{};
 std::atomic_bool DropdownSyncPending{};
 std::atomic_bool DropdownExpanded{};
 std::atomic_bool DropdownScreenRectValid{};
-// MapSense Fork: the loader's getWidgetScreenRect answers in the game window's
+// The loader's getWidgetScreenRect answers in the game window's
 // client pixels, the legacy mapping in desktop pixels. A mouse hook point is in
 // desktop pixels and has to be converted for the former (DropdownHitPoint).
 std::atomic_bool DropdownRectInClientSpace{};
@@ -2503,7 +2503,7 @@ auto QueryServices(const D2RL::PluginContext* context) noexcept -> bool {
             "MapSeedSelector: native dropdown callbacks are unavailable (widget service size=%u, version=%u); composing D2R button and row artwork for the fallback panel.",
             WidgetService->serviceSize, WidgetService->serviceVersion);
     } else {
-        // MapSense Fork: D2R's native DropdownListWidget draws its frame from game sprites
+        // D2R's native DropdownListWidget draws its frame from game sprites
         // (PANEL/DropdownButton_*) and opens the game's DropdownListContentsPanel. Inside a
         // plugin panel on D2RLoader 1.4 it renders as a dot with no frame, text or list, while
         // the composed fallback (game art copied into this plugin's own sprites, ButtonWidget

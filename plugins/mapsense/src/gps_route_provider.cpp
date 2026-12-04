@@ -298,9 +298,11 @@ void FingerprintBytes(
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION processInfo{};
+    // The player waits on this route, and a timeout is not retried until the
+    // destinations change. Below Normal let a busy PC starve the helper (#417).
     if (!CreateProcessW(
             HelperPath.c_str(), mutableCommand.data(), nullptr, nullptr, FALSE,
-            CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, nullptr,
+            CREATE_NO_WINDOW | NORMAL_PRIORITY_CLASS, nullptr,
             HelperPath.parent_path().c_str(), &startup, &processInfo)) {
         artifactPath.clear();
         return false;

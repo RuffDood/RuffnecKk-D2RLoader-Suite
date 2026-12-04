@@ -11,7 +11,7 @@ these files, keeps its own table, and builds alone.
 | `game_patterns_match.hpp` | The header-only matcher (C++17; MSVC, clang-cl, clang/gcc mingw, and native for tests). |
 | `test_dumps.cpp` | Checks a generated table against dumps with the real matcher. |
 
-First user: MapSense Fork (stage 5). Horror Night and Exalted can move to it at their next release;
+First user: MapSense. Horror Night and Exalted can move to it at their next release;
 the method is the one they use today.
 
 ## Method

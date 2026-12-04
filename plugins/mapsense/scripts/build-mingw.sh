@@ -62,13 +62,13 @@ if [[ -n "$release" ]]; then
         cp "$repo/third_party/notices/$notice" "$release/licenses/"
     done
     cat > "$release/INSTALL.txt" <<'NOTE'
-MapSense Fork: install like upstream MapSense (same plugin id and DLL name; it replaces it).
+Install like any MapSense release (same plugin id and DLL name; it replaces the installed one).
 
 - Copy plugins/* over the existing MapSense plugin files.
 - Keep your existing config/ruffneckk-mapsense.toml (and map-seed-selector.toml). Do not copy
   this folder's config over it: it is the shipped default, which has reveal_map = true.
   The DLL writes this default only where no configuration exists yet.
-- Remove the MapSense Bridge (d2rl-mapsense-bridge.dll): the fork does not need it.
+- Remove the MapSense Bridge (d2rl-mapsense-bridge.dll): this MapSense does not need it.
 NOTE
     (cd "$release" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
     echo "release folder: $release"

@@ -1708,7 +1708,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 }
 
 // ---------------------------------------------------------------------------
-// serve: one long-lived helper per game session (MapSense Fork stage 3).
+// serve: one long-lived helper per game session.
 //
 // Requests arrive on stdin and responses leave on stdout as length-prefixed
 // little-endian frames; nothing else is written to stdout. Every one-shot
@@ -1743,7 +1743,7 @@ pub fn main(init: std.process.Init.Minimal) !void {
 // never reused. One environment caps the helper at about 230 MB; switching
 // character or difficulty rebuilds it (about 0.4 s).
 
-pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.2-fork.4";
+pub const helper_identity = "RuffnecKkMapSenseMapgen 1.0.3";
 const serve_protocol_version: u16 = 1;
 const serve_identity = helper_identity ++ " serve 3";
 const MaximumServeEnvironments: usize = 1;

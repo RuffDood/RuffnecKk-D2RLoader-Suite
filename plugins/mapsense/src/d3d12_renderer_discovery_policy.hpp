@@ -161,7 +161,7 @@ constexpr std::size_t NoRendererCandidate =
     return RendererMethodDiscoveryPath::Unavailable;
 }
 
-// MapSense Fork: what one Present does with the overlay renderer. A visible
+// What one Present does with the overlay renderer. A visible
 // overlay frame always wins. Otherwise a pending warm request (set by game
 // events, never by a timer) builds the renderer ahead of the first automap
 // open, or, once it exists, checks the language font set once. Without either,

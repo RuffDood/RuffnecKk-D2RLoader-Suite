@@ -1,7 +1,7 @@
 #pragma once
 
 // Client for `RuffnecKkMapSenseMapgen.exe serve`: one long-lived helper per session instead of one
-// process per GPS replan (MapSense Fork stage 3) or per label/geometry/atlas run (stage 4). Routes
+// process per GPS replan or per label/geometry/atlas run. Routes
 // and atlas requests share the helper and its cache; one request is in flight at a time.
 //
 // The helper starts on the first route request, inside a job object that kills it when the job

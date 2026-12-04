@@ -1,4 +1,4 @@
-// MapSense Fork stage 5: a missing game site switches off only the user-facing features that
+// A missing game site switches off only the user-facing features that
 // depend on it (game_features.hpp), never the plugin and never an unrelated feature. Runs the
 // real matcher on memory-layout dumps of the game:
 //

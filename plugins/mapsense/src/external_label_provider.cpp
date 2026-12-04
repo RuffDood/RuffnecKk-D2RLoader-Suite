@@ -543,9 +543,10 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     startup.lpAttributeList = haveList ? attributes : nullptr;
     PROCESS_INFORMATION processInfo{};
     const auto priorityClass =
-        operation == ExternalLabelProviderOperation::PrewarmGeometry
+        ExternalLabelProviderOperationPriority(operation)
+            == ExternalHelperPriority::Idle
         ? IDLE_PRIORITY_CLASS
-        : BELOW_NORMAL_PRIORITY_CLASS;
+        : NORMAL_PRIORITY_CLASS;
     const BOOL created = CreateProcessW(
             HelperPath.c_str(),
             mutableCommand.data(),

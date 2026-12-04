@@ -241,14 +241,14 @@ void ShutdownD3D12ImGuiHost() noexcept;
 // autonomous client to claim the D3D12 methods without racing MapSense.
 void ShutdownD3D12ImGuiHostAndNotifyClients() noexcept;
 
-// MapSense Fork: why the overlay renderer is built ahead of its first frame.
+// Why the overlay renderer is built ahead of its first frame.
 enum class D3D12ImGuiWarmInitReason : std::uint8_t {
     GameJoined = 1,
     LanguageReady = 2,
     ResizeBuffers = 3,
 };
 
-// MapSense Fork: asks the next Present on D2R's swap chain to build the overlay
+// Asks the next Present on D2R's swap chain to build the overlay
 // renderer now (one attempt), or, if it already exists, to bring its language
 // font set up to date, so neither cost lands on the first automap or menu frame.
 // Called on game events only; the same initialization code runs as on demand.

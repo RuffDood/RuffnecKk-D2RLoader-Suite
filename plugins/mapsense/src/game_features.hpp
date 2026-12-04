@@ -1,7 +1,7 @@
 #pragma once
 
-// MapSense's user-facing features and the game code each one really needs (MapSense Fork,
-// stage 5). The table features (game_patterns.h, from patterns/patterns.toml) are what the code
+// MapSense's user-facing features and the game code each one really needs. The
+// table features (game_patterns.h, from patterns/patterns.toml) are what the code
 // checks; a user feature is available when every table feature it needs was found. A missing
 // site therefore switches off only the user features that depend on it - never the plugin, and
 // never an unrelated feature. game_sites.cpp logs one line per user feature at load;

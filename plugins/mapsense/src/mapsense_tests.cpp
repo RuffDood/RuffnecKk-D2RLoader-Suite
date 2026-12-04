@@ -1461,6 +1461,17 @@ void CheckExternalLabelProviderCoordinatorPolicy() {
         ExternalLabelProviderOperation::PrimaryGeometry) == 30'000U);
     CHECK(ExternalLabelProviderOperationTimeoutMilliseconds(
         ExternalLabelProviderOperation::PrewarmGeometry) == 30'000U);
+    // #417: a below-normal helper starved past its timeout on a loaded machine.
+    // Work the player waits on runs at normal priority; only prewarm yields.
+    CHECK(ExternalLabelProviderOperationPriority(
+        ExternalLabelProviderOperation::Labels)
+        == ExternalHelperPriority::Normal);
+    CHECK(ExternalLabelProviderOperationPriority(
+        ExternalLabelProviderOperation::PrimaryGeometry)
+        == ExternalHelperPriority::Normal);
+    CHECK(ExternalLabelProviderOperationPriority(
+        ExternalLabelProviderOperation::PrewarmGeometry)
+        == ExternalHelperPriority::Idle);
     CHECK(DecideExternalLabelProviderSubmission(
         current, none, none, none, false,
         ExternalLabelProviderOperation::None)

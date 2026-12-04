@@ -1,15 +1,5 @@
 # RuffnecKk D2RLoader Suite
 
-> **This repository is MapSense Fork**: a fork of
-> [RuffnecKk D2RLoader Suite](https://github.com/RuffDood/RuffnecKk-D2RLoader-Suite), made with the
-> author's permission and under the same [MIT licence](LICENSE), to maintain
-> [MapSense](plugins/mapsense/README.md) as `2.2.14-fork.N` ("RuffnecKk MapSense (fork)"). Upstream's
-> copyright, credits and notices are kept. The fork changes only MapSense and what it builds on:
-> D2RLoader 1.4 support (game functions checked by the game's own code, no loader or D2RCore build
-> dependency) and Proton/Wine (a Linux build with clang + mingw-w64; later, fewer helper process starts).
-> The other Suite plugins are upstream's; the shared `common/` code only gained build portability
-> (header-name case, a structured-exception guard). Report fork problems to the fork, not to RuffnecKk.
-
 This is the source repository for RuffnecKk's D2RLoader plugins, JSON memory
 patches, and Diablo II: Resurrected research.
 
