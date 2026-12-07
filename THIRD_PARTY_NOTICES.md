@@ -100,13 +100,13 @@ at `third_party/notices/MINHOOK-LICENSE.txt` (SHA-256
 
 ## toml++ 3.4.0
 
-MapSense uses the header-only
-[toml++](https://github.com/marzer/tomlplusplus) library for its configuration:
+MapSense and Shared Waypoints use the header-only
+[toml++](https://github.com/marzer/tomlplusplus) library for configuration parsing:
 
 - tag: `v3.4.0`;
 - commit: `30172438cee64926dc41fdd9c11fb3ba5b2ba9de`;
 - license: MIT, copyright Mark Gillard;
-- public artifact: `d2rl-ruffneckk-mapsense.dll`.
+- public artifacts: `d2rl-ruffneckk-mapsense.dll` and `d2rl-ruffneckk-shared-waypoints.dll`.
 
 The complete upstream license is retained at
 `third_party/notices/TOMLPLUSPLUS-LICENSE.txt` (SHA-256
@@ -123,7 +123,9 @@ Larzuk Sockets vendors the single-header distribution of
 - retained header SHA-256:
   `5F09D1EEBE9B3557F21DF155869AF13BCDE79B74A0748F82CA946E8CC088AAA0`;
 - primary license: MIT, copyright 2013-2025 Niels Lohmann and contributors;
-- public artifact: `d2rl-ruffneckk-larzuk-sockets.dll`.
+- public artifacts: `d2rl-ruffneckk-larzuk-sockets.dll` and `d2rl-ruffneckk-shared-waypoints.dll`.
+
+Shared Waypoints uses the same vendored header to read mod metadata.
 
 The header also retains Google Abseil utility code under Apache License 2.0
 and Florian Loitsch's Grisu2 implementation under MIT. Complete license texts
