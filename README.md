@@ -51,6 +51,7 @@ or tests that belong to that component. The table highlights several of those pl
 | MapSense | Reveals maps, marks destinations, draws GPS routes, and includes a map seed selector. | Walk/Run and Teleport routes, markers, themes, and custom destinations. |
 | PlayerX Scaling Tweaks | Extends `/players` controls. | Command limit, minimum setting, monster XP and life scaling caps, NoDrop party simulation, and optional Battle.net-style scaling. |
 | Doll Explosion | Delays undead Doll death explosions and makes their physical damage configurable. | Monster IDs, timing, radius, and damage formula. |
+| Shared Waypoints | Shares discovered waypoints between offline characters in a compatible mod while respecting act and quest progression. | No extra options. |
 
 ### Default hotkeys
 
