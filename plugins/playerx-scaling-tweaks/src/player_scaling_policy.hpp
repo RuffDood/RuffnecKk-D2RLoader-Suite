@@ -4,6 +4,9 @@
 #include "player_hotkey.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <initializer_list>
@@ -45,6 +48,20 @@ struct Config {
     std::int32_t hudX{1571};
     std::int32_t hudY{1708};
 };
+
+inline constexpr std::uint32_t MaximumCheckLines = 4;
+
+inline bool TryReserveScalingCheck(
+        const Config& settings, std::atomic<std::uint32_t>& lines) noexcept {
+    if (!settings.showUsageCounters) return false;
+    auto used = lines.load(std::memory_order_relaxed);
+    while (used < MaximumCheckLines) {
+        if (lines.compare_exchange_weak(used, used + 1, std::memory_order_relaxed)) {
+            return true;
+        }
+    }
+    return false;
+}
 
 // Real-player scaling takes precedence over the optional /players NoDrop
 // simulation. Keeping this decision in one pure helper prevents callsites
@@ -109,6 +126,19 @@ constexpr auto MonsterLifeBonusPercent(std::int32_t count) noexcept
     const auto normalized = NormalizePlayerCount(count);
     return normalized <= 8
         ? (normalized - 1) * 50
+        : (normalized - 2) * 50;
+}
+
+// Same shape as the native reader: the live table (indexed by player count,
+// slots 0..8) up to p8, then (players - 2) * 50. A mod that patches the table
+// in place, such as pd2rX's +70% life per player, keeps its values here.
+constexpr auto MonsterLifeBonusPercent(
+        std::int32_t count,
+        const std::array<std::int32_t, 9>& nativeTable) noexcept
+        -> std::int32_t {
+    const auto normalized = NormalizePlayerCount(count);
+    return normalized <= 8
+        ? nativeTable[static_cast<std::size_t>(normalized)]
         : (normalized - 2) * 50;
 }
 
@@ -447,14 +477,19 @@ inline auto ParseToml(
         }
 
         const auto* d2rl = RequireTable(root, "d2rl", error);
-        bool match{};
-        if (!d2rl
-                || !ValidateKeys(*d2rl, "d2rl.", {"match"}, error)
-                || !ReadBool(*d2rl, "match", "d2rl.match", match, error)) {
+        if (!d2rl || !ValidateKeys(*d2rl, "d2rl.", {"match"}, error)) {
             return false;
         }
-        if (!match) {
-            error = "d2rl.match must be true";
+
+        // D2RLoader owns the match paths and reads them from the DLL resource.
+        // Allow true in user files saved before the embedded list was introduced.
+        const auto* match = d2rl->get("match");
+        const auto* matchPaths = match ? match->as_array() : nullptr;
+        const bool validPaths = matchPaths
+            && std::all_of(matchPaths->begin(), matchPaths->end(),
+                [](const auto& path) { return path.is_string(); });
+        if (!validPaths && !(match && match->value_exact<bool>().value_or(false))) {
+            error = "d2rl.match must be an array of strings or legacy true";
             return false;
         }
 

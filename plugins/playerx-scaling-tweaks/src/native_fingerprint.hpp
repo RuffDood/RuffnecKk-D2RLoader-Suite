@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace ruffneckk::player_scaling::native {
@@ -43,8 +44,14 @@ inline constexpr std::uintptr_t MonsterScalingEligibilityContextRva =
 inline constexpr std::uintptr_t PlayerCountBonusOutputContextRva = 0x54306E;
 inline constexpr std::uintptr_t PlayerCountDifficultyOutputContextRva =
     0x5430D6;
+// int32 life-bonus percentages indexed by player count 0..8. The first
+// instruction of PlayerCountBonusOutputContext reads it as
+// [base + rcx*4 + 0x1D3D4A8] (bytes A8 D4 D3 01). A mod may patch it in place
+// (pd2rX core-rules writes 70..490 for players 2-8), so it is read, not assumed.
+inline constexpr std::uintptr_t MonsterLifeBonusTableRva = 0x1D3D4A8;
+inline constexpr std::size_t MonsterLifeBonusTableOperandOffset = 3;
+inline constexpr std::int32_t MonsterLifeBonusTableSlots = 9;
 inline constexpr std::uintptr_t MonsterDamageStatCallRva = 0x588EF8;
-inline constexpr std::uintptr_t GetUnitStatRva = 0x2F5020;
 inline constexpr std::uintptr_t NoDropPlayerCountCallRva = 0x440A7D;
 inline constexpr std::uintptr_t NoDropMonsterCapCallRva = 0x440AC1;
 inline constexpr std::uintptr_t NoDropMonsterCapContextRva = 0x440AB8;
@@ -128,11 +135,6 @@ inline constexpr std::array<std::uint8_t, 16>
     PlayersOfflineDifficultySetterContext{
         0xE8, 0x67, 0x91, 0xF5, 0xFF, 0x41, 0x8B, 0xD4,
         0x48, 0x8B, 0xC8, 0xE8, 0x9C, 0x67, 0xBA, 0x00};
-inline constexpr std::array<std::uint8_t, 32> GetUnitStatEntry{
-    0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C,
-    0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57,
-    0x48, 0x83, 0xEC, 0x20, 0x41, 0x0F, 0xB7, 0xE8,
-    0x8B, 0xFA, 0x48, 0x8B, 0xD9, 0x48, 0x85, 0xC9};
 inline constexpr std::array<std::uint8_t, 32> GetPlayerCountEntry{
     0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x4C, 0x8D,
     0x44, 0x24, 0x30, 0xC7, 0x44, 0x24, 0x30, 0x00,
@@ -193,6 +195,18 @@ inline constexpr std::array<std::uint8_t, 53> PlayerCountBonusOutputContext{
     0x80, 0x03, 0xC0, 0x89, 0x47, 0x04, 0x89, 0x0F,
     0xEB, 0x05, 0xBE, 0x01, 0x00, 0x00, 0x00, 0x4C,
     0x8B, 0xC3, 0x89, 0x77, 0x10};
+// The admitted output context pins the life-table operand, so the table RVA
+// above is covered by the same fail-closed fingerprint.
+static_assert(
+    (static_cast<std::uintptr_t>(PlayerCountBonusOutputContext[
+         MonsterLifeBonusTableOperandOffset])
+     | (static_cast<std::uintptr_t>(PlayerCountBonusOutputContext[
+           MonsterLifeBonusTableOperandOffset + 1]) << 8)
+     | (static_cast<std::uintptr_t>(PlayerCountBonusOutputContext[
+           MonsterLifeBonusTableOperandOffset + 2]) << 16)
+     | (static_cast<std::uintptr_t>(PlayerCountBonusOutputContext[
+           MonsterLifeBonusTableOperandOffset + 3]) << 24))
+    == MonsterLifeBonusTableRva);
 inline constexpr std::array<std::uint8_t, 23>
     PlayerCountDifficultyOutputContext{
         0x0F, 0xB6, 0x8D, 0x06, 0x01, 0x00, 0x00, 0x8B,
