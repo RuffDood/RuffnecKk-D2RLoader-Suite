@@ -115,13 +115,52 @@ enum class Outcome {
 
 enum class Category : std::size_t { Route = 0U, Atlas = 1U };
 
+// What is kept of a helper's stderr: its first and its last bytes, so a panic message at the start
+// and the last words before an exit both survive a flood. The reader thread appends to it as the
+// helper writes; the pipe is always drained, so a helper cannot block on stderr.
+inline constexpr std::size_t HelperStderrHeadBytes = 1'024U;
+inline constexpr std::size_t HelperStderrTailBytes = 3'072U;
+inline constexpr std::size_t MaximumHelperStderrBytes = HelperStderrHeadBytes + HelperStderrTailBytes;
+
+// Ends the reader thread of a stderr pipe before its read end is closed. The thread stays blocked in
+// ReadFile while any process still holds the pipe's write end, so the read is cancelled, repeatedly
+// (a cancel sent before the thread enters ReadFile is lost), for at most about two seconds. Returns
+// true when the thread has ended: then `thread` and `pipe` are both closed and set to nullptr. When
+// the thread is still alive, `pipe` is leaked (set to nullptr, not closed) so that its handle value
+// cannot be reused under the running reader; `thread` is closed either way.
+auto StopStderrReaderThread(HANDLE& thread, HANDLE& pipe) noexcept -> bool;
+
+class StderrCapture final {
+public:
+    void Append(const char* data, std::size_t size) noexcept;
+    void Clear() noexcept;
+    // Head, a truncation marker when bytes were dropped, tail. At most MaximumHelperStderrBytes
+    // plus the marker; empty when the helper wrote nothing.
+    [[nodiscard]] auto Text() const noexcept -> std::string;
+
+private:
+    mutable std::mutex mutex_;
+    std::string head_;
+    std::string tail_;
+    bool dropped_{};
+};
+
 struct Result final {
     Outcome outcome{Outcome::HelperFailed};
     std::vector<std::uint8_t> bytes;
     std::string text;
     const char* stage{""};
     DWORD windowsError{};
+    // HelperFailed only: the bounded stderr of the helper that failed (see StderrCapture).
+    std::string helperStderr;
 };
+
+// The text for the `output=[...]` field of a failure line: the helper's stderr when the helper
+// itself failed, otherwise the error name it answered with.
+[[nodiscard]] inline auto HelperFailureOutput(const Result& result) -> std::string_view {
+    return result.outcome == Outcome::HelperFailed ? std::string_view(result.helperStderr)
+                                                   : std::string_view(result.text);
+}
 
 struct Counters final {
     std::uint64_t processesStarted{};
@@ -184,6 +223,8 @@ private:
     void FailHelper(Result& result, const char* stage, Io io) noexcept;
     void Kill() noexcept;
     void CloseHandles() noexcept;
+    void StopStderrReader() noexcept;
+    static auto WINAPI ReadStderr(void* client) -> DWORD;
     void Log(bool warning, const std::string& message) const noexcept;
 
     std::filesystem::path helperPath_;
@@ -199,6 +240,9 @@ private:
     HANDLE toHelper_{};
     HANDLE fromHelper_{};
     HANDLE ioEvent_{};
+    HANDLE stderrRead_{};     // read end of the helper's stderr pipe
+    HANDLE stderrThread_{};   // drains it into stderrCapture_ until the helper's end closes
+    StderrCapture stderrCapture_;  // kept after the helper is gone, until the next start
     bool exitedByItself_{};   // the last failure was the helper ending on its own ...
     DWORD exitCode_{};        // ... with this exit code
     HANDLE helperCancel_{};   // the helper's cancel event (named after its process id)

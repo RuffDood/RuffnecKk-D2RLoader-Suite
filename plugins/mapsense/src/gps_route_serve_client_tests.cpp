@@ -13,11 +13,16 @@
 //   cancel       identity "serve 3"; a geometry/atlas request waits up to 1.5 s for the cancel
 //                event named after its process id and answers status 1 "Cancelled" when it is set
 //   slow-atlas   a "serve 2" helper (no cancel) that answers geometry/atlas after 600 ms
+//   panic-route  writes a Zig-style panic line to stderr and exits with code 3 when a route arrives
+//   flood-route  writes 8 MiB to stderr, ending with a marker line, then exits with code 3 when a
+//                route arrives
+//   noisy-serve  writes a line to stderr for every request and answers it normally
 // With MAPSENSE_REAL_HELPER=<path of RuffnecKkMapSenseMapgen.exe> only the real-helper cancel
 // test runs (ctest: RUFFNECKK_MAPSENSE_HELPER_EXE).
 // "<exe> job-child" starts a client, prints the helper pid and exits without shutting it down.
 
 #include "gps_route_serve_client.hpp"
+#include "helper_failure_diagnostics.hpp"
 
 #include <tlhelp32.h>
 
@@ -61,6 +66,11 @@ void Reply(HANDLE out, std::uint32_t id, std::uint16_t status, const void* paylo
     if (size != 0U) WriteFile(out, payload, size, &written, nullptr);
 }
 
+void WriteStderr(const std::string& text) {
+    DWORD written{};
+    WriteFile(GetStdHandle(STD_ERROR_HANDLE), text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+}
+
 auto RunFakeHelper() -> int {
     char mode[64]{};
     GetEnvironmentVariableA("MAPSENSE_FAKE_HELPER", mode, sizeof(mode));
@@ -98,6 +108,14 @@ auto RunFakeHelper() -> int {
             Reply(out, id, 1U, "StartBlocked", 12U);
         } else if (std::strcmp(mode, "crash-route") == 0) {
             ExitProcess(3U);
+        } else if (std::strcmp(mode, "panic-route") == 0) {
+            WriteStderr("panic: index out of bounds: index 513, len 513\n");
+            ExitProcess(3U);
+        } else if (std::strcmp(mode, "flood-route") == 0) {
+            const std::string chunk(1'023U, 'x');
+            for (unsigned count = 0U; count < 8U * 1'024U; ++count) WriteStderr(chunk + "\n");
+            WriteStderr("flood-end-marker\n");
+            ExitProcess(3U);
         } else if (std::strcmp(mode, "hang-route") == 0 && kind == 2U) {
             Sleep(INFINITE);
         } else if (std::strcmp(mode, "hang-atlas") == 0 && kind >= 4U) {
@@ -106,6 +124,7 @@ auto RunFakeHelper() -> int {
                 && WaitForSingleObject(cancel, 1'500U) == WAIT_OBJECT_0) {
             Reply(out, id, 1U, "Cancelled", 9U);
         } else if (kind >= 4U) {
+            if (std::strcmp(mode, "noisy-serve") == 0) WriteStderr("noise: atlas request\n");
             if (kind >= 5U && std::strcmp(mode, "slow-atlas") == 0) Sleep(600U);
             // labels: text; geometry/atlas: u32 text length, text, binary
             const char text[] = "MS1 H 3\n";
@@ -121,6 +140,7 @@ auto RunFakeHelper() -> int {
             }
             Reply(out, id, 0U, body.data(), static_cast<std::uint32_t>(body.size()));
         } else {
+            if (std::strcmp(mode, "noisy-serve") == 0) WriteStderr("noise: route request\n");
             std::vector<std::uint8_t> body{'M', 'S', 'R', '2'};
             body.insert(body.end(), payload.begin(), payload.end());
             Reply(out, id, 0U, body.data(), static_cast<std::uint32_t>(body.size()));
@@ -293,6 +313,138 @@ void TestCrashFallback() {
     Expect(d.outcome == Outcome::Unavailable && client.GetCounters().unavailable, "after 3 failures in a row the one-shot path takes over");
     Expect(log.size() == 3U, "one log line per failure, none per later request");
     Expect(!client.GetCounters().atlasUnavailable, "route failures leave label/atlas requests on serve");
+}
+
+void TestHelperStderrInFailureLine() {
+    SetMode("panic-route");
+    Client client;
+    client.Configure(SelfPath(), nullptr, {});
+    const auto result = client.Route(MakeRequest(1U), 5'000U);
+    Expect(result.outcome == Outcome::HelperFailed && std::string_view(result.stage) == "serve-helper-exit",
+        "a helper that panics ends the request with serve-helper-exit");
+    Expect(result.helperStderr.find("panic: index out of bounds: index 513, len 513") != std::string::npos,
+        "the result carries what the helper wrote to stderr");
+    const auto line = RuffnecKk::MapSense::Detail::FormatHelperFailure({
+        .stage = result.stage, .windowsError = result.windowsError, .command = "serve",
+        .output = HelperFailureOutput(result)});
+    Expect(line.find("stage=serve-helper-exit") != std::string::npos
+            && line.find("output=[panic: index out of bounds: index 513, len 513") != std::string::npos,
+        "the serve-helper-exit failure line's output=[...] holds the helper's stderr");
+    client.Shutdown();
+}
+
+void TestHelperStderrIsBounded() {
+    SetMode("flood-route");
+    Client client;
+    client.Configure(SelfPath(), nullptr, {});
+    const auto started = GetTickCount64();
+    const auto result = client.Route(MakeRequest(1U), 20'000U);
+    const auto elapsed = GetTickCount64() - started;
+    Expect(result.outcome == Outcome::HelperFailed && std::string_view(result.stage) == "serve-helper-exit",
+        "a helper flooding stderr is not blocked by it and ends with serve-helper-exit");
+    Expect(elapsed < 10'000U, "the flood is drained, not waited out until the request deadline");
+    Expect(result.helperStderr.size() <= MaximumHelperStderrBytes + 64U,
+        "the captured stderr stays within its bound after an 8 MiB flood");
+    Expect(result.helperStderr.find("flood-end-marker") != std::string::npos,
+        "the captured stderr keeps the end of the flood");
+    const auto line = RuffnecKk::MapSense::Detail::FormatHelperFailure({
+        .stage = result.stage, .command = "serve", .output = HelperFailureOutput(result)});
+    Expect(line.size() < 4'000U, "the failure line stays short");
+    StderrCapture capture;
+    const std::string block(10'000U, 'y');
+    for (unsigned count = 0U; count < 1'000U; ++count) capture.Append(block.data(), block.size());
+    Expect(capture.Text().size() <= MaximumHelperStderrBytes + 64U, "the capture itself never grows past its bound");
+    client.Shutdown();
+}
+
+auto WINAPI BlockedReader(void* pipe) -> DWORD {
+    char byte{};
+    DWORD read{};
+    ReadFile(static_cast<HANDLE>(pipe), &byte, 1U, &read, nullptr);
+    return 0U;
+}
+
+struct DeafReaderState {
+    HANDLE release;
+    HANDLE pipe;
+};
+
+// A reader that never sits in an I/O call, so a cancel cannot reach it.
+auto WINAPI DeafReader(void* state) -> DWORD {
+    const auto* shared = static_cast<DeafReaderState*>(state);
+    WaitForSingleObject(shared->release, INFINITE);
+    return 0U;
+}
+
+auto HandleIsOpen(HANDLE handle) -> bool {
+    DWORD flags{};
+    return GetHandleInformation(handle, &flags) != FALSE;
+}
+
+void TestStderrReaderIsJoinedOrLeaked() {
+    // The write end stays open past the helper: the blocked reader is cancelled and joined, and the
+    // read end is closed.
+    HANDLE read{};
+    HANDLE write{};
+    Expect(CreatePipe(&read, &write, nullptr, 0U) != FALSE, "a pipe for the reader test");
+    HANDLE thread = CreateThread(nullptr, 0U, &BlockedReader, read, 0U, nullptr);
+    HANDLE pipe = read;
+    const HANDLE readValue = read;
+    const auto started = GetTickCount64();
+    Expect(StopStderrReaderThread(thread, pipe), "a reader blocked on an open write end is cancelled and joined");
+    Expect(GetTickCount64() - started < 3'000U, "the join is bounded");
+    Expect(thread == nullptr && pipe == nullptr && !HandleIsOpen(readValue),
+        "after a join the thread handle and the read end are closed");
+    CloseHandle(write);
+
+    // A reader that survives every cancel keeps its handle: the read end is leaked, not closed, so
+    // its value cannot be reused under the running reader.
+    HANDLE read2{};
+    HANDLE write2{};
+    Expect(CreatePipe(&read2, &write2, nullptr, 0U) != FALSE, "a second pipe for the reader test");
+    DeafReaderState state{CreateEventW(nullptr, TRUE, FALSE, nullptr), read2};
+    HANDLE deaf = CreateThread(nullptr, 0U, &DeafReader, &state, 0U, nullptr);
+    HANDLE deafThread = nullptr;
+    Expect(DuplicateHandle(GetCurrentProcess(), deaf, GetCurrentProcess(), &deafThread, SYNCHRONIZE, FALSE, 0U) != FALSE,
+        "a second handle to watch the reader");
+    HANDLE pipe2 = read2;
+    Expect(!StopStderrReaderThread(deaf, pipe2), "a reader that ignores the cancel is reported as still running");
+    Expect(deaf == nullptr && pipe2 == nullptr, "the owner's handles are cleared either way");
+    Expect(HandleIsOpen(read2), "the read end of a still-running reader is leaked, not closed");
+    Expect(WaitForSingleObject(deafThread, 0U) == WAIT_TIMEOUT, "the reader is still running");
+    SetEvent(state.release);
+    WaitForSingleObject(deafThread, 5'000U);
+    CloseHandle(deafThread);
+    CloseHandle(state.release);
+    CloseHandle(read2);
+    CloseHandle(write2);
+}
+
+void TestNormalSessionLogsNothingNew() {
+    SetMode("noisy-serve");
+    Client client;
+    std::vector<std::string> log;
+    client.Configure(SelfPath(), nullptr, [&log](bool warning, const std::string& message) {
+        log.push_back(std::string(warning ? "W " : "I ") + message);
+    });
+    bool allAnswered = true;
+    bool silent = true;
+    for (std::uint32_t index = 0U; index < 20U; ++index) {
+        const auto result = client.Route(MakeRequest(index), 5'000U);
+        allAnswered = allAnswered && result.outcome == Outcome::Route;
+        silent = silent && result.helperStderr.empty();
+    }
+    AtlasRequest atlas{};
+    atlas.seed = 1U;
+    atlas.act = 2;
+    const auto labels = client.Atlas(Kind::Labels, atlas, 5'000U, nullptr);
+    allAnswered = allAnswered && labels.outcome == Outcome::Route;
+    silent = silent && labels.helperStderr.empty();
+    Expect(allAnswered, "a helper that writes to stderr while answering still answers");
+    Expect(silent, "a successful request carries no stderr");
+    Expect(log.size() == 1U && log.front().rfind("I MapSense helper: started", 0U) == 0U,
+        "a normal session logs only the start line, as before");
+    client.Shutdown();
 }
 
 void TestOldHelper() {
@@ -707,6 +859,10 @@ int main(int argc, char** argv) {
     TestServeAndRestart();
     TestRouteErrorKeepsHelper();
     TestCrashFallback();
+    TestHelperStderrInFailureLine();
+    TestHelperStderrIsBounded();
+    TestStderrReaderIsJoinedOrLeaked();
+    TestNormalSessionLogsNothingNew();
     TestOldHelper();
     TestStartFailureIsRetried();
     TestTimeoutAndStop();
