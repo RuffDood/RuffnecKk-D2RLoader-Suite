@@ -26,10 +26,19 @@ namespace {
 
 using NativeGridFn = void(__fastcall*)(void*) noexcept;
 
+// The tail padding is intended. MSVC reports it (C4324) only in Debug, where std::vector is
+// 32 bytes and 0xB8 + 32 is not a multiple of 16; that broke the /WX Debug build.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 struct alignas(16) PrivateActiveRoomClone final {
     std::array<std::byte, GpsCollisionProbeCloneBytes> descriptor{};
     std::vector<void*> neighbours;
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 static_assert(offsetof(PrivateActiveRoomClone, descriptor) == 0U);
 static_assert(GpsCollisionProbeCloneBytes
