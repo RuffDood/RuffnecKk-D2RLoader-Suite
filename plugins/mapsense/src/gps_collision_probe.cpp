@@ -26,10 +26,20 @@ namespace {
 
 using NativeGridFn = void(__fastcall*)(void*) noexcept;
 
+// alignas(16) is required for the native room; the resulting tail padding is harmless. MSVC
+// reports that padding (C4324) only in Debug, where std::vector is 32 bytes, which broke the
+// /WX Debug build.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)
+#endif
 struct alignas(16) PrivateActiveRoomClone final {
     std::array<std::byte, GpsCollisionProbeCloneBytes> descriptor{};
     std::vector<void*> neighbours;
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 static_assert(offsetof(PrivateActiveRoomClone, descriptor) == 0U);
 static_assert(GpsCollisionProbeCloneBytes
