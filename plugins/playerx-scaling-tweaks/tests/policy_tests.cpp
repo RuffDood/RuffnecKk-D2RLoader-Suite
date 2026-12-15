@@ -47,6 +47,25 @@ auto ReplaceOne(
     return source;
 }
 
+void TestScalingCheckAllowance() {
+    Config settings{};
+    std::atomic<std::uint32_t> offense{}, noDrop{};
+    for (auto* lines : {&offense, &noDrop}) {
+        for (int i = 0; i < 10; ++i) {
+            Require(!TryReserveScalingCheck(settings, *lines), "default diagnostics stay silent");
+        }
+        Require(lines->load() == 0, "disabled diagnostics consume no samples");
+    }
+    settings.showUsageCounters = true;
+    for (auto* lines : {&offense, &noDrop}) {
+        for (unsigned i = 0; i < MaximumCheckLines; ++i) {
+            Require(TryReserveScalingCheck(settings, *lines), "all diagnostic samples remain available");
+        }
+        Require(!TryReserveScalingCheck(settings, *lines), "per-hook sample limit");
+        Require(lines->load() == MaximumCheckLines, "exhausted allowance stays bounded");
+    }
+}
+
 void TestPlayerControlsConfig() {
     auto root = toml::parse(ReadText(PLAYER_SCALING_TOML_FILE));
     auto& count = *root["player-count"].as_table();
@@ -285,6 +304,15 @@ void TestCommandAndChannelPolicy() {
     Require(MonsterLifeBonusPercent(8) == 350, "p8 life bonus");
     Require(MonsterLifeBonusPercent(9) == 350, "p9 life extension");
     Require(MonsterLifeBonusPercent(16) == 700, "p16 life extension");
+    constexpr std::array<std::int32_t, 9> vanillaLife{0, 0, 50, 100, 150, 200, 250, 300, 350};
+    constexpr std::array<std::int32_t, 9> pd2Life{0, 0, 70, 140, 210, 280, 350, 420, 490};
+    for (std::int32_t players = 1; players <= 16; ++players) {
+        Require(MonsterLifeBonusPercent(players, vanillaLife) == MonsterLifeBonusPercent(players),
+            "vanilla life table matches the fixed policy");
+    }
+    Require(MonsterLifeBonusPercent(3, pd2Life) == 140, "pd2 p3 life bonus is read from the table");
+    Require(MonsterLifeBonusPercent(8, pd2Life) == 490, "pd2 p8 life bonus is read from the table");
+    Require(MonsterLifeBonusPercent(9, pd2Life) == 350, "above p8 keeps the native formula");
     Require(MonsterExperienceBonusPercent(8) == 350, "p8 XP bonus");
     Require(MonsterExperienceBonusPercent(9) == 350, "p9 XP extension");
     Require(MonsterExperienceBonusPercent(16) == 420, "p16 XP extension");
@@ -497,10 +525,20 @@ void TestInvalidToml() {
             && error.find("unknown setting") != std::string::npos,
         "unknown option rejected");
 
-    text = ReplaceOne(original, "match = true", "match = false");
+    const auto matchStart = original.find("match = [");
+    Require(matchStart != std::string::npos, "default match array present");
+    const auto matchEnd = original.find(']', matchStart);
+    Require(matchEnd != std::string::npos, "default match array ends");
+    const auto defaultMatch = original.substr(matchStart, matchEnd - matchStart + 1);
+    text = ReplaceOne(original, defaultMatch, "match = false");
     Require(!ParseToml(text, config, error)
-            && error == "d2rl.match must be true",
+            && error == "d2rl.match must be an array of strings or legacy true",
         "D2RLoader match false rejected");
+
+    text = ReplaceOne(original, defaultMatch, "match = [\"enabled\", 42]");
+    Require(!ParseToml(text, config, error)
+            && error == "d2rl.match must be an array of strings or legacy true",
+        "D2RLoader match array must contain strings");
 }
 
 void TestStaticContract() {
@@ -526,6 +564,21 @@ void TestStaticContract() {
             ".flags = D2RL::PluginFlags::Shared | "
             "D2RL::PluginFlags::NativeHooks") != std::string::npos,
         "plugin metadata declares the shared execution role");
+    Require(plugin.find("NativeStatCompat") == std::string::npos
+            && plugin.find("MapsStatCompat") == std::string::npos
+            && plugin.find("BindStatService()") != std::string::npos
+            && plugin.find("stats::ValueKind::Effective") != std::string::npos
+            && plugin.find("stats=StatService") != std::string::npos
+            && fingerprint.find("\"rva\": \"0x2F5020\"") == std::string::npos,
+        "monster stat reads use StatService, no shared stat table or GetUnitStat pin");
+    constexpr auto RefusedReadGuard =
+        "const auto read = ReadMonsterStat(monster, statId, layer);\n"
+        "    if (!read) return 0;";
+    const auto offenseGuard = plugin.find(RefusedReadGuard);
+    const auto noDropGuard = plugin.rfind(RefusedReadGuard);
+    Require(offenseGuard != std::string::npos && offenseGuard != noDropGuard
+            && plugin.find("read=StatService result=success") != std::string::npos,
+        "both stat hooks return zero before scaling or logging a refused read");
     Require(plugin.find("InstallInlineHook") != std::string::npos,
         "managed entry hook");
     Require(plugin.find("installSite(native::PlayersAtoiCallRva")
@@ -602,6 +655,7 @@ void TestStaticContract() {
 } // namespace
 
 int main() {
+    TestScalingCheckAllowance();
     TestPlayerControlsConfig();
     TestNativeCommandRange();
     TestDefaultToml();

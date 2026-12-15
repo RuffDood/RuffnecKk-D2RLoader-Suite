@@ -54,7 +54,7 @@ target_include_directories(ruffneckk_playerx_scaling_tweaks PRIVATE
 )
 target_link_libraries(ruffneckk_playerx_scaling_tweaks PRIVATE
     D2RLPlugin::D2RLPlugin
-    RuffnecKk::MapsStatCompat
+    RuffnecKk::Common
     tomlplusplus::tomlplusplus
     user32
 )

@@ -264,7 +264,21 @@ show-usage-counters = false
 
 # Required for D2RLoader to associate this configuration with the plugin.
 # Do not change.
-match = true
+match = [
+    "enabled",
+    "battle-net-simulation.enabled",
+    "player-count.minimum-scaling-players",
+    "player-count.maximum-command-players",
+    "player-count.start-game-players",
+    "monster-life-scaling.enabled",
+    "monster-life-scaling.maximum-players",
+    "monster-experience-scaling.enabled",
+    "monster-experience-scaling.maximum-players",
+    "monster-offense-scaling.enabled",
+    "monster-offense-scaling.maximum-players",
+    "no-drop.minimum-effective-players",
+    "no-drop.players-command-simulates-nearby-party",
+]
 
 
 # =============================================================================

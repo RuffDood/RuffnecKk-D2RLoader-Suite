@@ -169,13 +169,6 @@
       "expected": "E8 67 91 F5 FF 41 8B D4 48 8B C8 E8 9C 67 BA 00"
     },
     {
-      "name": "GetUnitStat",
-      "rva": "0x2F5020",
-      "size": 32,
-      "unique": true,
-      "expected": "48 89 5C 24 10 48 89 6C 24 18 48 89 74 24 20 57 48 83 EC 20 41 0F B7 E8 8B FA 48 8B D9 48 85 C9"
-    },
-    {
       "name": "GetPlayerCount",
       "rva": "0x4251E0",
       "size": 32,

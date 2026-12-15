@@ -1,9 +1,8 @@
-#include <RuffnecKk/maps_stat_compat.hpp>
 #include <D2RLPlugin/api.h>
-#include <RuffnecKk/native_stat_compat.hpp>
 #include <RuffnecKk/tracked_native_transform_d2rl.hpp>
 
 #include "default_config.hpp"
+#include "stat_service.hpp"
 #include "native_fingerprint.hpp"
 #include "player_scaling_policy.hpp"
 #include "players_command.hpp"
@@ -28,6 +27,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -74,7 +74,11 @@ SetPlayerCountFn RealSetPlayerCount{};
 SetOfflineDifficultyRangeFn RealSetOfflineDifficultyRange{};
 GetOfflineDifficultySettingFn RealGetOfflineDifficultySetting{};
 GetPlayerCountBonusFn RealGetPlayerCountBonus{};
-RuffnecKk::NativeStatCompat::Adapter NativeStats{};
+const stats::StatService* Stats{};
+std::atomic<std::uint64_t> StatReadFailures{};
+std::atomic<std::uint32_t> OffenseCheckLines{};
+std::atomic<std::uint32_t> NoDropCheckLines{};
+std::atomic<std::uint32_t> LifeCheckLines{};
 GetPlayerCountFn RealGetPlayerCount{};
 GetCommandModeFn RealGetCommandMode{};
 CommitPlayersCommandFn RealCommitPlayersCommand{};
@@ -95,7 +99,7 @@ constexpr D2RL::PluginInfo Info{
     .apiVersion = D2RL_PLUGIN_API_VERSION,
     .id = "ruffneckk-playerx-scaling-tweaks",
     .name = "PlayerX Scaling Tweaks",
-    .version = "1.3.2",
+    .version = "1.3.2+v141.1",
     .author = "RuffnecKk",
     .description = "Tweaks player-count floors and independent scaling caps.",
     .flags = D2RL::PluginFlags::Shared | D2RL::PluginFlags::NativeHooks,
@@ -319,16 +323,89 @@ void ReleaseOwnership() noexcept {
     OwnershipMutex = nullptr;
 }
 
-auto NativeStatFailureLabel() noexcept -> const char* {
-    using Failure = RuffnecKk::NativeStatCompat::Failure;
-    switch (NativeStats.LastFailure()) {
-    case Failure::ReadFailed: return "memory read failed";
-    case Failure::CanonicalMismatch: return "canonical entry mismatch";
-    case Failure::ProviderEncoding: return "provider relay encoding mismatch";
-    case Failure::ProviderPointer: return "provider relay target mismatch";
-    case Failure::ProviderWitness: return "provider witness mismatch";
-    default: return "invalid compatibility contract";
+// The monster offense and NoDrop cap call sites read one monster stat through
+// the loader's StatService (Effective value, the value GetUnitStat returned).
+auto BindStatService() noexcept -> bool {
+    Stats = nullptr;
+    const void* raw = nullptr;
+    const auto result = Context->QueryService(
+        stats::StatServiceId, stats::StatServiceAbiVersion, &raw);
+    const auto* service = static_cast<const stats::StatService*>(raw);
+    if (result != D2RL::ServiceQueryResult::Success
+            || !stats::HasReadUnitStat(service)) {
+        char message[320]{};
+        std::snprintf(
+            message, sizeof(message),
+            "PlayerX Scaling Tweaks: StatService unavailable (query=%u); "
+            "monster offense and NoDrop cap scaling need it; plugin refused.",
+            static_cast<unsigned>(result));
+        Context->LogError(message);
+        return false;
     }
+    Stats = service;
+    return true;
+}
+
+auto ReadMonsterStat(
+        void* monster, std::int32_t statId, std::int32_t layer) noexcept
+        -> std::optional<std::int32_t> {
+    const auto* service = Stats;
+    std::int32_t value{};
+    if (service == nullptr || monster == nullptr || statId < 0) {
+        StatReadFailures.fetch_add(1, std::memory_order_relaxed);
+        return std::nullopt;
+    }
+    const auto result = service->readUnitStat(
+        Context, monster, static_cast<std::uint32_t>(statId),
+        static_cast<std::uint16_t>(layer), stats::ValueKind::Effective,
+        &value);
+    if (result != stats::Result::Success) {
+        if (StatReadFailures.fetch_add(1, std::memory_order_relaxed) == 0
+                && Context != nullptr) {
+            char message[256]{};
+            std::snprintf(
+                message, sizeof(message),
+                "PlayerX: StatService readUnitStat(stat=%d, layer=%d) refused (%s); "
+                "this scaling adjustment is skipped and the hook returns 0.",
+                statId, layer, stats::ResultLabel(result));
+            Context->LogWarn(message);
+        }
+        return std::nullopt;
+    }
+    return value;
+}
+
+void LogScalingCheck(
+        const char* site,
+        std::int32_t statId, std::int32_t layer, std::int32_t observed,
+        std::int32_t adjusted, std::int32_t floor,
+        std::int32_t cap) noexcept {
+    if (Context == nullptr) {
+        return;
+    }
+    char message[320]{};
+    std::snprintf(
+        message, sizeof(message),
+        "PlayerX check: %s stat=%d layer=%d read=StatService result=success observed=%d "
+        "adjusted=%d floor=%d cap=%d.",
+        site, statId, layer, observed, adjusted, floor, cap);
+    Context->LogInfo(message);
+}
+
+void LogLifeCheck(
+        std::int32_t observed, std::int32_t adjusted,
+        std::int32_t nativeLife, std::int32_t life,
+        std::int32_t floor, std::int32_t cap) noexcept {
+    if (Context == nullptr) {
+        return;
+    }
+    char message[256]{};
+    std::snprintf(
+        message, sizeof(message),
+        "PlayerX check: monster-life observed=%d adjusted=%d native=%d life=%d "
+        "floor=%d cap=%d.",
+        observed, adjusted, nativeLife, life, floor, cap);
+    Context->LogInfo(message);
 }
 
 auto ValidateNativeFingerprint() noexcept -> bool {
@@ -338,17 +415,7 @@ auto ValidateNativeFingerprint() noexcept -> bool {
         return false;
     }
 
-    if (!NativeStats.BindCurrentProcess(
-            Base,
-            RuffnecKk::NativeStatCompat::ToMask(
-                RuffnecKk::NativeStatCompat::Helper::GetUnitStat),
-            RuffnecKk::MapsStatCompat::Diagnostics(Context))) {
-        char message[256]{};
-        std::snprintf(
-            message, sizeof(message),
-            "PlayerX Scaling Tweaks: stat compatibility admission failed (%s); plugin refused.",
-            NativeStatFailureLabel());
-        Context->LogError(message);
+    if (!BindStatService()) {
         return false;
     }
     struct Check {
@@ -511,8 +578,29 @@ void __fastcall HookGetPlayerCountBonus(
     const auto experienceCount = ResolveScalingCount(
         observed, settings.minimumScalingPlayers,
         settings.monsterExperience);
-    const auto newLife = MonsterLifeBonusPercent(lifeCount);
+    const auto nativeLife = output[0];
+    // An unchanged count keeps the native life output as returned. A changed
+    // count is read from the same live table the native reader uses, so a
+    // table patched by the mod (pd2rX: +70% per player) is preserved.
+    std::array<std::int32_t, native::MonsterLifeBonusTableSlots> lifeTable{};
+    const auto tableAddress = Base + native::MonsterLifeBonusTableRva;
+    if (lifeCount != observed
+            && !IsReadableRange(tableAddress, sizeof(lifeTable))) {
+        return;
+    }
+    if (lifeCount != observed) {
+        std::memcpy(lifeTable.data(),
+            reinterpret_cast<const void*>(tableAddress), sizeof(lifeTable));
+    }
+    const auto newLife = lifeCount == observed
+        ? nativeLife
+        : MonsterLifeBonusPercent(lifeCount, lifeTable);
     const auto newExperience = MonsterExperienceBonusPercent(experienceCount);
+    if (TryReserveScalingCheck(settings, LifeCheckLines)) {
+        LogLifeCheck(observed, lifeCount, nativeLife, newLife,
+            settings.minimumScalingPlayers,
+            settings.monsterLife.maximumPlayers);
+    }
     if (output[0] != newLife || output[1] != newExperience
             || output[4] != baseline) {
         BonusAdjustments.fetch_add(1, std::memory_order_relaxed);
@@ -528,13 +616,20 @@ auto __fastcall HookMonsterOffensePlayerCount(
         std::int32_t layer) noexcept -> std::int32_t {
     const auto snapshot = LiveSettings.Read();
     const auto& settings = *snapshot;
-    const auto observed = NativeStats.GetUnitStat(
-        monster, statId, static_cast<std::uint16_t>(layer));
+    const auto read = ReadMonsterStat(monster, statId, layer);
+    if (!read) return 0;
+    const auto observed = *read;
     if (!Operational.load(std::memory_order_acquire)) return observed;
     const auto adjusted = ResolveScalingCount(
         observed, settings.minimumScalingPlayers, settings.monsterOffense);
     if (adjusted != observed) {
         OffenseAdjustments.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (TryReserveScalingCheck(settings, OffenseCheckLines)) {
+        LogScalingCheck(
+            "monster-offense", statId, layer, observed,
+            adjusted, settings.minimumScalingPlayers,
+            settings.monsterOffense.maximumPlayers);
     }
     return adjusted;
 }
@@ -568,8 +663,9 @@ __declspec(noinline) auto __fastcall HookNoDropMonsterCap(
         const std::int32_t* effectiveNoDropSlot) noexcept -> std::int32_t {
     const auto snapshot = LiveSettings.Read();
     const auto& settings = *snapshot;
-    const auto observed = NativeStats.GetUnitStat(
-        monster, statId, static_cast<std::uint16_t>(layer));
+    const auto read = ReadMonsterStat(monster, statId, layer);
+    if (!read) return 0;
+    const auto observed = *read;
     if (!Operational.load(std::memory_order_acquire)
             || !IsNoDropAdjustmentEnabled(settings)) {
         return observed;
@@ -581,6 +677,11 @@ __declspec(noinline) auto __fastcall HookNoDropMonsterCap(
         IsNoDropPartySimulationEnabled(settings), settings.noDrop.minimumEffectivePlayers);
     if (adjusted != observed) {
         NoDropAdjustments.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (TryReserveScalingCheck(settings, NoDropCheckLines)) {
+        LogScalingCheck(
+            "nodrop-cap", statId, layer, observed, adjusted,
+            settings.noDrop.minimumEffectivePlayers, effectiveNoDrop);
     }
     return adjusted;
 }
@@ -741,7 +842,7 @@ auto Status(
     const auto writeBaseStatus = [&](const char* suffix) {
         return std::snprintf(
             message, sizeof(message),
-        "PlayerX Scaling Tweaks 1.3.2: active=%s; source=%s; players=%d..%d; start=%d; hotkeys=%zu; life=%s/%d; xp=%s/%d; offense=%s/%d; nodrop=%s; nodrop-min=%d; config=%s%s",
+        "PlayerX Scaling Tweaks 1.3.2+v141.1: active=%s; source=%s; players=%d..%d; start=%d; hotkeys=%zu; life=%s/%d; xp=%s/%d; offense=%s/%d; nodrop=%s; nodrop-min=%d; config=%s%s",
             Operational.load(std::memory_order_acquire) ? "true" : "false",
             settings.battleNetSimulationEnabled ? "battle-net-simulation" : "native-command",
             settings.minimumScalingPlayers, settings.maximumCommandPlayers,
@@ -786,7 +887,11 @@ bool WriteSettingsDocument(const std::string& expected, const std::string& updat
 
 void ResetState() noexcept {
     Operational.store(false, std::memory_order_release);
-    NativeStats.Reset();
+    Stats = nullptr;
+    StatReadFailures.store(0, std::memory_order_relaxed);
+    OffenseCheckLines.store(0, std::memory_order_relaxed);
+    NoDropCheckLines.store(0, std::memory_order_relaxed);
+    LifeCheckLines.store(0, std::memory_order_relaxed);
     CommandClamps.store(0, std::memory_order_relaxed);
     BonusAdjustments.store(0, std::memory_order_relaxed);
     OffenseAdjustments.store(0, std::memory_order_relaxed);
@@ -850,7 +955,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     if (!Settings.enabled) {
         StartSettingsMenu();
         context->LogInfo(
-            "PlayerX Scaling Tweaks 1.3.2 by RuffnecKk loaded disabled; no hook was installed.");
+            "PlayerX Scaling Tweaks 1.3.2+v141.1 by RuffnecKk loaded disabled; no hook was installed.");
         return true;
     }
     if (!AcquireOwnership() || !ValidateNativeFingerprint()) {
@@ -882,7 +987,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     const auto* build = D2RL::GetBuildName(context);
     std::snprintf(
         message, sizeof(message),
-        "PlayerX Scaling Tweaks 1.3.2 by RuffnecKk active; build-name=%s is diagnostic only; source=%s; players=%d..%d; HP cap=%d; XP cap=%d; offense cap=%d; NoDrop=%s; NoDrop minimum=%d; installation=%s; TOML=%s.",
+        "PlayerX Scaling Tweaks 1.3.2+v141.1 by RuffnecKk active; features admitted: players-command, monster-life/xp scaling, monster-offense scaling, NoDrop cap; stats=StatService; build-name=%s is diagnostic only; source=%s; players=%d..%d; HP cap=%d; XP cap=%d; offense cap=%d; NoDrop=%s; NoDrop minimum=%d; installation=%s; TOML=%s.",
         build && build[0] != '\0' ? build : "<unavailable>",
         Settings.battleNetSimulationEnabled ? "battle-net-simulation" : "native-command",
         Settings.minimumScalingPlayers, Settings.maximumCommandPlayers,
@@ -912,7 +1017,11 @@ D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
     RealSetOfflineDifficultyRange = nullptr;
     RealGetOfflineDifficultySetting = nullptr;
     RealGetPlayerCountBonus = nullptr;
-    NativeStats.Reset();
+    Stats = nullptr;
+    StatReadFailures.store(0, std::memory_order_relaxed);
+    OffenseCheckLines.store(0, std::memory_order_relaxed);
+    NoDropCheckLines.store(0, std::memory_order_relaxed);
+    LifeCheckLines.store(0, std::memory_order_relaxed);
     RealGetPlayerCount = nullptr;
     ReleaseOwnership();
     Context = nullptr;
