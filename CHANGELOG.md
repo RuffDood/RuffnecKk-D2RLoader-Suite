@@ -1,5 +1,16 @@
 # Changelog
 
+## PlayerX Scaling Tweaks 1.3.2+v141.1 - 2026-12-15
+
+- Loads on D2RLoader 1.4.1. Earlier versions refused to start there with "stat compatibility admission failed (provider witness mismatch)".
+- Requires D2RLoader 1.4 or later: stat reads go through the loader's stat service.
+- Keeps a mod's own monster life per player when PlayerX changes the player count. pd2rX's +70% per extra player now stays +70% instead of becoming vanilla's +50%.
+- With `show-usage-counters` on, the log adds a `PlayerX check: monster-life` line.
+
+Checked live on pd2rX with D2RLoader 1.4.1, Normal, player floor 2: PlayerX
+loaded and Blood Moor monsters got pd2rX's +70% life. Other mods, persistence
+and multiplayer remain unqualified on this build.
+
 ## MapSense 2.3.0 - Unreleased
 
 Thanks to [latedozer](https://github.com/latedozer), who did this update in
