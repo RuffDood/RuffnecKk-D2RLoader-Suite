@@ -756,7 +756,7 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
         break;
     }
     LogHelperCommandFailure(request, operation, served.stage, served.windowsError, false, 0,
-        result.timedOut, L"serve", {}, served.text);
+        result.timedOut, L"serve", {}, RouteServe::HelperFailureOutput(served));
     return true;
 }
 

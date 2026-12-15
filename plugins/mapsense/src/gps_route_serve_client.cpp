@@ -159,7 +159,86 @@ auto DecodeResponseHeader(std::span<const std::uint8_t> bytes, ResponseHeader& h
     return header.length <= MaximumResponsePayload;
 }
 
+void StderrCapture::Append(const char* data, std::size_t size) noexcept {
+    try {
+        std::scoped_lock lock(mutex_);
+        if (head_.size() < HelperStderrHeadBytes) {
+            const auto take = std::min(size, HelperStderrHeadBytes - head_.size());
+            head_.append(data, take);
+            data += take;
+            size -= take;
+        }
+        if (size == 0U) return;
+        if (size >= HelperStderrTailBytes) {
+            dropped_ = dropped_ || !tail_.empty() || size > HelperStderrTailBytes;
+            tail_.assign(data + (size - HelperStderrTailBytes), HelperStderrTailBytes);
+            return;
+        }
+        tail_.append(data, size);
+        if (tail_.size() > HelperStderrTailBytes) {
+            tail_.erase(0U, tail_.size() - HelperStderrTailBytes);
+            dropped_ = true;
+        }
+    } catch (...) {
+    }
+}
+
+void StderrCapture::Clear() noexcept {
+    std::scoped_lock lock(mutex_);
+    head_.clear();
+    tail_.clear();
+    dropped_ = false;
+}
+
+auto StderrCapture::Text() const noexcept -> std::string {
+    try {
+        std::scoped_lock lock(mutex_);
+        std::string text = head_;
+        if (dropped_) text += "\n...[stderr truncated]...\n";
+        text += tail_;
+        return text;
+    } catch (...) {
+        return {};
+    }
+}
+
 Client::Client() noexcept : lock_(CreateMutexW(nullptr, FALSE, nullptr)) {}
+
+auto WINAPI Client::ReadStderr(void* client) -> DWORD {
+    auto& self = *static_cast<Client*>(client);
+    // One copy of the handle: the owner clears stderrRead_ when it stops this thread.
+    const HANDLE pipe = self.stderrRead_;
+    std::array<char, 4'096U> buffer{};
+    for (;;) {
+        DWORD read{};
+        // Ends when the helper's end of the pipe closes (it exited) or the read is cancelled.
+        if (!ReadFile(pipe, buffer.data(), static_cast<DWORD>(buffer.size()), &read, nullptr)
+                || read == 0U) {
+            return 0U;
+        }
+        self.stderrCapture_.Append(buffer.data(), read);
+    }
+}
+
+auto StopStderrReaderThread(HANDLE& thread, HANDLE& pipe) noexcept -> bool {
+    bool ended = true;
+    if (thread != nullptr) {
+        for (int attempt = 0; attempt < 20 && WaitForSingleObject(thread, 100U) == WAIT_TIMEOUT; ++attempt) {
+            CancelSynchronousIo(thread);
+        }
+        ended = WaitForSingleObject(thread, 0U) == WAIT_OBJECT_0;
+        CloseHandle(thread);
+        thread = nullptr;
+    }
+    // A reader that is still running keeps using this handle value: leak it rather than close it.
+    if (pipe != nullptr && ended) CloseHandle(pipe);
+    pipe = nullptr;
+    return ended;
+}
+
+void Client::StopStderrReader() noexcept {
+    StopStderrReaderThread(stderrThread_, stderrRead_);
+}
 
 Client::~Client() {
     Shutdown(0U);
@@ -188,6 +267,8 @@ void Client::CloseHandles() noexcept {
     // Closing the job kills anything still inside it.
     if (job_ != nullptr) CloseHandle(job_);
     job_ = nullptr;
+    // With the helper and its job gone, the pipe's write end is closed and the reader ends.
+    StopStderrReader();
     processId_ = 0U;
 }
 
@@ -220,8 +301,31 @@ auto Client::Start(Result& result) noexcept -> bool {
         ? CreateFileW(toName, GENERIC_READ, 0U, &inherit, OPEN_EXISTING, 0U, nullptr) : INVALID_HANDLE_VALUE;
     HANDLE childOut = fromHelper_ != nullptr
         ? CreateFileW(fromName, GENERIC_WRITE, 0U, &inherit, OPEN_EXISTING, 0U, nullptr) : INVALID_HANDLE_VALUE;
-    HANDLE childErr = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
-        OPEN_EXISTING, 0U, nullptr);
+    // The helper's stderr goes to a pipe that a thread drains into a bounded buffer: the cause of a
+    // crash (a panic message) is not lost, and a helper that floods stderr cannot block on it. If
+    // the pipe or its thread cannot be made, stderr goes to NUL as before.
+    stderrCapture_.Clear();
+    HANDLE childErr = INVALID_HANDLE_VALUE;
+    {
+        HANDLE errRead{};
+        HANDLE errWrite{};
+        if (CreatePipe(&errRead, &errWrite, &inherit, 0U)) {
+            SetHandleInformation(errRead, HANDLE_FLAG_INHERIT, 0U);
+            stderrRead_ = errRead;
+            stderrThread_ = CreateThread(nullptr, 0U, &Client::ReadStderr, this, 0U, nullptr);
+            if (stderrThread_ != nullptr) {
+                childErr = errWrite;
+            } else {
+                CloseHandle(errWrite);
+                CloseHandle(stderrRead_);
+                stderrRead_ = nullptr;
+            }
+        }
+    }
+    if (childErr == INVALID_HANDLE_VALUE) {
+        childErr = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &inherit,
+            OPEN_EXISTING, 0U, nullptr);
+    }
     const auto closeChildEnds = [&]() noexcept {
         for (HANDLE handle : {childIn, childOut, childErr}) {
             if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
@@ -437,7 +541,8 @@ void Client::FailHelper(Result& result, const char* stage, Io io) noexcept {
     exitedByItself_ = io == Io::HelperExit && process_ != nullptr
         && WaitForSingleObject(process_, 1'000U) == WAIT_OBJECT_0
         && GetExitCodeProcess(process_, &exitCode_) != FALSE;
-    Kill();
+    Kill();  // also ends the stderr reader, so the capture is complete here
+    result.helperStderr = stderrCapture_.Text();
 }
 
 namespace {
