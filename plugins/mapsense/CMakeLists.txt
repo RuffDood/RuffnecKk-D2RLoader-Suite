@@ -1,6 +1,6 @@
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
-    project(RuffnecKkMapSense VERSION 2.3.0 LANGUAGES C CXX RC)
+    project(RuffnecKkMapSense VERSION 2.3.1 LANGUAGES C CXX RC)
     include(CTest)
     option(RUFFNECKK_SUITE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
     add_subdirectory(../../third_party/PluginSDK "${CMAKE_BINARY_DIR}/_deps/PluginSDK")
@@ -211,7 +211,8 @@ if(BUILD_TESTING)
     endif()
     add_executable(ruffneckk_mapsense_automap_bridge_tests
         src/automap_hook_bridge.cpp src/automap_hook_bridge_tests.cpp)
-    target_link_libraries(ruffneckk_mapsense_automap_bridge_tests PRIVATE RuffnecKk::Common)
+    target_link_libraries(ruffneckk_mapsense_automap_bridge_tests PRIVATE RuffnecKk::Common
+        ruffneckk_mapsense_game_sites)
     target_compile_definitions(ruffneckk_mapsense_automap_bridge_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(ruffneckk_mapsense_automap_bridge_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_MAPS_0125_TEST_DLL "" CACHE FILEPATH "Offline reference Maps 0.12.5 DLL")
@@ -554,6 +555,13 @@ endif()
 set(RUFFNECKK_MAPSENSE_PYRE_R6_TEST_DLL "" CACHE FILEPATH "Exact Pyre Loot Filter revision 6 reference")
 if(BUILD_TESTING AND RUFFNECKK_MAPSENSE_PYRE_R6_TEST_DLL)
     add_test(NAME mapsense.pyre-r6 COMMAND ruffneckk_mapsense_automap_bridge_tests "${RUFFNECKK_MAPSENSE_PYRE_R6_TEST_DLL}" r6)
+endif()
+
+set(RUFFNECKK_MAPSENSE_PYRE_140_TEST_DLL "" CACHE FILEPATH
+    "Exact Pyre Loot Filter 1.4.0+rev.0 reference (sha256 30c17f2f...a030e)")
+if(BUILD_TESTING AND RUFFNECKK_MAPSENSE_PYRE_140_TEST_DLL)
+    add_test(NAME mapsense.pyre-1.4.0 COMMAND ruffneckk_mapsense_automap_bridge_tests
+        "${RUFFNECKK_MAPSENSE_PYRE_140_TEST_DLL}" 1.4.0)
 endif()
 
 set(RUFFNECKK_MAPSENSE_REIMAGINED_R27_PLUGINS "" CACHE PATH

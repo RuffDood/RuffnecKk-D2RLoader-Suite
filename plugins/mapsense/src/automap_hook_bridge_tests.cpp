@@ -1,6 +1,7 @@
 #include <string_view>
 #include "automap_hook_bridge.hpp"
 #include "pyre_r27_automap_witness.hpp"
+#include "pyre_140_automap_witness.hpp"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -77,6 +78,9 @@ int wmain(int argc, wchar_t** argv) {
         Fixture{L"r6", 0x1AF90, 0x170240, 0x923A8, 918},
         Fixture{L"r27", PyreR27CallbackRva, PyreR27OriginalSlotRva, 0xD33A8,
             PyreR27CallbackWitness.size() - 1},
+        // Pyre Loot Filter 1.4.0+rev.0; 0x6E580 is its __guard_dispatch_icall_fptr.
+        Fixture{L"1.4.0", Pyre140CallbackRva, Pyre140OriginalSlotRva, 0x6E580,
+            Pyre140CallbackWitness.size() - 1},
     };
     const std::wstring_view revision = argc == 3 ? argv[2] : L"";
     const auto selected = std::ranges::find(fixtures, revision, &Fixture::revision);
@@ -91,6 +95,10 @@ int wmain(int argc, wchar_t** argv) {
     auto* fixture = static_cast<std::uint8_t*>(VirtualAlloc(nullptr, 0xE0000,
         MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
     CHECK(fixture != nullptr); if (!fixture) return 2;
+    // AutomapEntryRva reads the game-site table; place every site at its known RVA in the fixture.
+    RuffnecKk::MapSense::GameSites::AssumeKnownPlacesForTests(
+        reinterpret_cast<std::uintptr_t>(fixture), 0xE0000);
+    CHECK(AutomapEntryRva == 0xD76E0);
     auto* entry = fixture + AutomapEntryRva;
     auto* trampoline = fixture + 0x1000;
     auto** slot = reinterpret_cast<void**>(image + fixtureOriginalSlotRva);
