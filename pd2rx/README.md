@@ -15,7 +15,5 @@ converting line endings or ignoring binaries, so the committed bytes equal the r
 | `floating-damage/` | Floating Damage (StatService, pd2rX default) | 1.5.6+v141.1 |
 | `ethereal-item-rules/` | Ethereal Item Rules | 1.0.3 |
 | `progressive-affixes/` | Progressive Affixes | 0.3.5 |
+| `mapsense/` | MapSense with Drop Markers, Light Beams, Pop-up Text and the Pyre 1.4.0+rev.0 profile (DLL, Mapgen helper, config, notice) | Diablo #1173 build |
 | `mapsense-automap-sprites/` | MapSense Automap Sprites | fixture file |
-
-MapSense itself (Drop Markers build with the Pyre 1.4.0+rev.0 profile) is not here yet: it waits for
-BRODIABLO/Diablo#1173 to merge, then gets its own `mapsense/` folder.
