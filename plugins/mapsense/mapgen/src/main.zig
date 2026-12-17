@@ -424,6 +424,64 @@ fn isStandardCampaignLevel(act_no: i32, level_id: i32) bool {
     };
 }
 
+/// Highest Levels.txt id of the unmodified game (Act V's last row). Every row up to it
+/// is part of the base game, including the uber branches that
+/// `isStandardCampaignLevel` leaves out of the campaign atlas.
+const base_game_last_level_id: i32 = 137;
+
+/// The levels a label or geometry request builds: the base game's rows of the act, the
+/// requested level, and every level `Levels.txt` links to it through its Vis0-Vis7
+/// columns, in either direction. A mod's extra rows (pd2rX adds 94 to Act V) are left
+/// out unless the request needs them, so a request costs what the base game's act costs
+/// and the other rows' DS1s never reach the generator.
+const LevelScope = struct {
+    ids: []i32,
+
+    fn begin(
+        allocator: std.mem.Allocator,
+        ctx: *drlg.Ctx,
+        act_no: i32,
+        level_id: i32,
+    ) !LevelScope {
+        var ids: std.ArrayListUnmanaged(i32) = .empty;
+        errdefer ids.deinit(allocator);
+        const levels = &ctx.act.levels;
+        var requested_row: ?usize = null;
+        var row: usize = 0;
+        while (row < ctx.act.levelCount()) : (row += 1) {
+            const level = ctx.act.levelAtRow(row) orelse continue;
+            if (level.id == level_id) requested_row = row;
+        }
+        row = 0;
+        while (row < ctx.act.levelCount()) : (row += 1) {
+            const level = ctx.act.levelAtRow(row) orelse continue;
+            if (level.act != act_no) continue;
+            const id: i32 = @intCast(level.id);
+            var selected = id <= base_game_last_level_id or id == level_id;
+            if (!selected and level_id > 0) {
+                var vis: usize = 0;
+                while (vis < 8) : (vis += 1) {
+                    var name: [8]u8 = undefined;
+                    const column = std.fmt.bufPrint(&name, "Vis{d}", .{vis}) catch unreachable;
+                    if (levels.int(row, column) == level_id) selected = true;
+                    if (requested_row) |requested| {
+                        if (levels.int(requested, column) == id) selected = true;
+                    }
+                }
+            }
+            if (selected) try ids.append(allocator, id);
+        }
+        const owned = try ids.toOwnedSlice(allocator);
+        ctx.level_scope = owned;
+        return .{ .ids = owned };
+    }
+
+    fn end(self: LevelScope, allocator: std.mem.Allocator, ctx: *drlg.Ctx) void {
+        ctx.level_scope = null;
+        allocator.free(self.ids);
+    }
+};
+
 fn emitGeometryAtlas(
     allocator: std.mem.Allocator,
     inputs: *const LoadedInputs,
@@ -624,6 +682,8 @@ fn buildGeometryBinaryWithContext(
         return error.InvalidGeometryRequest;
     }
     const started = performanceCounter();
+    const scope = try LevelScope.begin(allocator, ctx, act_no, scope_level_id);
+    defer scope.end(allocator, ctx);
     var result = try render.generateActAutomapGeometry(
         ctx,
         allocator,
@@ -1106,6 +1166,8 @@ fn emitLabelAtlasWithContext(
 
     const started = performanceCounter();
     const frequency = performanceFrequency();
+    const scope = try LevelScope.begin(allocator, ctx, act_no, current_level);
+    defer scope.end(allocator, ctx);
     var result = try drlg.generateActLabels(
         ctx,
         allocator,

@@ -1524,6 +1524,18 @@ void CheckExternalLabelProviderCoordinatorPolicy() {
     CHECK(DecideExternalLabelProviderCompletion(
         false, true, true, true)
         == ExternalLabelProviderCompletion::Stale);
+
+    // #999: an exact-level atlas with no automap cells falls back to labels,
+    // for a non-campaign level only.
+    CHECK(ShouldFallBackToLabelsOnly(true, 170, false, "MissingScopedGeometry"));
+    CHECK(!ShouldFallBackToLabelsOnly(false, 170, false, "MissingScopedGeometry"));
+    CHECK(!ShouldFallBackToLabelsOnly(true, 0, false, "MissingScopedGeometry"));
+    CHECK(!ShouldFallBackToLabelsOnly(true, 170, false, "GeometryTooLarge"));
+    CHECK(!ShouldFallBackToLabelsOnly(true, 170, false, ""));
+    CHECK(!ShouldFallBackToLabelsOnly(
+        true, 109, IsExternalAtlasStandardCampaignLevel(4U, 109), "MissingScopedGeometry"));
+    CHECK(ShouldFallBackToLabelsOnly(
+        true, 170, IsExternalAtlasStandardCampaignLevel(4U, 170), "MissingScopedGeometry"));
 }
 
 void CheckExternalAtlasTopologyContract() {

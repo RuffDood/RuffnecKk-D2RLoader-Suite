@@ -1,3 +1,25 @@
+diff --git a/packages/core/src/memory.zig b/packages/core/src/memory.zig
+index b4eb0f4..d720a5f 100644
+--- a/packages/core/src/memory.zig
++++ b/packages/core/src/memory.zig
+@@ -26,0 +27,8 @@ const MIN_SLOT = 16;
++/// Region alignment for a class. MapSense #999: Zig 0.16's page and smp
++/// allocators refuse alignments above 64 KiB on Windows, so the 128 KiB and
++/// 256 KiB classes (first reached by pd2rX's 200x200 DS1 layers) returned null.
++/// Cap at 64 KiB; requests needing more alignment take the overflow path.
++fn regionAlign(slot_size: usize) Alignment {
++    return Alignment.fromByteUnits(@min(slot_size, 0x10000));
++}
++
+@@ -119 +127 @@ pub const PoolManager = struct {
+-            const region_align = Alignment.fromByteUnits(c.slot_size);
++            const region_align = regionAlign(c.slot_size);
+@@ -166 +174 @@ pub const PoolManager = struct {
+-        const region_align = Alignment.fromByteUnits(c.slot_size);
++        const region_align = regionAlign(c.slot_size);
+@@ -189 +197 @@ pub const PoolManager = struct {
+-        return align_bytes > self.classes[ci].slot_size;
++        return align_bytes > regionAlign(self.classes[ci].slot_size).toByteUnits();
 diff --git a/packages/drlg/src/drlg/drlg.zig b/packages/drlg/src/drlg/drlg.zig
 index 8d2737d..3fbee0b 100644
 --- a/packages/drlg/src/drlg/drlg.zig
@@ -8,12 +30,66 @@ index 8d2737d..3fbee0b 100644
 +    // geometry or crashing generation of every other level in the act.
 +    if (pLvlPrest == null) return;
 diff --git a/packages/drlg/src/drlg/materialize.zig b/packages/drlg/src/drlg/materialize.zig
-index cc0c456..ab1c07a 100644
+index cc0c456..b84e692 100644
 --- a/packages/drlg/src/drlg/materialize.zig
 +++ b/packages/drlg/src/drlg/materialize.zig
-@@ -1216 +1215,0 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
+@@ -1048,0 +1049,10 @@ pub fn stampCollTile(grid: []u8, grid_w: usize, grid_h: usize, relX: usize, relY
++/// DS1 cell index for padded cell `p` (row stride `pw`), or null when `p` lies in
++/// the padding beyond the DS1's `w` x `h` cells or past the layer's `len`.
++fn ds1Index(p: usize, pw: usize, w: usize, h: usize, len: usize) ?usize {
++    const x = p % pw;
++    const y = p / pw;
++    if (x >= w or y >= h) return null;
++    const i = y * w + x;
++    return if (i < len) i else null;
++}
++
+@@ -1052 +1061,0 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
+-    const full_ncells = w * h;
+@@ -1092,0 +1102,8 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
++    //    MapSense #999: a mod room window can reach past its DS1 (pd2rX act 5
++    //    presets), which read outside the cell arrays. Pad the arrays to cover
++    //    the window; padded cells are empty (0), and a DS1 that already covers
++    //    the window keeps its exact layout (pw == w, ph == h).
++    if (win.off_x < 0 or win.off_y < 0) return error.InvalidRoomWindow;
++    const pw: usize = @max(w, @as(usize, @intCast(win.off_x)) + winW);
++    const ph: usize = @max(h, @as(usize, @intCast(win.off_y)) + winH);
++    const padded_ncells = pw * ph;
+@@ -1095,3 +1112,3 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
+-        const cells = try ar.alloc(i32, full_ncells);
+-        for (cells, 0..) |*c, i| c.* = @bitCast(fl[i].raw);
+-        floor_grids[li] = try buildGridWindow(ar, cells, w, win.off_x, win.off_y, winW, winH);
++        const cells = try ar.alloc(i32, padded_ncells);
++        for (cells, 0..) |*c, p| c.* = if (ds1Index(p, pw, w, h, fl.len)) |i| @bitCast(fl[i].raw) else 0;
++        floor_grids[li] = try buildGridWindow(ar, cells, pw, win.off_x, win.off_y, winW, winH);
+@@ -1102,2 +1119,2 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
+-        const wcells = try ar.alloc(i32, full_ncells);
+-        const ocells = try ar.alloc(i32, full_ncells);
++        const wcells = try ar.alloc(i32, padded_ncells);
++        const ocells = try ar.alloc(i32, padded_ncells);
+@@ -1105,3 +1122,4 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
+-        for (0..full_ncells) |i| {
+-            wcells[i] = if (i < n) @bitCast(wl.wall[i].raw) else 0;
+-            ocells[i] = if (i < n) wl.orient[i].prop1 else 0; // orient grid == prop1 byte
++        for (0..padded_ncells) |p| {
++            const src = ds1Index(p, pw, w, h, n);
++            wcells[p] = if (src) |i| @bitCast(wl.wall[i].raw) else 0;
++            ocells[p] = if (src) |i| wl.orient[i].prop1 else 0; // orient grid == prop1 byte
+@@ -1109,2 +1127,2 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
+-        wall_grids[li] = try buildGridWindow(ar, wcells, w, win.off_x, win.off_y, winW, winH);
+-        orient_grids[li] = try buildGridWindow(ar, ocells, w, win.off_x, win.off_y, winW, winH);
++        wall_grids[li] = try buildGridWindow(ar, wcells, pw, win.off_x, win.off_y, winW, winH);
++        orient_grids[li] = try buildGridWindow(ar, ocells, pw, win.off_x, win.off_y, winW, winH);
+@@ -1112,3 +1130,3 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
+-    const shadow_cells = try ar.alloc(i32, full_ncells);
+-    for (shadow_cells, 0..) |*c, i| c.* = @bitCast(d.shadow[i].raw);
+-    var shadow_grid = try buildGridWindow(ar, shadow_cells, w, win.off_x, win.off_y, winW, winH);
++    const shadow_cells = try ar.alloc(i32, padded_ncells);
++    for (shadow_cells, 0..) |*c, p| c.* = if (ds1Index(p, pw, w, h, d.shadow.len)) |i| @bitCast(d.shadow[i].raw) else 0;
++    var shadow_grid = try buildGridWindow(ar, shadow_cells, pw, win.off_x, win.off_y, winW, winH);
+@@ -1216 +1233,0 @@ pub fn materializeDs1(a: std.mem.Allocator, d: *const ds1.Ds1, dts: []const dt1.
 -
-@@ -1604,0 +1604,10 @@ fn applySubTileFloor(
+@@ -1604,0 +1622,10 @@ fn applySubTileFloor(
 +pub const SubTilePlacement = struct {
 +    base_x: i32,
 +    base_y: i32,
@@ -24,12 +100,12 @@ index cc0c456..ab1c07a 100644
 +    file: *s.D2DrlgFileStrc,
 +};
 +
-@@ -1611,0 +1621 @@ fn doNotCheckAll(
+@@ -1611,0 +1639 @@ fn doNotCheckAll(
 +    placement_out: ?*?SubTilePlacement,
-@@ -1642 +1652 @@ fn doNotCheckAll(
+@@ -1642 +1670 @@ fn doNotCheckAll(
 -                        coordBuf[nPosX * 2] = @intCast(nPosX % nMaxX);     // x
 +                        coordBuf[nPosX * 2] = @intCast(nPosX % nMaxX); // x
-@@ -1665,0 +1676,12 @@ fn doNotCheckAll(
+@@ -1665,0 +1694,12 @@ fn doNotCheckAll(
 +                            if (placement_out) |out| {
 +                                out.* = .{
 +                                    .base_x = bx,
@@ -42,7 +118,7 @@ index cc0c456..ab1c07a 100644
 +                                };
 +                                return;
 +                            }
-@@ -1677,0 +1700,12 @@ fn doNotCheckAll(
+@@ -1677,0 +1718,12 @@ fn doNotCheckAll(
 +                        if (placement_out) |out| {
 +                            out.* = .{
 +                                .base_x = bx,
@@ -55,10 +131,10 @@ index cc0c456..ab1c07a 100644
 +                            };
 +                            return;
 +                        }
-@@ -1717 +1751 @@ fn applySubThemeTerrain(
+@@ -1717 +1769 @@ fn applySubThemeTerrain(
 -            doNotCheckAll(pRoom, fg, wg, og, pRec, nSubTypeIndex);
 +            doNotCheckAll(pRoom, fg, wg, og, pRec, nSubTypeIndex, null);
-@@ -1722,0 +1757,69 @@ fn applySubThemeTerrain(
+@@ -1722,0 +1775,69 @@ fn applySubThemeTerrain(
 +/// Replays only the first outdoor waypoint-substitution placement for one
 +/// generated room. It creates the small pre-placement floor/wall grids needed
 +/// by CheckSubTileOverlap, but deliberately stops before tile materialization,
@@ -128,7 +204,7 @@ index cc0c456..ab1c07a 100644
 +    return null;
 +}
 +
-@@ -1940,0 +2044,155 @@ pub const PlacedTile = struct {
+@@ -1940,0 +2062,155 @@ pub const PlacedTile = struct {
 +/// Faithful outdoor automap materialization. This follows the exact
 +/// InitGridCells -> LvlSub waypoint/shrine/terrain -> border ownership ->
 +/// InitRoomTiles sequence used by materializeOutdoorFloorRoom, but stops before
@@ -284,24 +360,114 @@ index cc0c456..ab1c07a 100644
 +    return out.toOwnedSlice(a);
 +}
 +
-@@ -2164 +2422,4 @@ fn unresolvedMask(d: *const ds1.Ds1, dtlib: *const collision.DtLibrary, mask: []
+@@ -2164 +2440,4 @@ fn unresolvedMask(d: *const ds1.Ds1, dtlib: *const collision.DtLibrary, mask: []
 -                if (i < mask.len and !mask[i]) { mask[i] = true; n += 1; }
 +                if (i < mask.len and !mask[i]) {
 +                    mask[i] = true;
 +                    n += 1;
 +                }
-@@ -2178 +2439,4 @@ fn unresolvedMask(d: *const ds1.Ds1, dtlib: *const collision.DtLibrary, mask: []
+@@ -2178 +2457,4 @@ fn unresolvedMask(d: *const ds1.Ds1, dtlib: *const collision.DtLibrary, mask: []
 -                if (i < mask.len and !mask[i]) { mask[i] = true; n += 1; }
 +                if (i < mask.len and !mask[i]) {
 +                    mask[i] = true;
 +                    n += 1;
 +                }
-@@ -2262 +2526,4 @@ test "materialize: InitRoomTiles reproduces collision.zig for several maze/prese
+@@ -2262 +2544,4 @@ test "materialize: InitRoomTiles reproduces collision.zig for several maze/prese
 -            for (seen.items) |sk| if (sk == key) { dup = true; break; };
 +            for (seen.items) |sk| if (sk == key) {
 +                dup = true;
 +                break;
 +            };
+diff --git a/packages/drlg/src/drlg/maze/Act2.zig b/packages/drlg/src/drlg/maze/Act2.zig
+index c748c20..ce9cc41 100644
+--- a/packages/drlg/src/drlg/maze/Act2.zig
++++ b/packages/drlg/src/drlg/maze/Act2.zig
+@@ -7,0 +8 @@ const rng = @import("../rng.zig");
++const tables = @import("../tables.zig");
+@@ -29,0 +31,10 @@ const D2DrlgReplaceRoomStrc_006f00e8 = s.D2DrlgReplaceRoomStrc{ .nSourceLevelPre
++fn usesSandsweptTombWarpOrder(pLevel: [*c]s.D2DrlgLevelStrc) bool {
++    const level = pLevel.*.eD2LevelId;
++    if (@intFromEnum(level) != 166) return false;
++    const outer: *const tables.D2LevelDefsTxt = tables.levelDefsGetLine(level) orelse return false;
++    const sanctum: *const tables.D2LevelDefsTxt = tables.levelDefsGetLine(@enumFromInt(167)) orelse return false;
++    return outer.Vis[0] == level and @intFromEnum(outer.Vis[1]) == 167
++        and outer.Warp[0] == 48 and outer.Warp[1] == 49
++        and sanctum.Vis[2] == level and sanctum.Warp[2] == 83;
++}
++
+@@ -33,0 +45,7 @@ pub fn Lair(pLevel: [*c]s.D2DrlgLevelStrc) void {
++    // The Reimagined Tier 1 self-link is in the first lair warp room.
++    // Use the native preset order so both labels and tiles match the game.
++    if (usesSandsweptTombWarpOrder(pLevel)) {
++        rr(pLevel, &gaDrlgLairReplacements_B, &nRoll);
++        rr(pLevel, &gaDrlgLairReplacements_A, &nRoll);
++        return;
++    }
+diff --git a/packages/drlg/src/drlg/outdoors/OutPlace.zig b/packages/drlg/src/drlg/outdoors/OutPlace.zig
+index 1b8c6b4..3774f0b 100644
+--- a/packages/drlg/src/drlg/outdoors/OutPlace.zig
++++ b/packages/drlg/src/drlg/outdoors/OutPlace.zig
+@@ -354,2 +354,7 @@ pub fn SpawnOutdoorLevelPreset(
+-    var aCellX: [513]i32 = undefined;
+-    var aCellY: [513]i32 = undefined;
++    // MapSense #999: size the shuffle from the level grid. The 1.14d stack array
++    // held 513 cells; mod outdoor levels (pd2rX Cartographer Outdoor) exceed it.
++    const nCellCount = std.math.cast(usize, nTotalCells) orelse return 0;
++    const aCellX = std.heap.page_allocator.alloc(i32, nCellCount) catch return 0;
++    defer std.heap.page_allocator.free(aCellX);
++    const aCellY = std.heap.page_allocator.alloc(i32, nCellCount) catch return 0;
++    defer std.heap.page_allocator.free(aCellY);
+diff --git a/packages/drlg/src/drlg/outdoors/OutRoom.zig b/packages/drlg/src/drlg/outdoors/OutRoom.zig
+index 75647c9..9fe0489 100644
+--- a/packages/drlg/src/drlg/outdoors/OutRoom.zig
++++ b/packages/drlg/src/drlg/outdoors/OutRoom.zig
+@@ -330 +330,3 @@ pub fn SpawnRandomOutdoorDS1(pLevel: [*c]s.D2DrlgLevelStrc, nLvlPrestId: i32, nR
+-    var aCellTable = [_][2]i32{.{ 0, 0 }} ** 513;
++    // MapSense #999: size the table from the level grid instead of 513 cells.
++    const aCellTable = std.heap.page_allocator.alloc([2]i32, nTotalCells) catch return;
++    defer std.heap.page_allocator.free(aCellTable);
+diff --git a/packages/drlg/src/drlg/outdoors/OutSub.zig b/packages/drlg/src/drlg/outdoors/OutSub.zig
+index d73a1d2..0ffcc2f 100644
+--- a/packages/drlg/src/drlg/outdoors/OutSub.zig
++++ b/packages/drlg/src/drlg/outdoors/OutSub.zig
+@@ -106 +106,7 @@ fn ValidateSubTilePlacement(
+-            const nSubTileFlags = DrlgGrid.GetGridFlags(pOutdoorCtx.pPrimaryFloorGrid.?, cellX, cellY);
++            // MapSense #999: a LvlSub box larger than a small mod level's grid
++            // (pd2rX Dclone Arena, 3x3 cells) makes posW and posH both negative,
++            // so their positive product still enumerates candidates outside the
++            // grid. 1.14d reads past the grid there; reject those cells instead.
++            const pPrimary = pOutdoorCtx.pPrimaryFloorGrid.?;
++            if (cellX < 0 or cellY < 0 or cellX >= pPrimary.*.nWidth or cellY >= pPrimary.*.nHeight) return false;
++            const nSubTileFlags = DrlgGrid.GetGridFlags(pPrimary, cellX, cellY);
+@@ -208 +214,3 @@ pub fn PlaceRandomBorderSubTiles(
+-    var aPositions: [513][2]i32 = undefined;
++    // MapSense #999: size the candidate list from the grid instead of 513 entries.
++    const aPositions = std.heap.page_allocator.alloc([2]i32, std.math.cast(usize, totalPositions) orelse return 0) catch return 0;
++    defer std.heap.page_allocator.free(aPositions);
+diff --git a/packages/drlg/src/drlg/outdoors/Outdoors.zig b/packages/drlg/src/drlg/outdoors/Outdoors.zig
+index e1f4f56..0a79a0c 100644
+--- a/packages/drlg/src/drlg/outdoors/Outdoors.zig
++++ b/packages/drlg/src/drlg/outdoors/Outdoors.zig
+@@ -284,2 +284,7 @@ pub fn SpawnAct12Shrines(pLevel: [*c]s.D2DrlgLevelStrc, nShrines: i32) void {
+-    var aCellX: [513]i32 = undefined;
+-    var aCellY: [513]i32 = undefined;
++    // MapSense #999: size the shuffle from the level grid. The 1.14d stack array
++    // held 513 cells; mod outdoor levels (pd2rX Cartographer Outdoor) exceed it.
++    const nCellCount = std.math.cast(usize, nTotalCells) orelse return;
++    const aCellX = std.heap.page_allocator.alloc(i32, nCellCount) catch return;
++    defer std.heap.page_allocator.free(aCellX);
++    const aCellY = std.heap.page_allocator.alloc(i32, nCellCount) catch return;
++    defer std.heap.page_allocator.free(aCellY);
+@@ -361,2 +366,7 @@ pub fn SpawnAct12Waypoint(pLevel: [*c]s.D2DrlgLevelStrc) void {
+-    var aCellX: [513]i32 = undefined;
+-    var aCellY: [513]i32 = undefined;
++    // MapSense #999: size the shuffle from the level grid. The 1.14d stack array
++    // held 513 cells; mod outdoor levels (pd2rX Cartographer Outdoor) exceed it.
++    const nCellCount = std.math.cast(usize, nTotalCells) orelse return;
++    const aCellX = std.heap.page_allocator.alloc(i32, nCellCount) catch return;
++    defer std.heap.page_allocator.free(aCellX);
++    const aCellY = std.heap.page_allocator.alloc(i32, nCellCount) catch return;
++    defer std.heap.page_allocator.free(aCellY);
 diff --git a/packages/drlg/src/drlg/preset.zig b/packages/drlg/src/drlg/preset.zig
 index 64e7e1d..674f442 100644
 --- a/packages/drlg/src/drlg/preset.zig
@@ -396,6 +562,14 @@ index 64e7e1d..674f442 100644
 +        const rec = ds1BlobIndex().get(rel) orelse return null;
 +        break :blk ds1blob.unpack(a, rec) catch return null;
 +    };
+diff --git a/packages/drlg/src/drlg/presettables.zig b/packages/drlg/src/drlg/presettables.zig
+index dfd1bb9..bcbf3e6 100644
+--- a/packages/drlg/src/drlg/presettables.zig
++++ b/packages/drlg/src/drlg/presettables.zig
+@@ -190,0 +191,3 @@ pub fn objectClassId(act_id: i32, id: i32) i32 {
++    // MapSense #999: pd2rX DS1s carry negative object ids; drop the unit like an
++    // out-of-table slot instead of panicking on the usize cast.
++    if (id < 0) return -1;
 diff --git a/packages/drlg/src/drlg/tables.zig b/packages/drlg/src/drlg/tables.zig
 index ecb5842..b0d1f62 100644
 --- a/packages/drlg/src/drlg/tables.zig
@@ -419,7 +593,7 @@ index 6f1239e..0d7b6ea 100644
 @@ -1267,0 +1269 @@ pub const eD2PresetId = enum(c_int) {
 +    _,
 diff --git a/packages/drlg/src/lib.zig b/packages/drlg/src/lib.zig
-index 605ca75..8e614b5 100644
+index 605ca75..94fc1e6 100644
 --- a/packages/drlg/src/lib.zig
 +++ b/packages/drlg/src/lib.zig
 @@ -97,0 +98,25 @@ pub const Placement = struct { x: i32, y: i32, w: i32, h: i32 };
@@ -453,14 +627,18 @@ index 605ca75..8e614b5 100644
 -/// SEAM: `init` currently loads via the file-based table loaders. The
 -/// distributable path is buffers-only (a `initFromBuffers(TableSet)`); swap this
 -/// when the FFI/wasm layer lands. Never bundle Blizzard assets in the public lib.
-@@ -106,0 +128 @@ pub const Ctx = struct {
+@@ -106,0 +128,5 @@ pub const Ctx = struct {
 +    objects_txt: []const u8,
-@@ -108,0 +131,4 @@ pub const Ctx = struct {
++    /// Optional allow-list of level ids. When set, the label, full and automap-geometry
++    /// generators build only these levels of the requested act instead of every Levels.txt
++    /// row of it. Null (the default) keeps the whole act. The slice is borrowed.
++    level_scope: ?[]const i32 = null,
+@@ -108,0 +135,4 @@ pub const Ctx = struct {
 +        return initFromBuffers(gpa, .{});
 +    }
 +
 +    pub fn initFromBuffers(gpa: std.mem.Allocator, input: TableSet) !Ctx {
-@@ -109,0 +136,13 @@ pub const Ctx = struct {
+@@ -109,0 +140,13 @@ pub const Ctx = struct {
 +        if (!preset.configureDs1OverlayRoots(input.ds1_roots)) {
 +            return error.InvalidDs1OverlayRoots;
 +        }
@@ -474,13 +652,34 @@ index 605ca75..8e614b5 100644
 +        };
 +        var lvl = try dtables.LvlTables.loadFrom(gpa, sources);
 +        errdefer lvl.deinit();
-@@ -112,2 +151,3 @@ pub const Ctx = struct {
+@@ -112,2 +155,3 @@ pub const Ctx = struct {
 -            .lvl = try dtables.LvlTables.load(gpa),
 -            .act = try tables.Tables.load(gpa),
 +            .lvl = lvl,
 +            .act = try tables.Tables.loadFrom(gpa, sources),
 +            .objects_txt = input.objects orelse d2data.file("Objects"),
-@@ -190 +230,11 @@ pub fn generate(
+@@ -122,0 +167,20 @@ pub const Ctx = struct {
++/// Append the Levels.txt ids of `act_no` that a generator should build, in table order.
++/// Honors `ctx.level_scope`; without one every row of the act is returned.
++pub fn collectActLevelIds(
++    ctx: *const Ctx,
++    alloc: std.mem.Allocator,
++    act_no: i32,
++    ids: *std.ArrayListUnmanaged(i32),
++) !void {
++    var row: usize = 0;
++    while (row < ctx.act.levelCount()) : (row += 1) {
++        const lv = ctx.act.levelAtRow(row) orelse continue;
++        if (lv.act != act_no) continue;
++        const id: i32 = @intCast(lv.id);
++        if (ctx.level_scope) |scope| {
++            if (std.mem.indexOfScalar(i32, scope, id) == null) continue;
++        }
++        try ids.append(alloc, id);
++    }
++}
++
+@@ -190 +254,11 @@ pub fn generate(
 -pub const RoomRect = struct { x: i32, y: i32, w: i32, h: i32, n_type: i32, n_preset_type: i32, picked_file: i32 };
 +pub const RoomRect = struct {
 +    x: i32,
@@ -493,7 +692,7 @@ index 605ca75..8e614b5 100644
 +    map_prest_id: i32 = -1,
 +    flags: u32 = 0,
 +};
-@@ -244,0 +295,268 @@ pub const ActResult = struct {
+@@ -244,0 +319,263 @@ pub const ActResult = struct {
 +/// MapSense spike payload: only immutable label anchors. It deliberately omits
 +/// collision, walk grids, object population, monsters and routing state.
 +pub const LabelWaypoint = struct {
@@ -555,12 +754,7 @@ index 605ca75..8e614b5 100644
 +
 +    var ids: std.ArrayListUnmanaged(i32) = .empty;
 +    defer ids.deinit(out_alloc);
-+    var row: usize = 0;
-+    while (row < ctx.act.levelCount()) : (row += 1) {
-+        if (ctx.act.levelAtRow(row)) |lv| {
-+            if (lv.act == act_no) try ids.append(out_alloc, @intCast(lv.id));
-+        }
-+    }
++    try collectActLevelIds(ctx, out_alloc, act_no, &ids);
 +
 +    for (ids.items) |lid| {
 +        const pLevel = drlg.GetLevelAndAlloc(&pDrlg, @enumFromInt(lid));
@@ -762,10 +956,10 @@ index 605ca75..8e614b5 100644
 +    return .{ .levels = try out.toOwnedSlice(out_alloc) };
 +}
 +
-@@ -319,0 +638,2 @@ pub fn generateAct(
+@@ -319,0 +657,2 @@ pub fn generateAct(
 +                .map_prest_id = if (roomPMap(p)) |m| m.nNumber else -1,
 +                .flags = p.eRoomExFlags.raw(),
-@@ -356,0 +677,12 @@ pub const RoomLink = struct { from_room: u32, to_level: i32, to_room: u32 };
+@@ -356,0 +696,12 @@ pub const RoomLink = struct { from_room: u32, to_level: i32, to_room: u32 };
 +/// One generated DT1 tile whose style/sequence can create a preset unit through
 +/// DRLGROOMTILE_AddTilePresetUnits. Coordinates are level-local SUBTILES at the
 +/// tile origin; consumers apply the small, documented unit offset for the
@@ -778,11 +972,11 @@ index 605ca75..8e614b5 100644
 +    sub: i32,
 +};
 +
-@@ -359,0 +692 @@ pub const LevelFull = struct {
+@@ -359,0 +711 @@ pub const LevelFull = struct {
 +    special_tiles: []SpecialTileAnchor,
-@@ -389,0 +723 @@ pub const ActFullResult = struct {
+@@ -389,0 +742 @@ pub const ActFullResult = struct {
 +            alloc.free(l.special_tiles);
-@@ -471 +805,8 @@ fn deflateLevelColl(
+@@ -471 +824,8 @@ fn deflateLevelColl(
 -) !struct { w: i32, h: i32, deflated: []u8, walk_deflated: []u8, raw: []const u8 = &.{} } {
 +) !struct {
 +    w: i32,
@@ -792,37 +986,45 @@ index 605ca75..8e614b5 100644
 +    raw: []const u8 = &.{},
 +    special_tiles: []SpecialTileAnchor = &.{},
 +} {
-@@ -475,0 +817,6 @@ fn deflateLevelColl(
+@@ -475,0 +836,6 @@ fn deflateLevelColl(
 +        const kept_special_tiles = try out_alloc.dupe(
 +            SpecialTileAnchor,
 +            lc.special_tiles,
 +        );
 +        var keep_special_tiles = false;
 +        defer if (!keep_special_tiles) out_alloc.free(kept_special_tiles);
-@@ -505 +852,2 @@ fn deflateLevelColl(
+@@ -505 +871,2 @@ fn deflateLevelColl(
 -                return .{ .w = @intCast(rc.w), .h = @intCast(rc.h), .deflated = &.{}, .walk_deflated = walk_deflated, .raw = kept };
 +                keep_special_tiles = true;
 +                return .{ .w = @intCast(rc.w), .h = @intCast(rc.h), .deflated = &.{}, .walk_deflated = walk_deflated, .raw = kept, .special_tiles = kept_special_tiles };
-@@ -510 +858,2 @@ fn deflateLevelColl(
+@@ -510 +877,2 @@ fn deflateLevelColl(
 -            return .{ .w = @intCast(rc.w), .h = @intCast(rc.h), .deflated = deflated, .walk_deflated = walk_deflated };
 +            keep_special_tiles = true;
 +            return .{ .w = @intCast(rc.w), .h = @intCast(rc.h), .deflated = deflated, .walk_deflated = walk_deflated, .special_tiles = kept_special_tiles };
-@@ -546,0 +896,2 @@ fn collectLevelFull(
+@@ -546,0 +915,2 @@ fn collectLevelFull(
 +            .map_prest_id = if (roomPMap(p)) |m| m.nNumber else -1,
 +            .flags = p.eRoomExFlags.raw(),
-@@ -562,0 +914 @@ fn collectLevelFull(
+@@ -562,0 +933 @@ fn collectLevelFull(
 +    errdefer if (coll.special_tiles.len != 0) out_alloc.free(coll.special_tiles);
-@@ -575,0 +928 @@ fn collectLevelFull(
+@@ -575,0 +947 @@ fn collectLevelFull(
 +        .special_tiles = coll.special_tiles,
-@@ -587,0 +941 @@ pub fn freeLevelFull(alloc: std.mem.Allocator, l: LevelFull) void {
+@@ -587,0 +960 @@ pub fn freeLevelFull(alloc: std.mem.Allocator, l: LevelFull) void {
 +    alloc.free(l.special_tiles);
-@@ -731,0 +1086 @@ pub fn generateActFull(
+@@ -655,6 +1028 @@ pub fn generateActFull(
+-    var row: usize = 0;
+-    while (row < ctx.act.levelCount()) : (row += 1) {
+-        if (ctx.act.levelAtRow(row)) |lv| {
+-            if (lv.act == act_no) try ids.append(out_alloc, @intCast(lv.id));
+-        }
+-    }
++    try collectActLevelIds(ctx, out_alloc, act_no, &ids);
+@@ -731,0 +1100 @@ pub fn generateActFull(
 +        try checkCancel();
-@@ -1279,0 +1635 @@ pub const LevelColl = struct {
+@@ -1279,0 +1649 @@ pub const LevelColl = struct {
 +    special_tiles: []SpecialTileAnchor = &.{},
-@@ -1299,0 +1656 @@ pub const ActCollResult = struct {
+@@ -1299,0 +1670 @@ pub const ActCollResult = struct {
 +            alloc.free(l.special_tiles);
-@@ -1655,2 +2012,15 @@ fn materializeLevelColl(
+@@ -1655,2 +2026,15 @@ fn materializeLevelColl(
 -    try buildLevelRoomColl(out_alloc, ctx, idx, pLevel, level_id, &rooms);
 -    if (rooms.items.len == 0) return null;
 +    var special_tiles: std.ArrayListUnmanaged(SpecialTileAnchor) = .empty;
@@ -840,16 +1042,16 @@ index 605ca75..8e614b5 100644
 +        special_tiles.deinit(out_alloc);
 +        return null;
 +    }
-@@ -1672,0 +2043 @@ fn materializeLevelColl(
+@@ -1672,0 +2057 @@ fn materializeLevelColl(
 +        .special_tiles = try special_tiles.toOwnedSlice(out_alloc),
-@@ -1745 +2116 @@ pub fn generateActCollisionAll(
+@@ -1745 +2130 @@ pub fn generateActCollisionAll(
 -    var objtbl = try objects_mod.load(ctx.gpa);
 +    var objtbl = try objects_mod.loadFrom(ctx.gpa, ctx.objects_txt);
-@@ -1798,0 +2170 @@ fn buildLevelRoomColl(
+@@ -1798,0 +2184 @@ fn buildLevelRoomColl(
 +    special_tiles: ?*std.ArrayListUnmanaged(SpecialTileAnchor),
-@@ -1802,0 +2175 @@ fn buildLevelRoomColl(
+@@ -1802,0 +2189 @@ fn buildLevelRoomColl(
 +    const level_pos = pLevel.sCoordinatesAndSize.WorldPosition;
-@@ -1908,0 +2282,36 @@ fn buildLevelRoomColl(
+@@ -1908,0 +2296,36 @@ fn buildLevelRoomColl(
 +    if (special_tiles) |anchors| {
 +        const level_w = pLevel.sCoordinatesAndSize.WorldSize.x * SUB;
 +        const level_h = pLevel.sCoordinatesAndSize.WorldSize.y * SUB;
@@ -886,7 +1088,7 @@ index 605ca75..8e614b5 100644
 +            }
 +        }
 +    }
-@@ -2227 +2636,9 @@ pub fn generateActRoomCollision(
+@@ -2227 +2650,9 @@ pub fn generateActRoomCollision(
 -        try buildLevelRoomColl(out_alloc, ctx, idx, pLevel, lid, &rooms);
 +        try buildLevelRoomColl(
 +            out_alloc,
@@ -897,9 +1099,17 @@ index 605ca75..8e614b5 100644
 +            &rooms,
 +            null,
 +        );
-@@ -2748 +3165 @@ const SHRINE_VARIANTS = [4]struct { groups: u32, box: i32, classes: [2]i32 }{
+@@ -2748 +3179 @@ const SHRINE_VARIANTS = [4]struct { groups: u32, box: i32, classes: [2]i32 }{
 -fn appendOutdoorShrines(pLevel: *abi.D2DrlgLevelStrc, out: *std.ArrayListUnmanaged(OutdoorShrine), a: std.mem.Allocator) !void {
 +pub fn appendOutdoorShrines(pLevel: *abi.D2DrlgLevelStrc, out: *std.ArrayListUnmanaged(OutdoorShrine), a: std.mem.Allocator) !void {
+@@ -2763,2 +3194,5 @@ fn appendOutdoorShrines(pLevel: *abi.D2DrlgLevelStrc, out: *std.ArrayListUnmanag
+-        var cx: [513]i32 = undefined;
+-        var cy: [513]i32 = undefined;
++        // MapSense #999: size from the room instead of a 513-cell stack array.
++        const cx = try a.alloc(i32, nTotal);
++        defer a.free(cx);
++        const cy = try a.alloc(i32, nTotal);
++        defer a.free(cy);
 diff --git a/packages/drlg/src/objects.zig b/packages/drlg/src/objects.zig
 index 85527f0..623a9b8 100644
 --- a/packages/drlg/src/objects.zig
@@ -1164,7 +1374,7 @@ index d80873e..78d4ca0 100644
 +    // Representatives cache terrain only. Recheck occupancy on every query.
 +    if (!pm.passableAt(c)) return null;
 diff --git a/packages/render/src/lib.zig b/packages/render/src/lib.zig
-index 0672610..7e7ca0c 100644
+index 0672610..dc125be 100644
 --- a/packages/render/src/lib.zig
 +++ b/packages/render/src/lib.zig
 @@ -15,0 +16 @@ const d2drlg = @import("d2-drlg");
@@ -1359,15 +1569,23 @@ index 0672610..7e7ca0c 100644
 +    var objres: ?d2drlg.ActObjectsResult = null;
 +    if (include_objects) objres = try generateActObjects(ctx, out_alloc, act_no, seed, diff);
 +    defer if (objres) |*result| result.deinit(out_alloc);
-@@ -215,2 +384,3 @@ pub fn generateActAutomap(
+@@ -195,6 +364 @@ pub fn generateActAutomap(
+-    var row: usize = 0;
+-    while (row < ctx.act.levelCount()) : (row += 1) {
+-        if (ctx.act.levelAtRow(row)) |lv| {
+-            if (lv.act == act_no) try ids.append(out_alloc, @intCast(lv.id));
+-        }
+-    }
++    try d2drlg.collectActLevelIds(ctx, out_alloc, act_no, &ids);
+@@ -215,2 +379,3 @@ pub fn generateActAutomap(
 -    var objtbl = try objects_mod.load(ctx.gpa);
 -    defer objtbl.deinit();
 +    var objtbl: ?objects_mod.Table = null;
 +    if (include_objects) objtbl = try objects_mod.load(ctx.gpa);
 +    defer if (objtbl) |*table| table.deinit();
-@@ -224,0 +395 @@ pub fn generateActAutomap(
+@@ -224,0 +390 @@ pub fn generateActAutomap(
 +        try d2drlg.checkCancel();
-@@ -248,0 +420,49 @@ pub fn generateActAutomap(
+@@ -248,0 +415,49 @@ pub fn generateActAutomap(
 +        // Geometry-only outdoor rooms do not carry a DS1 preset map. Recover
 +        // their seeded floor/wall identities from the level's DT1 set without
 +        // building collision grids or populating gameplay units.
@@ -1417,7 +1635,7 @@ index 0672610..7e7ca0c 100644
 +        var outdoor_blank_cells: std.ArrayListUnmanaged(OutdoorBlankCell) = .empty;
 +        defer outdoor_blank_cells.deinit(out_alloc);
 +
-@@ -251 +471,72 @@ pub fn generateActAutomap(
+@@ -251 +466,72 @@ pub fn generateActAutomap(
 -            const pmap = roomPMap(p) orelse continue; // DS1 rooms (preset/maze/border)
 +            const pmap = roomPMap(p) orelse {
 +                if (!include_objects and p.eRoomExFlags.noLos and outdoor_dts.items.len != 0) {
@@ -1491,7 +1709,7 @@ index 0672610..7e7ca0c 100644
 +                }
 +                continue;
 +            }; // DS1 rooms (preset/maze/border)
-@@ -279 +570,7 @@ pub fn generateActAutomap(
+@@ -279 +565,7 @@ pub fn generateActAutomap(
 -                        if (frame >= 0) try cells.append(out_alloc, .{ .frame = frame, .tx = tx, .ty = ty, .wall = false });
 +                        if (frame >= 0) try cells.append(out_alloc, .{
 +                            .frame = frame,
@@ -1500,7 +1718,7 @@ index 0672610..7e7ca0c 100644
 +                            .wall_tree = false,
 +                            .raised = false,
 +                        });
-@@ -290 +587,42 @@ pub fn generateActAutomap(
+@@ -290 +582,7 @@ pub fn generateActAutomap(
 -                        if (frame >= 0) try cells.append(out_alloc, .{ .frame = frame, .tx = tx, .ty = ty, .wall = orient > 0xf });
 +                        if (frame >= 0) try cells.append(out_alloc, .{
 +                            .frame = frame,
@@ -1509,9 +1727,21 @@ index 0672610..7e7ca0c 100644
 +                            .wall_tree = true,
 +                            .raised = orient > 0xf,
 +                        });
-+                    }
-+                }
-+            }
+@@ -294,14 +592,52 @@ pub fn generateActAutomap(
+-            // Object/shrine markers (Charon MapReveal DrawPresets): DS1 preset objects
+-            // (kind==2) carry an objects.txt row id -> AutoMap cel (Shrine 310, waypoint
+-            // stones 314, ...). The DS1 is the shared LEVEL file windowed per room, so
+-            // emit each object only for the room whose window contains it (same window
+-            // bounds as the tile loops) to avoid duplicating it across rooms.
+-            for (d.objects) |o| {
+-                if (o.kind != 2) continue;
+-                // The DS1 object id is NOT the objects.txt row — the engine resolves
+-                // it via the preset-object table (same map buildPresetUnits uses).
+-                // Looking up objects.txt with the raw id hits random rows -> phantom
+-                // shrines/wells/pillars. classId<0 = no object placed here.
+-                const class_id = presettables.objectClassId(d.act_id, o.id);
+-                if (class_id < 0) continue;
+-                const cel = objtbl.lookup(class_id);
 +            if (include_objects) {
 +                // Object/shrine markers (Charon MapReveal DrawPresets): DS1 preset objects
 +                // (kind==2) carry an objects.txt row id -> AutoMap cel (Shrine 310, waypoint
@@ -1544,7 +1774,7 @@ index 0672610..7e7ca0c 100644
 +                    if (mtx >= 0 and mty >= 0) {
 +                        const okey = (@as(u64, @intCast(mtx & 0xffffff)) << 40) | (@as(u64, @intCast(mty & 0xffffff)) << 16) | @as(u64, @intCast(cel & 0xffff));
 +                        if ((try obj_seen.getOrPut(out_alloc, okey)).found_existing) continue;
-@@ -291,0 +630,7 @@ pub fn generateActAutomap(
++                    }
 +                    try cells.append(out_alloc, .{
 +                        .frame = cel,
 +                        .tx = mtx,
@@ -1552,21 +1782,8 @@ index 0672610..7e7ca0c 100644
 +                        .wall_tree = false,
 +                        .raised = false,
 +                    });
-@@ -294,14 +639,10 @@ pub fn generateActAutomap(
--            // Object/shrine markers (Charon MapReveal DrawPresets): DS1 preset objects
--            // (kind==2) carry an objects.txt row id -> AutoMap cel (Shrine 310, waypoint
--            // stones 314, ...). The DS1 is the shared LEVEL file windowed per room, so
--            // emit each object only for the room whose window contains it (same window
--            // bounds as the tile loops) to avoid duplicating it across rooms.
--            for (d.objects) |o| {
--                if (o.kind != 2) continue;
--                // The DS1 object id is NOT the objects.txt row — the engine resolves
--                // it via the preset-object table (same map buildPresetUnits uses).
--                // Looking up objects.txt with the raw id hits random rows -> phantom
--                // shrines/wells/pillars. classId<0 = no object placed here.
--                const class_id = presettables.objectClassId(d.act_id, o.id);
--                if (class_id < 0) continue;
--                const cel = objtbl.lookup(class_id);
++                }
++            }
 +        }
 +        if (include_objects) {
 +            // Seeded outdoor shrines/wells (SpawnAct12Shrines -> LvlSub Type-5 substitution).
@@ -1577,7 +1794,7 @@ index 0672610..7e7ca0c 100644
 +            try appendOutdoorShrines(pLevel, &shrines, out_alloc);
 +            for (shrines.items) |sh| {
 +                const cel = objtbl.?.lookup(sh.class_id);
-@@ -309,16 +650,36 @@ pub fn generateActAutomap(
+@@ -309,16 +645,36 @@ pub fn generateActAutomap(
 -                // Skip the "décor flood" cels: 310 is shared by 93 shrine/dummy/caged
 -                // object classes and 309 by 14 well classes — these are decorative
 -                // preset objects (e.g. Baal-chamber crystals) that the VANILLA automap
@@ -1630,9 +1847,9 @@ index 0672610..7e7ca0c 100644
 +                        .wall_tree = false,
 +                        .raised = false,
 +                    });
-@@ -326 +686,0 @@ pub fn generateActAutomap(
+@@ -326 +681,0 @@ pub fn generateActAutomap(
 -                try cells.append(out_alloc, .{ .frame = cel, .tx = mtx, .ty = mty, .wall = false });
-@@ -329,10 +689,24 @@ pub fn generateActAutomap(
+@@ -329,10 +684,24 @@ pub fn generateActAutomap(
 -        // Seeded outdoor shrines/wells (SpawnAct12Shrines -> LvlSub Type-5 substitution).
 -        // These are REAL spawned objects, not DS1-preset décor, so emit their automap
 -        // cel unconditionally (the 310/309 skip above only suppresses preset-décor flood).
@@ -1667,7 +1884,7 @@ index 0672610..7e7ca0c 100644
 +                cells.items[candidate.cell_index].raised =
 +                    tile.orientation > 0xf;
 +            }
-@@ -340,22 +714,22 @@ pub fn generateActAutomap(
+@@ -340,22 +709,22 @@ pub fn generateActAutomap(
 -        // Seeded populate-fn spawns (OBJECT_PopulateRoomObjects → Fn3/Fn6/Fn7 chest &
 -        // quest scatter, …). preset==true entries (DS1 presets + outdoor LvlSub shrines)
 -        // are already emitted above. placeholder_pos==true spawns (Fn2 shrine, Fn8 well:
@@ -1712,10 +1929,10 @@ index 0672610..7e7ca0c 100644
 +                };
 +                if ((try seen.getOrPut(out_alloc, key)).found_existing) continue;
 +                try unique.append(out_alloc, cell);
-@@ -362,0 +737,2 @@ pub fn generateActAutomap(
+@@ -362,0 +732,2 @@ pub fn generateActAutomap(
 +            cells.deinit(out_alloc);
 +            cells = unique;
-@@ -502,0 +879,24 @@ fn dt1Bytes(a: std.mem.Allocator, fpath: []const u8) ?[]const u8 {
+@@ -502,0 +874,24 @@ fn dt1Bytes(a: std.mem.Allocator, fpath: []const u8) ?[]const u8 {
 +const AutomapGlobalDt1Paths = [_][]const u8{
 +    "act1/outdoors/blank.dt1",
 +    "act1/barracks/inviswal.dt1",
@@ -1891,28 +2108,3 @@ index 9983c50..6af6634 100644
 @@ -445 +510 @@ test "Levels.txt Teleport parses to the rule the engine applies" {
 -    const rules = try parseTeleportColumn(alloc);
 +    const rules = try parseTeleportColumn(alloc, d2data.file("Levels"), false);
-diff --git a/packages/drlg/src/drlg/maze/Act2.zig b/packages/drlg/src/drlg/maze/Act2.zig
-index c748c20..ce9cc41 100644
---- a/packages/drlg/src/drlg/maze/Act2.zig
-+++ b/packages/drlg/src/drlg/maze/Act2.zig
-@@ -7,0 +8 @@ const rng = @import("../rng.zig");
-+const tables = @import("../tables.zig");
-@@ -29,0 +31,10 @@ const D2DrlgReplaceRoomStrc_006f00e8 = s.D2DrlgReplaceRoomStrc{ .nSourceLevelPre
-+fn usesSandsweptTombWarpOrder(pLevel: [*c]s.D2DrlgLevelStrc) bool {
-+    const level = pLevel.*.eD2LevelId;
-+    if (@intFromEnum(level) != 166) return false;
-+    const outer: *const tables.D2LevelDefsTxt = tables.levelDefsGetLine(level) orelse return false;
-+    const sanctum: *const tables.D2LevelDefsTxt = tables.levelDefsGetLine(@enumFromInt(167)) orelse return false;
-+    return outer.Vis[0] == level and @intFromEnum(outer.Vis[1]) == 167
-+        and outer.Warp[0] == 48 and outer.Warp[1] == 49
-+        and sanctum.Vis[2] == level and sanctum.Warp[2] == 83;
-+}
-+
-@@ -33,0 +45,7 @@ pub fn Lair(pLevel: [*c]s.D2DrlgLevelStrc) void {
-+    // The Reimagined Tier 1 self-link is in the first lair warp room.
-+    // Use the native preset order so both labels and tiles match the game.
-+    if (usesSandsweptTombWarpOrder(pLevel)) {
-+        rr(pLevel, &gaDrlgLairReplacements_B, &nRoll);
-+        rr(pLevel, &gaDrlgLairReplacements_A, &nRoll);
-+        return;
-+    }
