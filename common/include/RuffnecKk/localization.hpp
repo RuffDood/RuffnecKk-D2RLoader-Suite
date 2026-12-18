@@ -32,9 +32,17 @@ public:
         Reset();
         if (context == nullptr) return false;
 
+#if defined(D2RL_PLUGIN_ABI_VERSION)
+        // PluginSDK v0.5.0 (ABI 5) takes untyped pointers for an explicit version.
+        const void* raw{};
+        const auto result = context->QueryService(
+            D2RL::ServiceId::Localization, 2, &raw);
+        const auto* v2 = static_cast<const ServiceV2*>(raw);
+#else
         const ServiceV2* v2{};
         const auto result = context->QueryService(
             D2RL::ServiceId::Localization, 2, &v2);
+#endif
         if (result == D2RL::ServiceQueryResult::Success) {
             if (v2 == nullptr || v2->serviceSize < sizeof(ServiceV2)
                 || v2->serviceVersion != 2 || v2->getStringById == nullptr
@@ -47,6 +55,15 @@ public:
         }
         if (result != D2RL::ServiceQueryResult::UnsupportedVersion) return false;
 
+#if defined(D2RL_PLUGIN_ABI_VERSION)
+        const D2RL::LocalizationService* v1{};
+        if (context->QueryService(&v1) != D2RL::ServiceQueryResult::Success
+            || !D2RL::HasLocalizationServiceField(
+                v1, D2RL::LocalizationServiceRequiredSize)
+            || v1->getStringById == nullptr || v1->getStringByKey == nullptr) {
+            return false;
+        }
+#else
         const D2RL::LocalizationServiceV1* v1{};
         if (context->QueryService(D2RL::ServiceId::Localization,
                 D2RL::LocalizationServiceV1Version, &v1)
@@ -56,6 +73,7 @@ public:
             || v1->getStringById == nullptr || v1->getStringByKey == nullptr) {
             return false;
         }
+#endif
         version_ = 1;
         getStringByKey_ = v1->getStringByKey;
         return true;

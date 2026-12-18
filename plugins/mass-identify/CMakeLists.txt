@@ -2,7 +2,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
     project(RuffnecKkMassIdentify LANGUAGES CXX RC)
     include(CTest)
-    add_subdirectory(../../third_party/PluginSDK-v4 "${CMAKE_BINARY_DIR}/_deps/PluginSDK-v4")
+    add_subdirectory(../../third_party/PluginSDK-v5 "${CMAKE_BINARY_DIR}/_deps/PluginSDK-v5")
     add_subdirectory(../../common "${CMAKE_BINARY_DIR}/_deps/common")
 endif()
 
@@ -12,8 +12,7 @@ add_library(ruffneckk_mass_identify SHARED
 )
 
 target_link_libraries(ruffneckk_mass_identify PRIVATE
-    RuffnecKk::CommonV4
-    RuffnecKk::MapsStatCompat
+    RuffnecKk::CommonV5
     user32
 )
 target_compile_features(ruffneckk_mass_identify PRIVATE cxx_std_20)

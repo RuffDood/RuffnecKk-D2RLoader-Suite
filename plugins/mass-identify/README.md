@@ -9,3 +9,7 @@ Version 2.2.3 also admits the exact bundle-r15 Maps 0.12.5 reader through a comp
 ## Reimagined Bundle 16 compatibility
 
 Version 2.2.4 admits the exact Reimagined 3.1.1 Bundle 16 Maps provider while retaining all earlier supported profiles and fail-closed checks. Private merged-installation startup evidence does not qualify these newly versioned Hub artifacts for gameplay, persistence or multiplayer.
+
+## D2RLoader 1.4.1
+
+Version 2.2.5 runs on D2RLoader 1.4.1 (D2R 3.4.95041) and requires D2RLoader 1.4 or later. It is built on PluginSDK v0.5.0, wraps the identify command through NetworkService, reads the Tome quantity through StatService, and coexists with D2R Ragdoll Physics.
