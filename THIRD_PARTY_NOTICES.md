@@ -41,6 +41,22 @@ The retained upstream files and their SHA-256 values are listed in
 is a RuffnecKk integration adapter. Components that do not require a v4-only
 service remain built against the v3 pin above.
 
+## D2RLoader PluginSDK v0.5.0
+
+MassID 2.2.5 uses the plugin ABI 5 header surface promoted with D2RLoader 1.4.1,
+from the official [D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK):
+
+- tag: `v0.5.0`;
+- commit: `8d6bf3633554800f0f870d9ae84fc1935ce223a3`;
+- upstream commit date: 2026-12-06;
+- license: MIT, copyright 2026 D2RLoader contributors;
+- retained paths: `third_party/PluginSDK-v5/include/D2RLPlugin/` and
+  `third_party/PluginSDK-v5/LICENSE`.
+
+The retained upstream files and their SHA-256 values are listed in
+`third_party/PluginSDK-v5/UPSTREAM-SHA256.txt`. The adjacent `CMakeLists.txt`
+is a RuffnecKk integration adapter.
+
 ## D2R Damage Numbers and D2RHUD-2.4 / Floating Damage
 
 The original player-facing project and feature design is

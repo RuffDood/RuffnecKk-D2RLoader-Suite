@@ -18,6 +18,10 @@ $hasReleaseAllowlist = -not [string]::IsNullOrWhiteSpace($AllowlistPath)
 $expectedSdkV4Components = @(
     'ruffneckk-vendor-stock-refresh'
 )
+$sdkV5Commit = '8d6bf3633554800f0f870d9ae84fc1935ce223a3'
+$expectedSdkV5Components = @(
+    'ruffneckk-mass-identify'
+)
 
 if ($hasReleaseAllowlist) {
     $AllowlistPath = [IO.Path]::GetFullPath($AllowlistPath)
@@ -233,7 +237,9 @@ else {
     $pluginIds = @($pluginEntries | ForEach-Object { [string]$_.componentId })
     # Public source-only checks use the same governed SDK exceptions as the
     # native ownership catalog; release checks retain their explicit allowlist.
-    $expectedSdkV4Components = @($sourcePolicyDocument.target.pluginSdkOverrides.PSObject.Properties.Name)
+    $sdkOverrides = @($sourcePolicyDocument.target.pluginSdkOverrides.PSObject.Properties)
+    $expectedSdkV4Components = @($sdkOverrides | Where-Object { [string]$_.Value -ne $sdkV5Commit } | ForEach-Object { $_.Name })
+    $expectedSdkV5Components = @($sdkOverrides | Where-Object { [string]$_.Value -eq $sdkV5Commit } | ForEach-Object { $_.Name })
     if ($pluginIds.Count -eq 0 -or @($pluginIds | Sort-Object -Unique).Count -ne $pluginIds.Count) {
         throw 'The public source-policy catalog is empty or contains duplicate plugin IDs.'
     }
@@ -312,6 +318,14 @@ foreach ($entry in $pluginEntries) {
     }
     elseif ($cmakeText -match [regex]::Escape('RuffnecKk::CommonV4')) {
         $errors.Add("$slug links PluginSDK v4 without a governed release override.")
+    }
+    if ($pluginId -in $expectedSdkV5Components) {
+        if ($cmakeText -notmatch [regex]::Escape('RuffnecKk::CommonV5')) {
+            $errors.Add("$slug is pinned to PluginSDK v5 but does not link RuffnecKk::CommonV5.")
+        }
+    }
+    elseif ($cmakeText -match [regex]::Escape('RuffnecKk::CommonV5')) {
+        $errors.Add("$slug links PluginSDK v5 without a governed override.")
     }
 
     $sourceFiles = @(Get-ChildItem -LiteralPath $pluginDirectory -File -Recurse -Include '*.cpp','*.c','*.h','*.hpp','*.rc' |
@@ -484,7 +498,12 @@ foreach ($entry in $pluginEntries) {
     if ($sourceText -notmatch '\.author\s*=\s*"RuffnecKk"') {
         $errors.Add("$slug does not expose author RuffnecKk.")
     }
-    if ($sourceText -notmatch '\.apiVersion\s*=\s*D2RL_PLUGIN_API_VERSION') {
+    $sdkVersionPattern = if ($pluginId -in $expectedSdkV5Components) {
+        '\.abiVersion\s*=\s*D2RL_PLUGIN_ABI_VERSION'
+    } else {
+        '\.apiVersion\s*=\s*D2RL_PLUGIN_API_VERSION'
+    }
+    if ($sourceText -notmatch $sdkVersionPattern) {
         $errors.Add("$slug does not expose the SDK API version macro.")
     }
     $forbiddenBuildPolicyPatterns = @(

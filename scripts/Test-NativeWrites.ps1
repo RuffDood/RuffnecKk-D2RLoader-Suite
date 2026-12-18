@@ -353,28 +353,30 @@ function Invoke-NativeWriteValidation {
         (Get-Content -LiteralPath $sdkPinPath -Raw) -notmatch [regex]::Escape([string]$Manifest.target.pluginSdkCommit)) {
         throw 'The vendored PluginSDK pin does not match the native-write manifest.'
     }
-    $sdkV4Commit = '6eb8f8b6192868214706bd6d528c5294f2f551b7'
-    $expectedSdkV4Components = @(
-        'ruffneckk-vendor-stock-refresh',
-        'ruffneckk-mass-identify'
+    $sdkOverridePins = @(
+        @{ Version = 'v4'; Commit = '6eb8f8b6192868214706bd6d528c5294f2f551b7'; PinPath = 'third_party\PluginSDK-v4\UPSTREAM.md'; Components = @('ruffneckk-vendor-stock-refresh') },
+        @{ Version = 'v5'; Commit = '8d6bf3633554800f0f870d9ae84fc1935ce223a3'; PinPath = 'third_party\PluginSDK-v5\UPSTREAM.md'; Components = @('ruffneckk-mass-identify') }
     )
     if (-not (Has-Property -Object $Manifest.target -Name 'pluginSdkOverrides')) {
-        throw 'The PluginSDK v4 override registry is missing.'
+        throw 'The PluginSDK override registry is missing.'
     }
-    $actualSdkV4Components = @($Manifest.target.pluginSdkOverrides.PSObject.Properties.Name)
-    if ($actualSdkV4Components.Count -ne $expectedSdkV4Components.Count -or
-        @($expectedSdkV4Components | Where-Object { $_ -notin $actualSdkV4Components }).Count -ne 0) {
-        throw 'PluginSDK v4 overrides must contain exactly Vendor Stock Refresh and Mass Identify.'
+    $expectedOverrideComponents = @($sdkOverridePins | ForEach-Object { $_.Components })
+    $actualOverrideComponents = @($Manifest.target.pluginSdkOverrides.PSObject.Properties.Name)
+    if ($actualOverrideComponents.Count -ne $expectedOverrideComponents.Count -or
+        @($expectedOverrideComponents | Where-Object { $_ -notin $actualOverrideComponents }).Count -ne 0) {
+        throw 'PluginSDK overrides must contain exactly Vendor Stock Refresh (v4) and Mass Identify (v5).'
     }
-    foreach ($componentId in $expectedSdkV4Components) {
-        if ([string]$Manifest.target.pluginSdkOverrides.$componentId -ne $sdkV4Commit) {
-            throw "The $componentId PluginSDK v4 override is missing or incorrect."
+    foreach ($pin in $sdkOverridePins) {
+        foreach ($componentId in $pin.Components) {
+            if ([string]$Manifest.target.pluginSdkOverrides.$componentId -ne $pin.Commit) {
+                throw "The $componentId PluginSDK $($pin.Version) override is missing or incorrect."
+            }
         }
-    }
-    $sdkV4PinPath = Join-Path $Root 'third_party\PluginSDK-v4\UPSTREAM.md'
-    if (-not (Test-Path -LiteralPath $sdkV4PinPath -PathType Leaf) -or
-        (Get-Content -LiteralPath $sdkV4PinPath -Raw) -notmatch [regex]::Escape($sdkV4Commit)) {
-        throw 'The vendored PluginSDK v4 pin does not match the governed overrides.'
+        $pinPath = Join-Path $Root $pin.PinPath
+        if (-not (Test-Path -LiteralPath $pinPath -PathType Leaf) -or
+            (Get-Content -LiteralPath $pinPath -Raw) -notmatch [regex]::Escape($pin.Commit)) {
+            throw "The vendored PluginSDK $($pin.Version) pin does not match the governed overrides."
+        }
     }
     $manifestPluginIds = @($Manifest.suitePlugins | ForEach-Object { [string]$_.id })
     if ($null -ne $Allowlist) {

@@ -1,5 +1,23 @@
 # Changelog
 
+## MassID 2.2.5 - 2026-12-17
+
+Thanks to the community contributor who first ported MassID 2.2.4 to D2RLoader
+1.4.1 and found the D2R Ragdoll conflict.
+
+- Loads on D2RLoader 1.4.1 with D2R 3.4.95041, built on PluginSDK v0.5.0 (plugin ABI 5).
+- Works next to D2R Ragdoll Physics. MassID accepts Ragdoll's tracked call-through hook on the server-unit resolver, and only that owner's.
+- Cain's identify command (opcode 0x34) is now wrapped through D2RLoader's NetworkService, because D2RLoader 1.4 dispatches client commands itself. Other plugins can wrap the same command.
+- The Tome quantity is read through D2RLoader's StatService. If it can't be read, the request is rejected and logged instead of counting as accepted.
+- A refused request is reported to other plugins as rejected, not handled.
+- To find the host game and the sending player, MassID reads three D2R.exe functions and three structure offsets, each guarded by its expected bytes.
+- Requires D2RLoader 1.4 or later. It drops the D2RLoader 1.3 stat-compatibility profiles; keep 2.2.4 on D2RLoader 1.3.
+
+Checked live on pd2rX with D2RLoader 1.4.1 and D2R Ragdoll 1.1.0: one
+Shift + right-click on the Tome identified three magic rings, and the Tome went
+from 10 to 7 charges. Cain's own identify, the cube and stash targets, and
+multiplayer were not checked on this build.
+
 ## PlayerX Scaling Tweaks 1.3.2+v141.1 - 2026-12-15
 
 - Loads on D2RLoader 1.4.1. Earlier versions refused to start there with "stat compatibility admission failed (provider witness mismatch)".

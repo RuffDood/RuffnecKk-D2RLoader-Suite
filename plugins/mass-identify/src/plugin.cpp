@@ -1,11 +1,10 @@
-#include <RuffnecKk/maps_stat_compat.hpp>
 #include <D2RLPlugin/api.h>
 #include <D2RLPlugin/diagnostics.h>
 #include <D2RLPlugin/inventory.h>
 #include <D2RLPlugin/item.h>
+#include <D2RLPlugin/network.h>
+#include <D2RLPlugin/stats.h>
 #include <RuffnecKk/localization.hpp>
-#include <RuffnecKk/native_stat_compat.hpp>
-#include <RuffnecKk/tracked_native_transform_d2rl.hpp>
 #include <D2RLPlugin/shared_events.h>
 
 #include "policy.hpp"
@@ -51,7 +50,20 @@ constexpr std::uintptr_t GetCorpseUnitIdRva = 0x2EF880;
 constexpr std::uintptr_t IdentifyItemRva = 0x46E8C0;
 constexpr std::uintptr_t SynchronizeQuantityRva = 0x46F090;
 constexpr std::uintptr_t ServerUnitRva = 0x48FE80;
-constexpr std::uintptr_t CainIdentifyCallbackRva = 0x4C6C90;
+// D2RLoader 1.4 dispatches client commands in D2RCore; the 1.3 exe callback at
+// 0x4C6C90 is int3. Opcode 0x34 is reached through NetworkService instead.
+// The host game and the sender's unit are resolved with the three helpers
+// below, the same lookup Core qualified on the 1.4.0 capture (image 0x69A774A9).
+constexpr std::uintptr_t GameKeyRva = 0x4061E0;
+constexpr std::uintptr_t GameByIdRva = 0x4062F0;
+constexpr std::uintptr_t ClientUnitRva = 0x484C90;
+constexpr std::ptrdiff_t GameIdOffset = 0x08;
+constexpr std::ptrdiff_t GameClientsOffset = 0x138;
+constexpr std::ptrdiff_t ClientNextOffset = 0x628;
+constexpr std::uint16_t MaximumGameId = 0x400;
+// D2R Ragdoll Physics Mod (4Spartah) inline-hooks ServerUnit through D2RLoader
+// with a call-through detour. MassID only calls ServerUnit.
+constexpr std::array<const char*, 1> ServerUnitHookOwners{"d2r-ragdoll"};
 
 constexpr std::array<std::uint8_t, 32> QueueOutgoingPacketExpected{
     0x48, 0x89, 0x5C, 0x24, 0x18, 0x55, 0x56, 0x57,
@@ -71,11 +83,20 @@ constexpr std::array<std::uint8_t, 21> IsVirtualKeyDownExpected{
     0xAA, 0x00, 0xC1, 0xE8, 0x0F, 0x83, 0xE0, 0x01,
     0x48, 0x83, 0xC4, 0x28, 0xC3,
 };
-constexpr std::array<std::uint8_t, 32> CainIdentifyCallbackExpected{
-    0x40, 0x55, 0x53, 0x56, 0x57, 0x48, 0x8D, 0xAC,
-    0x24, 0x18, 0xB0, 0xFF, 0xFF, 0xB8, 0xE8, 0x50,
-    0x00, 0x00, 0xE8, 0x39, 0xA4, 0xE0, 0x00, 0x48,
-    0x2B, 0xE0, 0x48, 0x8B, 0x05, 0x17, 0x46, 0x50,
+constexpr std::array<std::uint8_t, 24> GameKeyExpected{
+    0x8D, 0x41, 0xFF, 0xBA, 0xFF, 0x03, 0x00, 0x00,
+    0x66, 0x3B, 0xC2, 0x77, 0x19, 0x0F, 0xB7, 0xC1,
+    0x48, 0x8D, 0x0D, 0x29, 0x5E, 0x69, 0x02, 0x48,
+};
+constexpr std::array<std::uint8_t, 24> GameByIdExpected{
+    0x4C, 0x8B, 0x05, 0x19, 0x5D, 0x69, 0x02, 0x48,
+    0x8B, 0xD1, 0x4D, 0x85, 0xC0, 0x74, 0x77, 0x4D,
+    0x8B, 0x48, 0x08, 0x4D, 0x85, 0xC9, 0x74, 0x6E,
+};
+constexpr std::array<std::uint8_t, 24> ClientUnitExpected{
+    0x48, 0x89, 0x5C, 0x24, 0x10, 0x57, 0x48, 0x83,
+    0xEC, 0x20, 0x8B, 0xFA, 0x48, 0x8B, 0xD9, 0x48,
+    0x85, 0xC9, 0x75, 0x13, 0x88, 0x4C, 0x24, 0x30,
 };
 constexpr std::array<std::uint8_t, 32> IdentifyItemExpected{
     0x48, 0x89, 0x6C, 0x24, 0x20, 0x41, 0x54, 0x41,
@@ -201,8 +222,9 @@ using QueueOutgoingPacketFn = void(__fastcall*)(
     const std::uint8_t*, std::int32_t) noexcept;
 using TargetingPacketWorkerFn = void(__fastcall*)(
     const std::uint8_t*) noexcept;
-using CainIdentifyCallbackFn = std::int32_t(__fastcall*)(
-    void*, void*, const std::uint8_t*, std::int32_t) noexcept;
+using GameKeyFn = std::uint64_t(__fastcall*)(std::uint16_t) noexcept;
+using GameByIdFn = void*(__fastcall*)(std::uint64_t) noexcept;
+using ClientUnitFn = void*(__fastcall*)(void*, std::int32_t) noexcept;
 using IsVirtualKeyDownFn = std::int32_t(__fastcall*)(std::int32_t) noexcept;
 using GetUnitInventoryFn = void*(__fastcall*)(void*) noexcept;
 using GetParentInventoryFn = void*(__fastcall*)(void*) noexcept;
@@ -233,15 +255,21 @@ const D2RL::PluginContext* Context{};
 std::uint8_t* Base{};
 Config Settings{};
 
-const D2RL::SharedEventServiceV1* SharedEventService{};
-const D2RL::ItemServiceV1* ItemService{};
-const D2RL::InventoryServiceV1* InventoryService{};
+const D2RL::SharedEventService* SharedEventService{};
+const D2RL::ItemService* ItemService{};
+const D2RL::InventoryService* InventoryService{};
+const D2RL::StatService* StatService{};
+const D2RL::NetworkService* NetworkService{};
 RuffnecKk::Localization::Service LocalizationService;
 D2RL::SharedEvents::ListenerHandle TooltipListenerHandle{};
+D2RL::Network::ClientCommandWrapperHandle IdentifyWrapperHandle{
+    D2RL::Network::InvalidClientCommandWrapperHandle};
 
 QueueOutgoingPacketFn QueueOutgoingPacket{};
 TargetingPacketWorkerFn OriginalTargetingPacketWorker{};
-CainIdentifyCallbackFn OriginalCainIdentifyCallback{};
+GameKeyFn GameKey{};
+GameByIdFn GameById{};
+ClientUnitFn ClientUnit{};
 IsVirtualKeyDownFn IsVirtualKeyDown{};
 GetUnitInventoryFn GetUnitInventory{};
 GetParentInventoryFn GetParentInventory{};
@@ -258,20 +286,6 @@ GetNextCorpseFn GetNextCorpse{};
 GetCorpseUnitIdFn GetCorpseUnitId{};
 CheckItemFlagFn CheckItemFlag{};
 SetItemFlagFn SetItemFlag{};
-// STATLIST_GetUnitStat at 0x2F5020 is admitted by NativeStatCompat.
-RuffnecKk::NativeStatCompat::Adapter NativeStats{};
-
-auto NativeStatFailureLabel() noexcept -> const char* {
-    using Failure = RuffnecKk::NativeStatCompat::Failure;
-    switch (NativeStats.LastFailure()) {
-    case Failure::ReadFailed: return "memory read failed";
-    case Failure::CanonicalMismatch: return "canonical entry mismatch";
-    case Failure::ProviderEncoding: return "provider relay encoding mismatch";
-    case Failure::ProviderPointer: return "provider relay target mismatch";
-    case Failure::ProviderWitness: return "provider witness mismatch";
-    default: return "invalid compatibility contract";
-    }
-}
 CheckStateFn CheckState{};
 IdentifyItemFn IdentifyItem{};
 SynchronizeQuantityFn SynchronizeQuantity{};
@@ -298,10 +312,10 @@ std::atomic<std::uint32_t> ActiveMessageHookCallbacks{};
 
 constexpr D2RL::PluginInfo Info{
     .infoSize = D2RL::PluginInfoSize,
-    .apiVersion = D2RL_PLUGIN_API_VERSION,
+    .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-mass-identify",
     .name = "MassID",
-    .version = "2.2.4",
+    .version = "2.2.5",
     .author = "RuffnecKk",
     .description = "Identifies selected item containers from an Identify Tome.",
     .flags = D2RL::PluginFlags::Shared | D2RL::PluginFlags::NativeHooks,
@@ -367,45 +381,61 @@ auto ReadConfiguration() noexcept -> bool {
 
 auto QueryRequiredServices() noexcept -> bool {
     constexpr auto SharedEventRegisterFieldEnd = static_cast<std::uint32_t>(
-        offsetof(D2RL::SharedEventServiceV1, registerItemTooltipListener)
+        offsetof(D2RL::SharedEventService, registerItemTooltipListener)
         + sizeof(D2RL::SharedEvents::RegisterItemTooltipListenerFn));
     constexpr auto ItemInfoFieldEnd = static_cast<std::uint32_t>(
-        offsetof(D2RL::ItemServiceV1, getItemInfo)
+        offsetof(D2RL::ItemService, getItemInfo)
         + sizeof(D2RL::Items::GetItemInfoFn));
     constexpr auto InventoryCursorFieldEnd = static_cast<std::uint32_t>(
-        offsetof(D2RL::InventoryServiceV1, getCursorItem)
+        offsetof(D2RL::InventoryService, getCursorItem)
         + sizeof(D2RL::Inventory::GetCursorItemFn));
+    constexpr auto StatReadFieldEnd = static_cast<std::uint32_t>(
+        offsetof(D2RL::StatService, readUnitStat)
+        + sizeof(D2RL::Stats::ReadUnitStatFn));
+    constexpr auto NetworkUnwrapFieldEnd = static_cast<std::uint32_t>(
+        offsetof(D2RL::NetworkService, unwrapClientCommand)
+        + sizeof(D2RL::Network::UnwrapClientCommandFn));
 
-    if (Context->QueryService(
-            D2RL::ServiceId::SharedEvent,
-            D2RL::SharedEventServiceV1Version,
-            &SharedEventService) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasSharedEventServiceV1Field(
+    if (Context->QueryService(&SharedEventService)
+            != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasSharedEventServiceField(
             SharedEventService, SharedEventRegisterFieldEnd)
         || SharedEventService->registerItemTooltipListener == nullptr) {
         Context->LogError(
             "MassID: SharedEventService v1 item-tooltip registration is unavailable.");
         return false;
     }
-    if (Context->QueryService(
-            D2RL::ServiceId::Item,
-            D2RL::ItemServiceV1Version,
-            &ItemService) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasItemServiceV1Field(ItemService, ItemInfoFieldEnd)
+    if (Context->QueryService(&ItemService)
+            != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasItemServiceField(ItemService, ItemInfoFieldEnd)
         || ItemService->getItemInfo == nullptr) {
         Context->LogError("MassID: ItemService v1 inspection is unavailable.");
         return false;
     }
-    if (Context->QueryService(
-            D2RL::ServiceId::Inventory,
-            D2RL::InventoryServiceV1Version,
-            &InventoryService) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasInventoryServiceV1Field(
+    if (Context->QueryService(&InventoryService)
+            != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasInventoryServiceField(
             InventoryService, InventoryCursorFieldEnd)
         || InventoryService->getLocalPlayer == nullptr
         || InventoryService->getCursorItem == nullptr) {
         Context->LogError(
             "MassID: InventoryService v1 local-player inspection is unavailable.");
+        return false;
+    }
+    if (Context->QueryService(&StatService)
+            != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasStatServiceField(StatService, StatReadFieldEnd)
+        || StatService->readUnitStat == nullptr) {
+        Context->LogError("MassID: StatService unit-stat reads are unavailable.");
+        return false;
+    }
+    if (Context->QueryService(&NetworkService)
+            != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasNetworkServiceField(NetworkService, NetworkUnwrapFieldEnd)
+        || NetworkService->wrapClientCommand == nullptr
+        || NetworkService->unwrapClientCommand == nullptr) {
+        Context->LogError(
+            "MassID: NetworkService client-command wrappers are unavailable.");
         return false;
     }
     if (!LocalizationService.Bind(Context)) {
@@ -453,72 +483,91 @@ auto IsExecutableAddress(const void* address) noexcept -> bool {
         || protection == PAGE_EXECUTE_WRITECOPY;
 }
 
-auto ValidateQueueOutgoingPacket() noexcept -> bool {
-    if (std::memcmp(
-            Base + QueueOutgoingPacketRva,
-            QueueOutgoingPacketExpected.data(),
-            QueueOutgoingPacketExpected.size()) == 0) {
+// Admits a native entry that MassID only calls. Its bytes match, or
+// D2RLoader's Diagnostics service reports one tracked inline hook owned by a
+// listed plugin whose detour calls through to the native function.
+template<std::size_t Size, std::size_t OwnerCount>
+auto ValidateCalledEntry(
+    std::uintptr_t rva,
+    const std::array<std::uint8_t, Size>& expected,
+    const char* label,
+    const std::array<const char*, OwnerCount>& callThroughOwners
+) noexcept -> bool {
+    if (std::memcmp(Base + rva, expected.data(), expected.size()) == 0) {
         return true;
     }
-    if (!IsExecutableAddress(Base + QueueOutgoingPacketRva)) {
-        Context->LogError(
-            "MassID: the outgoing-packet entry is not executable.");
+    char message[256]{};
+    if (!IsExecutableAddress(Base + rva)) {
+        std::snprintf(message, sizeof(message),
+            "MassID: the %s entry is not executable.", label);
+        Context->LogError(message);
         return false;
     }
 
-    const D2RL::DiagnosticsServiceV1* diagnostics{};
-    if (Context->QueryService(
-            D2RL::ServiceId::Diagnostics,
-            D2RL::DiagnosticsServiceV1Version,
-            &diagnostics) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasDiagnosticsServiceV1Field(
-            diagnostics, D2RL::DiagnosticsServiceV1RequiredSize)
+    const D2RL::DiagnosticsService* diagnostics{};
+    if (Context->QueryService(&diagnostics)
+            != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasDiagnosticsServiceField(
+            diagnostics, D2RL::DiagnosticsServiceRequiredSize)
         || diagnostics->queryHookStatus == nullptr) {
-        Context->LogError(
-            "MassID: the outgoing-packet entry changed without diagnostics.");
+        std::snprintf(message, sizeof(message),
+            "MassID: the %s entry changed without diagnostics.", label);
+        Context->LogError(message);
         return false;
     }
 
     D2RL::Diagnostics::HookQuery query{
         .structSize = D2RL::Diagnostics::HookQuerySize,
-        .rva = QueueOutgoingPacketRva,
-        .expected = QueueOutgoingPacketExpected.data(),
-        .expectedSize = static_cast<std::uint32_t>(
-            QueueOutgoingPacketExpected.size()),
+        .rva = rva,
+        .expected = expected.data(),
+        .expectedSize = static_cast<std::uint32_t>(expected.size()),
     };
     D2RL::Diagnostics::HookStatus status{
         .structSize = D2RL::Diagnostics::HookStatusSize,
     };
     const auto queryResult = diagnostics->queryHookStatus(
         Context, &query, &status);
-    const bool knownCallThroughOwner = status.ownerCount == 1
-        && (std::strcmp(
-                status.ownerPluginId,
-                "ruffneckk-equipped-item-to-cube") == 0
-            || std::strcmp(
-                status.ownerPluginId,
-                "community-plugin-misc") == 0);
+    status.ownerPluginId[sizeof(status.ownerPluginId) - 1] = '\0';
+    bool knownCallThroughOwner = false;
+    for (const char* owner : callThroughOwners) {
+        knownCallThroughOwner = knownCallThroughOwner
+            || (status.ownerCount == 1
+                && std::strcmp(status.ownerPluginId, owner) == 0);
+    }
     if (queryResult == D2RL::Diagnostics::Result::Success
         && status.state == D2RL::Diagnostics::ModificationState::Tracked
         && status.kind == D2RL::Diagnostics::ModificationKind::InlineHook
         && knownCallThroughOwner) {
+        std::snprintf(message, sizeof(message),
+            "MassID: the %s entry carries %s's tracked call-through hook.",
+            label, status.ownerPluginId);
+        Context->LogInfo(message);
         return true;
     }
-    Context->LogError(
-        "MassID: the outgoing-packet entry has no safe composable owner.");
+    std::snprintf(message, sizeof(message),
+        "MassID: the %s entry has no safe composable owner (owners=%u; owner=%s).",
+        label, status.ownerCount, status.ownerPluginId);
+    Context->LogError(message);
     return false;
 }
 
 auto ValidateRuntime() noexcept -> bool {
-    bool valid = ValidateQueueOutgoingPacket();
+    bool valid = ValidateCalledEntry(
+        QueueOutgoingPacketRva,
+        QueueOutgoingPacketExpected,
+        "outgoing-packet",
+        std::array<const char*, 2>{
+            "ruffneckk-equipped-item-to-cube", "community-plugin-misc"});
     valid = Check(
         TargetingPacketWorkerRva,
         TargetingPacketWorkerExpected,
         "targeting-packet worker") && valid;
-    valid = Check(
-        CainIdentifyCallbackRva,
-        CainIdentifyCallbackExpected,
-        "server opcode-0x34 callback") && valid;
+    valid = Check(GameKeyRva, GameKeyExpected, "host game-key helper")
+        && valid;
+    valid = Check(GameByIdRva, GameByIdExpected, "host game lookup")
+        && valid;
+    valid = Check(ClientUnitRva, ClientUnitExpected, "client-unit helper")
+        && valid;
     valid = Check(
         IsVirtualKeyDownRva,
         IsVirtualKeyDownExpected,
@@ -531,19 +580,6 @@ auto ValidateRuntime() noexcept -> bool {
         SynchronizeQuantityRva,
         SynchronizeQuantityExpected,
         "Tome quantity synchronizer") && valid;
-    const bool nativeStatsValid = NativeStats.BindCurrentProcess(
-        reinterpret_cast<std::uintptr_t>(Base),
-        RuffnecKk::NativeStatCompat::ToMask(
-            RuffnecKk::NativeStatCompat::Helper::GetUnitStat),
-        RuffnecKk::MapsStatCompat::Diagnostics(Context));
-    if (!nativeStatsValid) {
-        char message[192]{};
-        std::snprintf(message, sizeof(message),
-            "MassID: stat compatibility admission failed (%s).",
-            NativeStatFailureLabel());
-        Context->LogError(message);
-    }
-    valid = nativeStatsValid && valid;
     valid = Check(CheckStateRva, CheckStateExpected, "state helper")
         && valid;
     valid = Check(GetUnitIdRva, GetUnitIdExpected, "unit-id helper")
@@ -592,10 +628,11 @@ auto ValidateRuntime() noexcept -> bool {
         GetCorpseUnitIdRva,
         GetCorpseUnitIdExpected,
         "auxiliary-player id helper") && valid;
-    valid = Check(
+    valid = ValidateCalledEntry(
         ServerUnitRva,
         ServerUnitExpected,
-        "server-unit resolver") && valid;
+        "server-unit resolver",
+        ServerUnitHookOwners) && valid;
     return valid;
 }
 
@@ -609,6 +646,9 @@ void BindNativeFunctions() noexcept {
     GetItemCode = At<GetItemCodeFn>(GetItemCodeRva);
     GetUnitId = At<GetUnitIdFn>(GetUnitIdRva);
     GetServerUnit = At<GetServerUnitFn>(ServerUnitRva);
+    GameKey = At<GameKeyFn>(GameKeyRva);
+    GameById = At<GameByIdFn>(GameByIdRva);
+    ClientUnit = At<ClientUnitFn>(ClientUnitRva);
     GetFirstItem = At<GetFirstItemFn>(GetFirstItemRva);
     GetNextItem = At<GetNextItemFn>(GetNextItemRva);
     GetInventoryOwnerId = At<GetInventoryOwnerIdFn>(
@@ -1004,17 +1044,82 @@ auto IdentifySharedStashes(
     return result;
 }
 
-std::int32_t __fastcall HookCainIdentifyCallback(
+auto ReadTomeQuantity(void* tome, std::int32_t* quantity) noexcept -> bool {
+    *quantity = 0;
+    return StatService->readUnitStat(
+            Context,
+            tome,
+            static_cast<std::uint32_t>(QuantityStat),
+            0,
+            D2RL::Stats::ValueKind::Effective,
+            quantity) == D2RL::Stats::Result::Success;
+}
+
+// Offline and on a TCP/IP host there is one authoritative game in this
+// process. Resolve it afresh so a cached id never yields a stale pointer.
+auto FindHostGame() noexcept -> void* {
+    static std::atomic<std::uint16_t> lastId{0};
+    const auto at = [](std::uint16_t id) noexcept -> void* {
+        const auto key = GameKey(id);
+        auto* game = key != 0 ? GameById(key) : nullptr;
+        return game != nullptr
+                && *reinterpret_cast<const std::uint16_t*>(
+                    static_cast<const std::uint8_t*>(game) + GameIdOffset) == id
+            ? game
+            : nullptr;
+    };
+    if (const auto id = lastId.load(std::memory_order_relaxed); id != 0) {
+        if (void* game = at(id); game != nullptr) return game;
+    }
+    for (std::uint16_t id = 1; id <= MaximumGameId; ++id) {
+        if (void* game = at(id); game != nullptr) {
+            lastId.store(id, std::memory_order_relaxed);
+            return game;
+        }
+    }
+    return nullptr;
+}
+
+// D2RLoader copies the client id from the first dword of the sender's native
+// client record. Match it in the game's client list, never trust packet bytes.
+auto FindSender(void* game, std::uint32_t clientId) noexcept -> void* {
+    const auto next = [](const std::uint8_t* client) noexcept {
+        return *reinterpret_cast<std::uint8_t* const*>(client + ClientNextOffset);
+    };
+    auto* client = *reinterpret_cast<std::uint8_t* const*>(
+        static_cast<const std::uint8_t*>(game) + GameClientsOffset);
+    if (clientId == D2RL::Network::InvalidClientCommandClientId) {
+        return client != nullptr && next(client) == nullptr
+            ? ClientUnit(client, 0)
+            : nullptr;
+    }
+    for (; client != nullptr; client = next(client)) {
+        if (*reinterpret_cast<const std::uint32_t*>(client) == clientId) {
+            return ClientUnit(client, 0);
+        }
+    }
+    return nullptr;
+}
+
+void RejectRequest(const char* reason, std::uint32_t tomeRuntimeId) noexcept {
+    RequestsRejected.fetch_add(1, std::memory_order_relaxed);
+    if (Context == nullptr) return;
+    char message[192]{};
+    std::snprintf(
+        message,
+        sizeof(message),
+        "MassID: rejected request for Tome runtime id %u (%s).",
+        tomeRuntimeId,
+        reason);
+    Context->LogWarn(message);
+}
+
+// Returns false when the request was rejected without identifying anything.
+auto IdentifyFromTome(
     void* game,
     void* player,
-    const std::uint8_t* packet,
-    std::int32_t packetSize
-) noexcept {
-    if (!IsPrivateRequest(packet, packetSize)) {
-        return OriginalCainIdentifyCallback(
-            game, player, packet, packetSize);
-    }
-
+    const std::uint8_t* packet
+) noexcept -> bool {
     void* inventory = player != nullptr
         ? GetUnitInventory(player)
         : nullptr;
@@ -1023,24 +1128,22 @@ std::int32_t __fastcall HookCainIdentifyCallback(
         ? GetServerUnit(game, 4, tomeRuntimeId)
         : nullptr;
     if (!IsOwnedIdentifyTome(player, inventory, tome)) {
-        RequestsRejected.fetch_add(1, std::memory_order_relaxed);
-        if (Context != nullptr) {
-            char message[160]{};
-            std::snprintf(
-                message,
-                sizeof(message),
-                "MassID: rejected request for invalid Tome runtime id %u.",
-                static_cast<std::uint32_t>(tomeRuntimeId));
-            Context->LogWarn(message);
-        }
-        return 0;
+        RejectRequest(
+            "not an owned Identify Tome",
+            static_cast<std::uint32_t>(tomeRuntimeId));
+        return false;
+    }
+    std::int32_t quantity{};
+    if (!ReadTomeQuantity(tome, &quantity) && !Settings.freeIdentification) {
+        RejectRequest(
+            "Tome quantity unreadable",
+            static_cast<std::uint32_t>(tomeRuntimeId));
+        return false;
     }
 
     // Preserve the public behavior: leave the Tome in place and clear only
     // the targeting flag before the authoritative identify pass.
     SetItemFlag(tome, 0x00000004u, 0);
-    const auto quantity = NativeStats.GetUnitStat(
-        tome, static_cast<std::int32_t>(QuantityStat), 0);
     const auto budget = IdentificationBudget(
         Settings.freeIdentification, quantity);
 
@@ -1116,7 +1219,70 @@ std::int32_t __fastcall HookCainIdentifyCallback(
             Settings.freeIdentification ? "true" : "false");
         Context->LogInfo(message);
     }
-    return 0;
+    return true;
+}
+
+// Host-side layer for client opcode 0x34. Cain's own identify requests pass
+// to the layers below; MassID's private request stops here.
+auto WrapIdentifyCommand(
+    const D2RL::PluginContext*,
+    const D2RL::Network::ClientCommandRequest* request,
+    void*
+) noexcept -> D2RL::Network::ClientCommandOutcome {
+    using Outcome = D2RL::Network::ClientCommandOutcome;
+    if (request == nullptr
+        || !IsPrivateRequest(
+            request->bytes, static_cast<std::int32_t>(request->size))) {
+        if (request != nullptr) request->callNext(request);
+        return Outcome::PassThrough;
+    }
+    const auto tomeRuntimeId = ReadU32(request->bytes, 1);
+    void* game = FindHostGame();
+    if (game == nullptr) {
+        RejectRequest("no host game", tomeRuntimeId);
+        return Outcome::Rejected;
+    }
+    void* player = FindSender(game, request->clientId);
+    if (player == nullptr) {
+        RejectRequest("sender not found", tomeRuntimeId);
+        return Outcome::Rejected;
+    }
+    return IdentifyFromTome(game, player, request->bytes)
+        ? Outcome::Done
+        : Outcome::Rejected;
+}
+
+auto RegisterIdentifyWrapper() noexcept -> bool {
+    const D2RL::Network::ClientCommandWrapperRegistration registration{
+        .structSize = D2RL::Network::ClientCommandWrapperRegistrationSize,
+        .opcode = CainIdentifyOpcode,
+        .callback = WrapIdentifyCommand,
+        .userData = nullptr,
+    };
+    IdentifyWrapperHandle = D2RL::Network::InvalidClientCommandWrapperHandle;
+    const auto result = NetworkService->wrapClientCommand(
+        Context, &registration, &IdentifyWrapperHandle);
+    if (result != D2RL::Network::Result::Success
+        || IdentifyWrapperHandle
+            == D2RL::Network::InvalidClientCommandWrapperHandle) {
+        char message[128]{};
+        std::snprintf(message, sizeof(message),
+            "MassID: opcode-0x34 client-command wrapper registration failed (%u).",
+            static_cast<unsigned>(result));
+        Context->LogError(message);
+        IdentifyWrapperHandle = D2RL::Network::InvalidClientCommandWrapperHandle;
+        return false;
+    }
+    return true;
+}
+
+void UnregisterIdentifyWrapper() noexcept {
+    if (Context != nullptr && NetworkService != nullptr
+        && IdentifyWrapperHandle
+            != D2RL::Network::InvalidClientCommandWrapperHandle) {
+        NetworkService->unwrapClientCommand(Context, IdentifyWrapperHandle);
+    }
+    IdentifyWrapperHandle = D2RL::Network::InvalidClientCommandWrapperHandle;
 }
 
 auto RegisterTooltipListener() noexcept -> bool {
@@ -1154,17 +1320,12 @@ auto InstallChanges() noexcept -> bool {
             "MassID: targeting-packet worker hook installation failed.");
         return false;
     }
-    if (!Context->InstallInlineHook(
-            CainIdentifyCallbackRva,
-            CainIdentifyCallbackExpected.data(),
-            static_cast<std::uint32_t>(CainIdentifyCallbackExpected.size()),
-            HookCainIdentifyCallback,
-            &OriginalCainIdentifyCallback)) {
-        Context->LogError(
-            "MassID: server opcode-0x34 hook installation failed.");
+    if (!RegisterIdentifyWrapper()) return false;
+    if (!RegisterTooltipListener()) {
+        UnregisterIdentifyWrapper();
         return false;
     }
-    return RegisterTooltipListener();
+    return true;
 }
 
 auto Status(
@@ -1179,7 +1340,7 @@ auto Status(
     std::snprintf(
         message,
         sizeof(message),
-        "MassID 2.2.4: enabled=%s; freeIdentification=%s; includeCube=%s; includePersonalStash=%s; includeSharedStash=%s; diagnostics=%s; sharedTooltip=%s; windowInput=%s; targetingWorker=%s; serverTransaction=%s; gestures=%llu; sent=%llu; accepted=%llu; rejected=%llu; identified=%llu; consumed=%llu.",
+        "MassID 2.2.5: enabled=%s; freeIdentification=%s; includeCube=%s; includePersonalStash=%s; includeSharedStash=%s; diagnostics=%s; sharedTooltip=%s; windowInput=%s; targetingWorker=%s; serverTransaction=%s; gestures=%llu; sent=%llu; accepted=%llu; rejected=%llu; identified=%llu; consumed=%llu.",
         Settings.enabled ? "true" : "false",
         Settings.freeIdentification ? "true" : "false",
         Settings.targets.includeCube ? "true" : "false",
@@ -1191,7 +1352,8 @@ auto Status(
         GameMessageHook.load(std::memory_order_acquire) != nullptr
             ? "installed" : "pending",
         OriginalTargetingPacketWorker != nullptr ? "installed" : "inactive",
-        OriginalCainIdentifyCallback != nullptr ? "installed" : "inactive",
+        IdentifyWrapperHandle != D2RL::Network::InvalidClientCommandWrapperHandle
+            ? "wrapped" : "inactive",
         static_cast<unsigned long long>(
             GesturesObserved.load(std::memory_order_relaxed)),
         static_cast<unsigned long long>(
@@ -1212,7 +1374,6 @@ void ClearNativeBindings() noexcept {
     SynchronizeQuantity = nullptr;
     IdentifyItem = nullptr;
     CheckState = nullptr;
-    NativeStats.Reset();
     SetItemFlag = nullptr;
     CheckItemFlag = nullptr;
     GetCorpseUnitId = nullptr;
@@ -1229,7 +1390,9 @@ void ClearNativeBindings() noexcept {
     GetParentInventory = nullptr;
     GetUnitInventory = nullptr;
     IsVirtualKeyDown = nullptr;
-    OriginalCainIdentifyCallback = nullptr;
+    ClientUnit = nullptr;
+    GameById = nullptr;
+    GameKey = nullptr;
     OriginalTargetingPacketWorker = nullptr;
     QueueOutgoingPacket = nullptr;
 }
@@ -1278,7 +1441,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     const D2RL::PluginContext* context
 ) noexcept -> bool {
     if (!D2RL::HasContext(context)
-        || context->apiVersion != D2RL_PLUGIN_API_VERSION) {
+        || context->abiVersion != D2RL_PLUGIN_ABI_VERSION) {
         return false;
     }
 
@@ -1288,6 +1451,8 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     SharedEventService = nullptr;
     ItemService = nullptr;
     InventoryService = nullptr;
+    StatService = nullptr;
+    NetworkService = nullptr;
     LocalizationService.Reset();
     TooltipListenerHandle = D2RL::SharedEvents::InvalidHandle;
     PluginActive.store(false, std::memory_order_release);
@@ -1336,7 +1501,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     std::snprintf(
         message,
         sizeof(message),
-        "MassID 2.2.4 by RuffnecKk loaded: enabled=%s; inventory=always; cube=%s; personal stash=%s; shared stash=%s; freeIdentification=%s; diagnostics=%s; tooltip=SharedEventService v1; inspection=ItemService/InventoryService v1; native hooks=%s.",
+        "MassID 2.2.5 by RuffnecKk loaded: enabled=%s; inventory=always; cube=%s; personal stash=%s; shared stash=%s; freeIdentification=%s; diagnostics=%s; tooltip=SharedEventService; inspection=ItemService/InventoryService; quantity=StatService; native hooks=%s.",
         Settings.enabled ? "true" : "false",
         Settings.targets.includeCube ? "enabled" : "disabled",
         Settings.targets.includePersonalStash ? "enabled" : "disabled",
@@ -1344,7 +1509,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         Settings.freeIdentification ? "true" : "false",
         Settings.diagnosticsEnabled ? "enabled" : "disabled",
         Settings.enabled
-            ? "targeting gesture and authoritative opcode-0x34 transaction"
+            ? "targeting gesture and NetworkService opcode-0x34 wrapper"
             : "none");
     context->LogInfo(message);
     return true;
@@ -1352,11 +1517,14 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
 
 D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
     PluginActive.store(false, std::memory_order_release);
+    UnregisterIdentifyWrapper();
     UnregisterTooltipListener();
     RemoveGameMessageHook();
     ClearHoverState();
     ClearNativeBindings();
     LocalizationService.Reset();
+    NetworkService = nullptr;
+    StatService = nullptr;
     InventoryService = nullptr;
     ItemService = nullptr;
     SharedEventService = nullptr;
