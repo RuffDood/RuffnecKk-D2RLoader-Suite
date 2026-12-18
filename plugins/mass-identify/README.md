@@ -12,4 +12,6 @@ Version 2.2.4 admits the exact Reimagined 3.1.1 Bundle 16 Maps provider while re
 
 ## D2RLoader 1.4.1
 
-Version 2.2.5 runs on D2RLoader 1.4.1 (D2R 3.4.95041) and requires D2RLoader 1.4 or later. It is built on PluginSDK v0.5.0, wraps the identify command through NetworkService, reads the Tome quantity through StatService, and coexists with D2R Ragdoll Physics.
+Version 2.2.5 runs on D2RLoader 1.4.1 (D2R 3.4.95041) and requires D2RLoader 1.4 or later. It is built on PluginSDK v0.5.0, wraps the identify command through NetworkService, reads the Tome quantity through StatService, and coexists with D2R Ragdoll Physics. To find the host game and the sending player it also reads three D2R.exe functions and three structure offsets, each guarded by its expected bytes.
+
+Version 2.2.5 drops the D2RLoader 1.3 stat-compatibility profiles above, including the Reimagined bundle r15 and Bundle 16 Maps profiles. On D2RLoader 1.3, keep using 2.2.4.

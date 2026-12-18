@@ -1044,17 +1044,15 @@ auto IdentifySharedStashes(
     return result;
 }
 
-auto ReadTomeQuantity(void* tome) noexcept -> std::int32_t {
-    std::int32_t value{};
+auto ReadTomeQuantity(void* tome, std::int32_t* quantity) noexcept -> bool {
+    *quantity = 0;
     return StatService->readUnitStat(
             Context,
             tome,
             static_cast<std::uint32_t>(QuantityStat),
             0,
             D2RL::Stats::ValueKind::Effective,
-            &value) == D2RL::Stats::Result::Success
-        ? value
-        : 0;
+            quantity) == D2RL::Stats::Result::Success;
 }
 
 // Offline and on a TCP/IP host there is one authoritative game in this
@@ -1116,11 +1114,12 @@ void RejectRequest(const char* reason, std::uint32_t tomeRuntimeId) noexcept {
     Context->LogWarn(message);
 }
 
-void IdentifyFromTome(
+// Returns false when the request was rejected without identifying anything.
+auto IdentifyFromTome(
     void* game,
     void* player,
     const std::uint8_t* packet
-) noexcept {
+) noexcept -> bool {
     void* inventory = player != nullptr
         ? GetUnitInventory(player)
         : nullptr;
@@ -1132,13 +1131,19 @@ void IdentifyFromTome(
         RejectRequest(
             "not an owned Identify Tome",
             static_cast<std::uint32_t>(tomeRuntimeId));
-        return;
+        return false;
+    }
+    std::int32_t quantity{};
+    if (!ReadTomeQuantity(tome, &quantity) && !Settings.freeIdentification) {
+        RejectRequest(
+            "Tome quantity unreadable",
+            static_cast<std::uint32_t>(tomeRuntimeId));
+        return false;
     }
 
     // Preserve the public behavior: leave the Tome in place and clear only
     // the targeting flag before the authoritative identify pass.
     SetItemFlag(tome, 0x00000004u, 0);
-    const auto quantity = ReadTomeQuantity(tome);
     const auto budget = IdentificationBudget(
         Settings.freeIdentification, quantity);
 
@@ -1214,6 +1219,7 @@ void IdentifyFromTome(
             Settings.freeIdentification ? "true" : "false");
         Context->LogInfo(message);
     }
+    return true;
 }
 
 // Host-side layer for client opcode 0x34. Cain's own identify requests pass
@@ -1241,8 +1247,9 @@ auto WrapIdentifyCommand(
         RejectRequest("sender not found", tomeRuntimeId);
         return Outcome::Rejected;
     }
-    IdentifyFromTome(game, player, request->bytes);
-    return Outcome::Done;
+    return IdentifyFromTome(game, player, request->bytes)
+        ? Outcome::Done
+        : Outcome::Rejected;
 }
 
 auto RegisterIdentifyWrapper() noexcept -> bool {
@@ -1314,7 +1321,11 @@ auto InstallChanges() noexcept -> bool {
         return false;
     }
     if (!RegisterIdentifyWrapper()) return false;
-    return RegisterTooltipListener();
+    if (!RegisterTooltipListener()) {
+        UnregisterIdentifyWrapper();
+        return false;
+    }
+    return true;
 }
 
 auto Status(
