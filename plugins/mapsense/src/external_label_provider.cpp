@@ -141,12 +141,14 @@ enum class GeometryPreparationResult : std::uint8_t {
     Ready,
     Failed,
     Cancelled,
+    LabelsOnly,
 };
 
 struct HelperCommandResult final {
     bool succeeded{};
     bool timedOut{};
     bool cancelled{};
+    bool noScopedCells{};
 };
 
 struct NativeLevelWitness final {
@@ -239,6 +241,7 @@ std::atomic_uint64_t GeometryCacheMisses{};
 std::atomic_uint64_t GeometryCacheInvalid{};
 std::atomic_uint64_t GeometryAtlasesGenerated{};
 std::atomic_uint64_t GeometryFailures{};
+std::atomic_int32_t LabelsOnlyLoggedLevel{0};
 std::atomic_uint64_t GeometrySnapshotsPublished{};
 std::atomic_uint64_t PublishedGeometryCells{};
 std::atomic_uint32_t ActiveOperationCode{};
@@ -753,6 +756,16 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     case RouteServe::Outcome::Busy:
         result.timedOut = served.outcome == RouteServe::Outcome::Busy
             || std::string_view(served.stage) == "serve-timeout";
+        if (served.outcome == RouteServe::Outcome::RouteFailed
+            && ShouldFallBackToLabelsOnly(
+                kind == RouteServe::Kind::Atlas, levelId,
+                IsExternalAtlasStandardCampaignLevel(
+                    static_cast<std::uint8_t>(act), levelId),
+                served.text)) {
+            // Not a helper failure: the caller asks for the labels alone.
+            result.noScopedCells = true;
+            return true;
+        }
         break;
     }
     LogHelperCommandFailure(request, operation, served.stage, served.windowsError, false, 0,
@@ -931,6 +944,41 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
         if (helperResult.cancelled) {
             std::filesystem::remove(temporary, error);
             return GeometryPreparationResult::Cancelled;
+        }
+        if (combinePrimaryAtlas && helperResult.noScopedCells) {
+            // The level has no automap cells (#999): publish its labels
+            // alone, with an empty exact-level geometry and no invented cells.
+            std::filesystem::remove(temporary, error);
+            helperOutput.clear();
+            const auto labels = RunLabelHelper(request, helperOutput);
+            *combinedHelperResult = labels;
+            RecordHelperCommandResult(
+                ExternalLabelProviderOperation::Labels, labels);
+            if (labels.cancelled) return GeometryPreparationResult::Cancelled;
+            if (!labels.succeeded) return GeometryPreparationResult::Failed;
+            if (output != nullptr) {
+                *output = {};
+                output->seed = key.seed;
+                output->difficulty = key.difficulty;
+                output->act = key.act;
+                output->flags = ExternalAtlasExactLevelFlag;
+                output->scopeLevelId = key.scopeLevelId;
+            }
+            if (LabelsOnlyLoggedLevel.exchange(key.scopeLevelId, std::memory_order_acq_rel)
+                    != key.scopeLevelId
+                && Context != nullptr) {
+                char message[256]{};
+                std::snprintf(
+                    message,
+                    sizeof(message),
+                    "MapSense external atlas: level %d has no automap cells; asking the helper for its labels only (seed=%u difficulty=%u act=%u).",
+                    key.scopeLevelId,
+                    request.seed,
+                    static_cast<unsigned>(request.difficulty),
+                    static_cast<unsigned>(act));
+                Context->LogInfo(message);
+            }
+            return GeometryPreparationResult::LabelsOnly;
         }
         ExternalAtlasGeometry generated;
         const auto valid = helperResult.succeeded
@@ -1614,7 +1662,10 @@ void WorkerMain() noexcept {
             }
             continue;
         }
-        if (geometryResult != GeometryPreparationResult::Ready) {
+        const bool labelsOnlyAtlas =
+            geometryResult == GeometryPreparationResult::LabelsOnly;
+        if (geometryResult != GeometryPreparationResult::Ready
+            && !labelsOnlyAtlas) {
             {
                 std::scoped_lock lock(StateMutex);
                 if (!RequestIsCurrentLocked(request)) {
@@ -1657,10 +1708,11 @@ void WorkerMain() noexcept {
                             geometry.act, levelId)
                         && !containsGeometryLevel(levelId);
                 });
-        if (!scopeMatchesCurrent
+        if (!labelsOnlyAtlas
+            && (!scopeMatchesCurrent
             || (exactScope
                 && !containsGeometryLevel(request.currentLevelId))
-            || missingRequiredLevel != publication.visibleLevels.end()) {
+            || missingRequiredLevel != publication.visibleLevels.end())) {
             GeometryFailures.fetch_add(1U, std::memory_order_relaxed);
             {
                 std::scoped_lock lock(StateMutex);
@@ -1706,7 +1758,8 @@ void WorkerMain() noexcept {
             const auto completion = DecideExternalLabelProviderCompletion(
                 RequestIsCurrentLocked(request),
                 labelsReady,
-                geometryResult == GeometryPreparationResult::Ready,
+                geometryResult == GeometryPreparationResult::Ready
+                    || labelsOnlyAtlas,
                 snapshot != nullptr);
             if (completion == ExternalLabelProviderCompletion::Stale) {
                 stale = true;

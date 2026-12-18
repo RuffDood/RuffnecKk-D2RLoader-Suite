@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -125,6 +126,24 @@ enum class ExternalLabelProviderSubmission : std::uint8_t {
     return !stopRequested && !hasPendingRequest
         && requestSerial == latestSerial
         && requestSessionGeneration == activeSessionGeneration;
+}
+
+// The generator names this error when an exact-level atlas request finds no
+// automap cells for the level (for example a non-campaign level whose tile
+// type has no AutoMap.txt rows). The level still has labels, so MapSense asks
+// for those alone and publishes no invented cells (#999).
+inline constexpr std::string_view ExternalAtlasNoScopedCellsError =
+    "MissingScopedGeometry";
+
+[[nodiscard]] constexpr auto ShouldFallBackToLabelsOnly(
+        bool combinedAtlasRequest,
+        std::int32_t scopeLevelId,
+        bool standardCampaignLevel,
+        std::string_view helperError) noexcept -> bool {
+    // A campaign level always has automap cells: a missing-geometry error there
+    // is a generator regression and must stay a helper failure.
+    return combinedAtlasRequest && scopeLevelId > 0 && !standardCampaignLevel
+        && helperError == ExternalAtlasNoScopedCellsError;
 }
 
 enum class ExternalLabelProviderCompletion : std::uint8_t {
