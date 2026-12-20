@@ -5,6 +5,7 @@ set(RUFFNECKK_SUITE_PLUGIN_DIRECTORIES
     vendor-stock-refresh
     potion-auto-pickup
     mass-identify
+    instant-mercenary-auras
     cube-quick-move
     equipped-item-to-cube
     prevent-merc-death-in-town

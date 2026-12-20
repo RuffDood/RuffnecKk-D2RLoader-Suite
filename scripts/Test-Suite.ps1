@@ -21,6 +21,7 @@ $expectedSdkV4Components = @(
 $sdkV5Commit = '8d6bf3633554800f0f870d9ae84fc1935ce223a3'
 $expectedSdkV5Components = @(
     'ruffneckk-mass-identify'
+    'ruffneckk-instant-mercenary-auras'
 )
 
 if ($hasReleaseAllowlist) {

@@ -1,5 +1,18 @@
 # Changelog
 
+## Instant Mercenary Auras 1.1.1 - 2026-12-20
+
+- New in the Suite. Starts a mercenary's aura as soon as it is hired, resurrected, or enters the game, instead of waiting for its first natural pulse.
+- Loads on D2RLoader 1.4.1 with D2R 3.4.95032, built on PluginSDK v0.5.0 (plugin ABI 5). 1.1.0 refused to start there.
+- Works next to other plugins that hook pet placement or aura assignment through D2RLoader with a call-through, such as pd2rX's Bind and Summon and Left Click Auras. It reaches pet placement through its two callers instead of hooking that function.
+- Accepts the eight calls that D2RLoader 1.4.1 relays into D2RCore, but only when each one leads into D2RCore.
+- When it skips a mercenary, the log names the reason (at most eight lines per session).
+
+Checked live on pd2rX with D2RLoader 1.4.1: the aura started at once on an
+Act 2 Thorns hire in Hell, on its resurrection, after Save and Exit into Hell
+and into Nightmare, and on a Light Ascendant's Sanctuary hire. Multiplayer was
+not checked.
+
 ## MassID 2.2.5 - 2026-12-17
 
 Thanks to the community contributor who first ported MassID 2.2.4 to D2RLoader

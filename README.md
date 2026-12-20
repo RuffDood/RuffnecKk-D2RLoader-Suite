@@ -32,6 +32,7 @@ or tests that belong to that component. The table highlights several of those pl
 | Automatic Materials Deposit | Deposits supported materials into their assigned Advanced Stash slots. | Hotkey, optional Inventory button, item filters, and support for materials in a carried Cube. |
 | Equipped Item to Cube | Moves a Ctrl-clicked equipped item directly into the Cube. | No extra options. |
 | Mass Identify | Identifies items by Shift-right-clicking a Tome of Identify. | Free identification and optional Cube or stash coverage. |
+| Instant Mercenary Auras | Starts a mercenary's assigned aura as soon as it is hired, revived, or enters the game. | No extra options. |
 | Potion Auto Pickup | Sends ground potions to matching belt columns or inventory. | Potion priorities, belt columns, and inventory overflow. |
 | Remote Stash | Opens personal and shared stash pages from anywhere. | Hotkey, Inventory button, placement, size, custom sprites, and active-MPQ skin overrides. |
 | Vendor Stock Refresh | Adds a button that refreshes vendors stock screens. | No extra options. |
