@@ -10,7 +10,7 @@
 
 namespace RuffnecKk::MapSense::Detail {
 
-enum class AutomapOwner { Native, Pyre, Celestial };
+enum class AutomapOwner { Native, Pyre, Celestial, Pd2rLootFilter };
 using ReturningAutomapPass = std::uint64_t(__fastcall*)(void*, void*) noexcept;
 
 using AutomapPass = void(__fastcall*)(void*, void*) noexcept;

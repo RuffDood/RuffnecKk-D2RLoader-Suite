@@ -529,6 +529,16 @@ if(BUILD_TESTING)
         add_test(NAME ruffneckk.mapsense.celestial-182-bridge
             COMMAND mapsense_celestial_bridge_tests "${RUFFNECKK_MAPSENSE_CELESTIAL_182_TEST_DLL}" 1.8.2)
     endif()
+    add_executable(mapsense_pd2r_loot_filter_bridge_tests
+        src/automap_hook_bridge.cpp src/pd2r_loot_filter_bridge_tests.cpp)
+    target_link_libraries(mapsense_pd2r_loot_filter_bridge_tests PRIVATE RuffnecKk::Common)
+    target_compile_options(mapsense_pd2r_loot_filter_bridge_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
+    set(RUFFNECKK_MAPSENSE_PD2R_LOOT_FILTER_TEST_DLL "" CACHE FILEPATH
+        "Offline PD2R loot-filter.dll reference (SHA-256 in pd2r_loot_filter_automap_witness.hpp)")
+    if(RUFFNECKK_MAPSENSE_PD2R_LOOT_FILTER_TEST_DLL)
+        add_test(NAME ruffneckk.mapsense.pd2r-loot-filter-bridge
+            COMMAND mapsense_pd2r_loot_filter_bridge_tests "${RUFFNECKK_MAPSENSE_PD2R_LOOT_FILTER_TEST_DLL}")
+    endif()
 endif()
 
 if(BUILD_TESTING)
@@ -573,6 +583,7 @@ if(BUILD_TESTING AND MINGW)
             ruffneckk_mapsense_reimagined_stat_tests
             ruffneckk_mapsense_automap_bridge_tests
             mapsense_celestial_bridge_tests
+            mapsense_pd2r_loot_filter_bridge_tests
             mapsense_max_life_102_tests
             ruffneckk_mapsense_txt_mode_tests)
         target_link_options(${_wmain_test} PRIVATE -municode)

@@ -5,6 +5,7 @@
 #include "pyre_r27_automap_witness.hpp"
 #include "celestial_automap_witness.hpp"
 #include "celestial_182_automap_witness.hpp"
+#include "pd2r_loot_filter_automap_witness.hpp"
 #include <atomic>
 
 #include <algorithm>
@@ -114,6 +115,37 @@ auto NativeTrampoline(std::uintptr_t trampoline, std::uintptr_t entry,
     return false;
 }
 
+auto InModuleImage(std::uintptr_t address, HMODULE module) noexcept -> bool {
+    MEMORY_BASIC_INFORMATION info{};
+    return VirtualQuery(reinterpret_cast<void*>(address), &info, sizeof(info)) == sizeof(info)
+        && info.AllocationBase == module;
+}
+
+auto RipTarget(std::uintptr_t callback, std::size_t displacementOffset, std::size_t instructionEnd,
+        std::uintptr_t& target) noexcept -> bool {
+    std::int32_t displacement{};
+    if (!Read(callback + displacementOffset, &displacement, sizeof(displacement))) return false;
+    target = callback + instructionEnd + static_cast<std::uintptr_t>(static_cast<std::intptr_t>(displacement));
+    return true;
+}
+
+// PD2R's loot filter has no fixed callback RVA: it is rebuilt often. Its callback is admitted
+// by instruction skeleton, inside the owner's own image, and its original-call slot is the one
+// the callback itself loads before calling it through the module's CFG dispatch pointer.
+auto Pd2rLootFilterSlot(std::uintptr_t callback, HMODULE module, std::uintptr_t& slot) noexcept -> bool {
+    constexpr auto& skeleton = Pd2rLootFilterCallbackSkeleton;
+    std::array<std::uint8_t, skeleton.size()> bytes{};
+    if (!InModuleImage(callback, module) || !Region(callback, bytes.size(), true)
+        || !Read(callback, bytes.data(), bytes.size())) return false;
+    for (std::size_t index = 0; index < skeleton.size(); ++index) {
+        if (skeleton[index] <= 0xFFU && skeleton[index] != bytes[index]) return false;
+    }
+    std::uintptr_t dispatch{};
+    return RipTarget(callback, Pd2rLootFilterSlotDisplacementOffset, Pd2rLootFilterSlotLoadEnd, slot)
+        && RipTarget(callback, Pd2rLootFilterDispatchDisplacementOffset,
+            Pd2rLootFilterDispatchCallEnd, dispatch)
+        && InModuleImage(dispatch, module) && Region(dispatch, sizeof(void*), false);
+}
 
 } // namespace
 
@@ -152,8 +184,11 @@ auto QualifyAutomapHookRoute(const D2RL::PluginContext* context,
     const bool pyre = std::memcmp(status.ownerPluginId, "pyre-lootfilter\0", 16) == 0;
     const bool celestial = std::memcmp(status.ownerPluginId,
         "celestialrayone.loot-filter\0", sizeof("celestialrayone.loot-filter")) == 0;
-    if (!pyre && !celestial) return reject("MapSense: automap owner is not supported.");
-    const auto owner = pyre ? AutomapOwner::Pyre : AutomapOwner::Celestial;
+    const bool pd2rLootFilter = std::memcmp(status.ownerPluginId,
+        "loot-filter\0", sizeof("loot-filter")) == 0;
+    if (!pyre && !celestial && !pd2rLootFilter) return reject("MapSense: automap owner is not supported.");
+    const auto owner = pyre ? AutomapOwner::Pyre
+        : celestial ? AutomapOwner::Celestial : AutomapOwner::Pd2rLootFilter;
     std::uintptr_t target{};
     if (!JumpDestination(entry, target)) return reject("MapSense ESRDIAG1: automap-route stage=entry-jump-unrecognized.");
     HMODULE module{};
@@ -162,23 +197,35 @@ auto QualifyAutomapHookRoute(const D2RL::PluginContext* context,
             | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
             reinterpret_cast<LPCWSTR>(target), &module) != FALSE;
     };
-    const auto findProfile = [&]() noexcept -> const AutomapHookProfile* {
-        const auto rva = target - reinterpret_cast<std::uintptr_t>(module);
-        for (const auto& profile : AutomapHookProfiles) {
-            if (profile.owner == owner && profile.callbackRva == rva) return &profile;
+    std::uintptr_t slot{};
+    if (owner == AutomapOwner::Pd2rLootFilter) {
+        bool admitted = resolveModule() && Pd2rLootFilterSlot(target, module, slot);
+        if (!admitted) {
+            if (!JumpDestination(target, target) || !resolveModule())
+                return reject("MapSense ESRDIAG1: automap-route stage=relay-or-module-unresolved.");
+            admitted = Pd2rLootFilterSlot(target, module, slot);
         }
-        return nullptr;
-    };
-    const auto* profile = resolveModule() ? findProfile() : nullptr;
-    if (profile == nullptr) {
-        if (!JumpDestination(target, target) || !resolveModule())
-            return reject("MapSense ESRDIAG1: automap-route stage=relay-or-module-unresolved.");
-        profile = findProfile();
+        if (!admitted)
+            return reject("MapSense ESRDIAG1: automap-route stage=callback-bytes-or-location-not-admitted.");
+    } else {
+        const auto findProfile = [&]() noexcept -> const AutomapHookProfile* {
+            const auto rva = target - reinterpret_cast<std::uintptr_t>(module);
+            for (const auto& profile : AutomapHookProfiles) {
+                if (profile.owner == owner && profile.callbackRva == rva) return &profile;
+            }
+            return nullptr;
+        };
+        const auto* profile = resolveModule() ? findProfile() : nullptr;
+        if (profile == nullptr) {
+            if (!JumpDestination(target, target) || !resolveModule())
+                return reject("MapSense ESRDIAG1: automap-route stage=relay-or-module-unresolved.");
+            profile = findProfile();
+        }
+        if (profile == nullptr || !Region(target, profile->witness.size(), true)
+            || !Matches(target, profile->witness))
+            return reject("MapSense ESRDIAG1: automap-route stage=callback-bytes-or-location-not-admitted.");
+        slot = reinterpret_cast<std::uintptr_t>(module) + profile->slotRva;
     }
-    if (profile == nullptr || !Region(target, profile->witness.size(), true)
-        || !Matches(target, profile->witness))
-        return reject("MapSense ESRDIAG1: automap-route stage=callback-bytes-or-location-not-admitted.");
-    const auto slot = reinterpret_cast<std::uintptr_t>(module) + profile->slotRva;
     MEMORY_BASIC_INFORMATION slotInfo{};
     void* original{};
     if (VirtualQuery(reinterpret_cast<void*>(slot), &slotInfo, sizeof(slotInfo)) != sizeof(slotInfo)
@@ -206,7 +253,11 @@ auto InstallAutomapHookRoute(const D2RL::PluginContext* context,
         || current.slot != route.slot || current.original != route.original
         || current.ownerModule != route.ownerModule || current.owner != route.owner) return false;
     void* replacement = reinterpret_cast<void*>(callback);
-    if (route.owner == AutomapOwner::Celestial) {
+    // Celestial and PD2R's loot filter call the original first and may rely on its return
+    // value, so they get the returning bridge: native pass, its result kept, then observation.
+    const bool returning = route.owner == AutomapOwner::Celestial
+        || route.owner == AutomapOwner::Pd2rLootFilter;
+    if (returning) {
         if (observationOnly == nullptr) return false;
         ReturningOriginal.store(reinterpret_cast<ReturningAutomapPass>(route.original), std::memory_order_release);
         ReturningObserver.store(observationOnly, std::memory_order_release);
@@ -215,7 +266,7 @@ auto InstallAutomapHookRoute(const D2RL::PluginContext* context,
         original = reinterpret_cast<AutomapPass>(route.original);
     }
     if (!ExchangeAutomapSlot(route.slot, route.original, replacement)) {
-        if (route.owner == AutomapOwner::Celestial)
+        if (returning)
             ReturningObserver.store(nullptr, std::memory_order_release);
         return false;
     }
@@ -223,6 +274,8 @@ auto InstallAutomapHookRoute(const D2RL::PluginContext* context,
     AttachedCallback = replacement;
     context->LogInfo(route.owner == AutomapOwner::Celestial
         ? "MapSense: validated CelestialRayOne Loot Filter automap bridge attached; loot filter retains the native hook."
+        : route.owner == AutomapOwner::Pd2rLootFilter
+        ? "MapSense: validated PD2R loot-filter automap bridge attached; loot filter retains the native hook."
         : "MapSense: validated Pyre automap original-call bridge attached; Pyre retains the native hook.");
     return true;
 }
