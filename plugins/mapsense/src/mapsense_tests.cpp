@@ -2276,7 +2276,8 @@ void CheckNativeUiPanelPolicy() {
 
     // Only panels proven for the current build are blocking. Quest is native
     // interface state 0x0E and also has a live-widget visibility witness.
-    for (const auto state : std::array<std::size_t, 4>{1U, 2U, 4U, 14U}) {
+    for (const auto state : std::array<std::size_t, 5>{
+            1U, 2U, 4U, 14U, NativeUiStashPanelState}) {
         states.fill(0U);
         states[state] = 1U;
         CHECK(IsKnownNativeUiPanelState(state));
@@ -2382,6 +2383,15 @@ void CheckNativeUiPanelPolicy() {
         == NativeUiMapPanelCoverage::Left);
     CHECK(ClassifyNativeUiMapPanelCoverage(
         (std::uint32_t{1U} << 1U) | (std::uint32_t{1U} << 2U))
+        == NativeUiMapPanelCoverage::Full);
+    // The stash and pd2rX's Compendium open with Player Inventory: the
+    // logged live mask covers every MapSense map pixel.
+    CHECK(ClassifyNativeUiMapPanelCoverage(
+        (std::uint32_t{1U} << 0U)
+            | (std::uint32_t{1U} << NativeUiStashPanelState)
+            | (std::uint32_t{1U} << 10U))
+        == NativeUiMapPanelCoverage::Left);
+    CHECK(ClassifyNativeUiMapPanelCoverage(0x21100403U)
         == NativeUiMapPanelCoverage::Full);
     CHECK(ClassifyNativeUiMapPanelCoverage(
         std::uint32_t{1U} << 9U)

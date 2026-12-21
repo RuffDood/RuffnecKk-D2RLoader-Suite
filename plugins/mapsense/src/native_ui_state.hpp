@@ -85,9 +85,15 @@ inline constexpr std::uint32_t NativeUiWorldHudStateMask =
     | (std::uint32_t{1U} << 28U)
     | (std::uint32_t{1U} << 29U);
 
+// The stash (BankExpansionLayout, pd2rX's Compendium included) asserts state
+// 0x18 beside Player Inventory: live pd2rX and My Reimagined runs log
+// active-mask 0x21100403 on OpenPanel BankExpansionLayout (BRODIABLO/Diablo#1162).
+inline constexpr std::size_t NativeUiStashPanelState = 24U;
+
 inline constexpr std::uint32_t NativeUiLeftPanelStateMask =
     (std::uint32_t{1U} << 2U)  // Character Stats
-    | (std::uint32_t{1U} << NativeUiQuestPanelState); // Quest Log
+    | (std::uint32_t{1U} << NativeUiQuestPanelState) // Quest Log
+    | (std::uint32_t{1U} << NativeUiStashPanelState); // Stash
 
 inline constexpr std::uint32_t NativeUiRightPanelStateMask =
     (std::uint32_t{1U} << 1U)  // Player Inventory
