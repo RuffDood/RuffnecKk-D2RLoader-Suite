@@ -11,7 +11,7 @@ converting line endings or ignoring binaries, so the committed bytes equal the r
 
 | Folder | Component | Version |
 | --- | --- | --- |
-| `cast-triggers/` | Cast Triggers (Core 1.4.1 port) | 1.2.1 |
+| `cast-triggers/` | Cast Triggers (Core 1.4.1 port, accepts a hooked GetServerUnit) | 1.2.2 |
 | `floating-damage/` | Floating Damage (StatService, pd2rX default) | 1.5.6+v141.1 |
 | `ethereal-item-rules/` | Ethereal Item Rules | 1.0.3 |
 | `progressive-affixes/` | Progressive Affixes | 0.3.5 |
