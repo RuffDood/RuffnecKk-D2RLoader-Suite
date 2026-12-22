@@ -1,0 +1,607 @@
+diff --git a/plugins/auto-pickup/CMakeLists.txt b/plugins/auto-pickup/CMakeLists.txt
+index 0392e8e..b6070f8 100644
+--- a/plugins/auto-pickup/CMakeLists.txt
++++ b/plugins/auto-pickup/CMakeLists.txt
+@@ -38,7 +38,7 @@ add_executable(migrate_interact_config tools/migrate_interact_config.cpp)
+ target_compile_features(migrate_interact_config PRIVATE cxx_std_20)
+ target_include_directories(migrate_interact_config PRIVATE src)
+ if(BUILD_TESTING)
+-    foreach(test IN ITEMS policy engine schedule catalog runtime native settings service editor)
++    foreach(test IN ITEMS policy engine schedule catalog runtime native settings service editor relay)
+         add_executable(interact_${test}_tests tests/interact_${test}_tests.cpp)
+         target_compile_features(interact_${test}_tests PRIVATE cxx_std_20)
+         target_compile_definitions(interact_${test}_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+diff --git a/plugins/auto-pickup/src/auto_interact/native.cpp b/plugins/auto-pickup/src/auto_interact/native.cpp
+index 6259eda..7c5636b 100644
+--- a/plugins/auto-pickup/src/auto_interact/native.cpp
++++ b/plugins/auto-pickup/src/auto_interact/native.cpp
+@@ -3,8 +3,12 @@
+ // No native object/player pointer survives a synchronous scan or observer call.
+ #include "native.hpp"
+ #include "native_contract.hpp"
++#include "relay_profile.hpp"
++#include "../stat_service.hpp"
++#include "../client_command_wrapper.hpp"
+ #include <Windows.h>
+ #include "../../third_party/RuffnecKkObjectContract/native_object_interact_contract.hpp"
++#include <algorithm>
+ #include <cstring>
+ #include <cstdio>
+ #include <filesystem>
+@@ -14,6 +18,7 @@
+ namespace AutoInteract {
+ namespace {
+ namespace C = NativeContract;
++constexpr std::uint32_t OperationTableRva = 0x23A51C0; // Object-operation callback table, one pointer per index.
+ std::atomic<Native*> Observer{};
+ PlayerActionFn OriginalAction{};
+ auto __fastcall ObserveAction(void* game, void* player, void* skill, std::uint32_t mode,
+@@ -24,7 +29,38 @@ auto __fastcall ObserveAction(void* game, void* player, void* skill, std::uint32
+     if (auto* native = Observer.load()) native->Observe(game, player);
+     return result;
+ }
++void __cdecl ObserveCommand(const D2RL::PluginContext*, const RuffnecKk::AutoPickup::CommandWrap::ObserverEvent* event, void* self) noexcept {
++    if (event && event->structSize >= RuffnecKk::AutoPickup::CommandWrap::ObserverEventClientIdEnd)
++        ObserveClientCommand(static_cast<Native*>(self), event->clientId);
++}
+ template<class F> auto At(std::uintptr_t base, std::uint32_t rva) noexcept -> F { return reinterpret_cast<F>(base + rva); }
++// One pointer-sized read of committed, accessible memory; never faults.
++auto ReadQword(std::uintptr_t address, std::uint64_t& value) noexcept -> bool {
++    MEMORY_BASIC_INFORMATION region{};
++    if (VirtualQuery(reinterpret_cast<const void*>(address), &region, sizeof(region)) != sizeof(region)
++        || region.State != MEM_COMMIT || (region.Protect & (PAGE_GUARD | PAGE_NOACCESS)) != 0) return false;
++    SIZE_T copied{};
++    return ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address), &value, sizeof(value), &copied) != FALSE
++        && copied == sizeof(value);
++}
++// Silent pre-check: the loader's CheckExpectedBytes logs every mismatch as an error, so
++// probe the expected form first and ask the loader only for the form that is present.
++auto Matches(std::uintptr_t address, const std::uint8_t* bytes, std::size_t size) noexcept -> bool {
++    std::uint8_t buffer[256];
++    for (std::size_t done = 0; done < size;) {
++        const auto n = (std::min)(size - done, sizeof(buffer));
++        SIZE_T copied{};
++        if (!ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<const void*>(address + done), buffer, n, &copied)
++            || copied != n || std::memcmp(buffer, bytes + done, n) != 0) return false;
++        done += n;
++    }
++    return true;
++}
++auto Executable(std::uintptr_t address) noexcept -> bool {
++    MEMORY_BASIC_INFORMATION info{};
++    return VirtualQuery(reinterpret_cast<LPCVOID>(address), &info, sizeof(info)) == sizeof(info) && info.State == MEM_COMMIT
++        && (info.Protect & (PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)) != 0;
++}
+ auto SnapshotPort(void* self, std::uint32_t player, std::span<Object> out, std::size_t& count) noexcept -> bool {
+     return static_cast<Native*>(self)->Snapshot(player, out, count);
+ }
+@@ -58,6 +94,25 @@ void Native::Observe(void* game, void* player) noexcept {
+         observations_.fetch_add(1);
+     } __except (EXCEPTION_EXECUTE_HANDLER) {}
+ }
++void ObserveClientCommand(Native* native, std::uint32_t clientId) noexcept {
++    // Same once-per-session capture as ObserveAction; Observe re-validates the unit.
++    if (!native || Observer.load() != native || !native->active_.load()) return;
++    const auto state = native->State();
++    if (state.player == UINT32_MAX || state.game) return;
++    namespace Wrap = RuffnecKk::AutoPickup::CommandWrap;
++    const auto* base = reinterpret_cast<const std::uint8_t*>(native->base_);
++    const auto sender = Wrap::ResolveSender(base, Wrap::CachedHostRoutines(base), clientId);
++    const auto before = native->observations_.load();
++    if (sender.player) native->Observe(sender.game, sender.player);
++    static std::atomic<std::uint32_t> logged{};
++    if (native->context_ && native->diagnostics_.load() && logged.fetch_add(1) < 8) {
++        char message[224]{};
++        std::snprintf(message, sizeof(message), "Auto Interact: command observer clientId=0x%X; miss=%u; clients=%u; player=%u; actor=%s.",
++            clientId, static_cast<unsigned>(sender.miss), sender.clients, state.player,
++            native->observations_.load() != before ? "acquired" : "not acquired");
++        native->context_->LogInfo(message);
++    }
++}
+ auto Native::Resolve(std::uint32_t player) noexcept -> Actor {
+     const auto state = State();
+     if (!active_.load() || !state.game || player != state.player) return {};
+@@ -72,7 +127,13 @@ auto Native::PlayerCanInteract(void* player) noexcept -> bool {
+     return inventory && !b_.cursor(inventory);
+ }
+ auto Native::Quantity(void* self, void* item) noexcept -> std::int32_t {
+-    return static_cast<Native*>(self)->stats_.GetUnitStat(item, 70, 0);
++    auto* native = static_cast<Native*>(self);
++    if (const auto* service = native->statService_) {
++        std::int32_t value{};
++        return service->readUnitStat(native->context_, item, 70, 0, RuffnecKk::AutoPickup::Stats::ValueKind::Effective, &value)
++            == RuffnecKk::AutoPickup::Stats::Result::Success ? value : 0;
++    }
++    return native->stats_.GetUnitStat(item, 70, 0);
+ }
+ auto Native::HasKeys(void* player) noexcept -> bool {
+     // The native chest opener exempts Assassin class 6. Every other player
+@@ -252,18 +313,28 @@ auto Native::Request(Identity id, const Config& config) noexcept -> bool {
+ void Native::Stop() noexcept {
+     active_.store(false);
+     Observer.store(nullptr);
++    if (commandObserver_) RuffnecKk::AutoPickup::CommandWrap::Unobserve(context_,
++        static_cast<const RuffnecKk::AutoPickup::CommandWrap::NetworkService*>(commandNetwork_), commandObserver_);
+     { std::lock_guard lock(mutex_); state_ = {0, UINT32_MAX, 0, state_.epoch + 1}; }
+     // Leave the trampoline intact while the SDK restores the context-owned hook.
+ }
+ auto Native::Admit(const D2RL::PluginContext* context, const Config& config) noexcept -> bool {
+-    Stop(); context_ = context; config_ = config; base_ = context ? context->exeBase : 0;
+-    stats_.Reset();
++    Stop(); context_ = context; config_ = config; diagnostics_.store(config.diagnostics); base_ = context ? context->exeBase : 0;
++    stats_.Reset(); statService_ = nullptr; commandNetwork_ = nullptr;
+     if (!base_ || !context_) return false;
+     LoadCatalogs();
++    bool reachRelay{}, operationRelay{};
+     for (const auto& witness : C::Witnesses) {
+         if (!config.lockedChests && (witness.rva == C::ItemTypeRva || witness.rva == C::ItemPageRva
+             || witness.rva == C::FirstInventoryItemRva || witness.rva == C::NextInventoryItemRva)) continue;
+-        if (!context_->CheckExpectedBytes(witness.rva, witness.bytes.data(), static_cast<std::uint32_t>(witness.bytes.size()))) {
++        bool admitted = Matches(base_ + witness.rva, witness.bytes.data(), witness.bytes.size())
++            && context_->CheckExpectedBytes(witness.rva, witness.bytes.data(), static_cast<std::uint32_t>(witness.bytes.size()));
++        if (!admitted && AdmitRelayWitness(witness.rva)) {
++            admitted = true;
++            reachRelay |= witness.rva == C::ObjectPacketReachRva;
++            operationRelay |= witness.rva == C::Operation4Rva;
++        }
++        if (!admitted) {
+             char message[160]{};
+             std::snprintf(message, sizeof(message), "Auto Interact: native code mismatch at RVA 0x%X; no observer installed.", witness.rva);
+             context_->LogError(message); return false;
+@@ -271,9 +342,28 @@ auto Native::Admit(const D2RL::PluginContext* context, const Config& config) noe
+     }
+     for (auto operation : C::Operations) {
+         const std::uint64_t expected = base_ + operation.rva;
+-        if (!context_->CheckExpectedBytes(0x23A51C0 + operation.index * 8, &expected, sizeof(expected))) {
++        const auto slot = OperationTableRva + operation.index * 8;
++        std::uint64_t current{};
++        const bool readable = ReadQword(base_ + slot, current);
++        if (readable && current == expected && context_->CheckExpectedBytes(slot, &expected, sizeof(expected))) continue;
++        // On the 1.4.1 relay profile, another plugin may wrap a slot and pass other objects to the game's
++        // callback (pd2rX core-events wraps slot 4 for the Temple's chests). Admit a slot that points into
++        // executable code of another loaded module; the dispatcher then runs that plugin's callback, as
++        // for a clicked object. Any other image keeps the legacy refusal.
++        HMODULE owner{};
++        wchar_t name[MAX_PATH]{};
++        if (!(reachRelay || operationRelay) || !readable || !current || !Executable(static_cast<std::uintptr_t>(current))
++            || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                reinterpret_cast<LPCWSTR>(current), &owner)
++            || !owner || reinterpret_cast<std::uintptr_t>(owner) == base_
++            || !GetModuleFileNameW(owner, name, MAX_PATH)) {
+             context_->LogError("Auto Interact: object-operation table changed; no observer installed."); return false;
+         }
++        const wchar_t* file = std::wcsrchr(name, L'\\');
++        char message[256]{};
++        std::snprintf(message, sizeof(message), "Auto Interact: object operation %u is wrapped by %ls; objects of that operation open through it.",
++            operation.index, file ? file + 1 : name);
++        context_->LogInfo(message);
+     }
+     namespace ObjectContract = RuffnecKk::MapSense::Detail;
+     const auto contract = ObjectContract::ValidateObjectInteractContract(base_, [](std::uintptr_t address, std::span<std::uint8_t> bytes) noexcept {
+@@ -282,10 +372,13 @@ auto Native::Admit(const D2RL::PluginContext* context, const Config& config) noe
+     if (contract == ObjectContract::ObjectInteractContract::Unsupported) {
+         context_->LogError("Auto Interact: object lock/trap accessor contract unsupported; no observer installed."); return false;
+     }
+-    if (config.lockedChests && !stats_.BindCurrentProcess(base_, RuffnecKk::NativeStatCompat::ToMask(RuffnecKk::NativeStatCompat::Helper::GetUnitStat),
+-            RuffnecKk::AutoPickup::Compat::StatRedirectProof())) {
+-        context_->LogError("Auto Interact: key quantity reader unsupported; no observer installed."); return false;
++    if (reachRelay || operationRelay) {
++        char message[160]{};
++        std::snprintf(message, sizeof(message), "Auto Interact: D2RLoader 1.4.1 relay profile; packet reach in D2RCore=%s; operation 4 relay=%s.",
++            reachRelay ? "yes" : "no", operationRelay ? "yes" : "no");
++        context_->LogInfo(message);
+     }
++    const bool keys = !config.lockedChests || BindKeyReader();
+     b_.room = At<NativeBindings::Unit>(base_, C::GetUnitRoomRva);
+     b_.first = At<NativeBindings::Unit>(base_, C::RoomFirstUnitRva); b_.next = At<NativeBindings::Unit>(base_, C::NextUnitRva);
+     b_.game = At<NativeBindings::Unit>(base_, C::GetGameFromUnitRva); b_.record = At<NativeBindings::Unit>(base_, C::ObjectRecordRva);
+@@ -299,17 +392,62 @@ auto Native::Admit(const D2RL::PluginContext* context, const Config& config) noe
+     b_.distance = At<NativeBindings::Pair>(base_, C::UnitDistanceRva); b_.reach = At<NativeBindings::Pair>(base_, C::ObjectReachRva);
+     b_.collision = At<decltype(b_.collision)>(base_, C::UnitCollisionRva); b_.operate = At<decltype(b_.operate)>(base_, C::ObjectDispatcherRva);
+     b_.itemType = At<decltype(b_.itemType)>(base_, C::ItemTypeRva); b_.itemPage = At<decltype(b_.itemPage)>(base_, C::ItemPageRva);
+-    b_.quantity = config.lockedChests ? Quantity : nullptr;
++    b_.quantity = config.lockedChests && keys ? Quantity : nullptr;
+     return true;
+ }
++auto Native::AdmitRelayWitness(std::uint32_t rva) noexcept -> bool {
++    namespace R = RelayProfile;
++    if (rva == C::Operation4Rva) {
++        static constexpr auto bytes = R::Operation4Bytes141();
++        return context_->CheckExpectedBytes(rva, bytes.data(), static_cast<std::uint32_t>(bytes.size()))
++            && context_->CheckExpectedBytes(R::Operation4StubRva, R::Operation4StubBytes.data(), static_cast<std::uint32_t>(R::Operation4StubBytes.size()));
++    }
++    if (rva == C::PlayerActionRva) {
++        // Another plugin's inline hook owns the entry (pd2rX core-rules, Dodge/Avoid): a rel32 jmp over the
++        // first 5 bytes, the rest of the prologue unchanged. The loader takes one inline hook per address,
++        // so observe client commands instead, when the loader offers observers.
++        static constexpr std::uint8_t Jmp = 0xE9;
++        if (!context_->CheckExpectedBytes(rva, &Jmp, 1)
++            || !context_->CheckExpectedBytes(rva + 5, C::PlayerActionBytes.data() + 5, static_cast<std::uint32_t>(C::PlayerActionBytes.size() - 5)))
++            return false;
++        commandNetwork_ = RuffnecKk::AutoPickup::CommandWrap::QueryObserverNetwork(context_);
++        if (!commandNetwork_) return false;
++        context_->LogInfo("Auto Interact: action entry hooked by another plugin; actor capture=client-command observer.");
++        return true;
++    }
++    if (rva != C::ObjectPacketReachRva) return false;
++    static constexpr auto retired = R::PacketReachRetired();
++    if (!context_->CheckExpectedBytes(rva, retired.data(), static_cast<std::uint32_t>(retired.size()))) return false;
++    const auto core = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(L"D2RCore.dll"));
++    if (!core) return false;
++    namespace ObjectContract = RuffnecKk::MapSense::Detail;
++    std::array<std::uint8_t, R::CorePacketReachBytes.size()> code{};
++    if (!ObjectContract::ReadObjectInteractCode(GetCurrentProcess(), core + R::CorePacketReachRva, code)) return false;
++    return R::MatchesCorePacketReach(code, core + R::CorePacketReachRva, base_, ReadQword);
++}
++auto Native::BindKeyReader() noexcept -> bool {
++    // D2RLoader 1.4.x routes STATLIST_GetUnitStat into D2RCore, which the
++    // NativeStatCompat provider contract refuses (#1125); use StatService there.
++    namespace Stats = RuffnecKk::AutoPickup::Stats;
++    const void* service{};
++    if (context_->QueryService(Stats::StatServiceId, Stats::StatServiceAbiVersion, &service) == D2RL::ServiceQueryResult::Success
++        && Stats::HasReadUnitStat(static_cast<const Stats::StatService*>(service))) {
++        statService_ = static_cast<const Stats::StatService*>(service);
++        context_->LogInfo("Auto Interact: key quantity reader=StatService.");
++        return true;
++    }
++    if (stats_.BindCurrentProcess(base_, RuffnecKk::NativeStatCompat::ToMask(RuffnecKk::NativeStatCompat::Helper::GetUnitStat),
++            RuffnecKk::AutoPickup::Compat::StatRedirectProof())) return true;
++    context_->LogWarn("Auto Interact: key quantity reader unavailable; locked chests stay closed, other objects remain active.");
++    return false;
++}
+ auto Native::PrepareSettings(const Config& config) noexcept -> bool {
+     if (config.lockedChests && !b_.quantity) {
+         for (const auto& w : C::Witnesses) if (w.rva == C::ItemTypeRva || w.rva == C::ItemPageRva
+             || w.rva == C::FirstInventoryItemRva || w.rva == C::NextInventoryItemRva) {
+             if (!context_->CheckExpectedBytes(w.rva, w.bytes.data(), static_cast<std::uint32_t>(w.bytes.size()))) return false;
+         }
+-        if (!stats_.BindCurrentProcess(base_, RuffnecKk::NativeStatCompat::ToMask(RuffnecKk::NativeStatCompat::Helper::GetUnitStat),
+-            RuffnecKk::AutoPickup::Compat::StatRedirectProof())) return false;
++        if (!BindKeyReader()) return false; // The caller refuses the save: locked-chest key checks unsupported.
+         b_.quantity = Quantity;
+     }
+     return true;
+@@ -318,6 +456,13 @@ auto Native::PrepareSettings(const Config& config) noexcept -> bool {
+ auto Native::Activate() noexcept -> bool {
+     if (!context_ || config_.validateOnly || !config_.enabled) return false;
+     Observer.store(this); active_.store(true);
++    if (commandNetwork_) {
++        namespace Wrap = RuffnecKk::AutoPickup::CommandWrap;
++        if (!Wrap::CachedHostRoutines(reinterpret_cast<const std::uint8_t*>(base_)).Ready()) { Stop(); return false; }
++        commandObserver_ = Wrap::ObserveRange(context_, static_cast<const Wrap::NetworkService*>(commandNetwork_), 0x01, 0x12, ObserveCommand, this);
++        if (!commandObserver_) { Stop(); return false; }
++        return true;
++    }
+     if (!context_->InstallInlineHook(D2RL::MakeInlineHook(C::PlayerActionRva,
+             C::PlayerActionBytes.data(), static_cast<std::uint32_t>(C::PlayerActionBytes.size()),
+             reinterpret_cast<void*>(&ObserveAction), reinterpret_cast<void**>(&OriginalAction))) || !OriginalAction) {
+diff --git a/plugins/auto-pickup/src/auto_interact/native.hpp b/plugins/auto-pickup/src/auto_interact/native.hpp
+index a42b66a..543058e 100644
+--- a/plugins/auto-pickup/src/auto_interact/native.hpp
++++ b/plugins/auto-pickup/src/auto_interact/native.hpp
+@@ -2,6 +2,7 @@
+ #include "runtime.hpp"
+ #include "object_catalog.hpp"
+ #include <RuffnecKk/native_stat_compat.hpp>
++#include "../stat_service.hpp"
+ #include <atomic>
+ 
+ namespace AutoInteract {
+@@ -31,7 +32,7 @@ public:
+     auto Admit(const D2RL::PluginContext*, const Config&) noexcept -> bool;
+     auto Activate() noexcept -> bool;
+     auto PrepareSettings(const Config&) noexcept -> bool; // Caller holds the runtime's scan lock.
+-    void ApplySettings(const Config& config) noexcept { config_ = config; } // Same scan lock.
++    void ApplySettings(const Config& config) noexcept { config_ = config; diagnostics_.store(config.diagnostics); } // Same scan lock.
+     void Stop() noexcept;
+     auto Port() noexcept -> NativePort;
+     void Observe(void* game, void* player) noexcept;
+@@ -52,6 +53,15 @@ private:
+     void LoadCatalogs() noexcept;
+     auto ObjectKey(const std::uint8_t*, std::uint32_t, std::uint8_t, std::uint32_t) noexcept -> std::string_view;
+     static auto Quantity(void*, void*) noexcept -> std::int32_t;
++    auto AdmitRelayWitness(std::uint32_t rva) noexcept -> bool;
++    auto BindKeyReader() noexcept -> bool;
++    const RuffnecKk::AutoPickup::Stats::StatService* statService_{};
++    // #1202: when another plugin owns the PlayerAction entry, capture the actor
++    // from a client-command observer instead of an inline hook.
++    friend void ObserveClientCommand(Native*, std::uint32_t) noexcept;
++    const void* commandNetwork_{};
++    std::uint64_t commandObserver_{};
++    std::atomic<bool> diagnostics_{}; // Read by the observer callback without the scan lock.
+     NativeBindings b_{};
+     Config config_;
+     std::array<ObjectCatalog, 2> catalogs_;
+@@ -64,4 +74,5 @@ private:
+     SessionState state_;
+     RuffnecKk::NativeStatCompat::Adapter stats_;
+ };
++void ObserveClientCommand(Native*, std::uint32_t clientId) noexcept;
+ }
+diff --git a/plugins/auto-pickup/src/auto_interact/object_catalog.hpp b/plugins/auto-pickup/src/auto_interact/object_catalog.hpp
+index 35efc37..bcb6832 100644
+--- a/plugins/auto-pickup/src/auto_interact/object_catalog.hpp
++++ b/plugins/auto-pickup/src/auto_interact/object_catalog.hpp
+@@ -42,8 +42,11 @@ public:
+             if (!split(s, cells) || cells.size() != header.size()) { error = "Invalid Objects row"; return false; }
+             const auto key = cells[columns[0]];
+             if (key == "Expansion") continue;
+-            if (!SafeKey(key) || !keys.emplace(key).second || parsed.size() >= 16384) { error = "Invalid or duplicate Objects Class"; return false; }
+-            Row row; row.key = key;
++            // A Class outside the key alphabet (pd2rX's "BR chest", "Trophy Case") keeps its row,
++            // so row indices and the count still match, but gets no key and never classifies.
++            const bool named = SafeKey(key);
++            if (key.empty() || (named && !keys.emplace(key).second) || parsed.size() >= 16384) { error = "Invalid or duplicate Objects Class"; return false; }
++            Row row; if (named) row.key = key;
+             for (std::size_t i = 1; i < names.size(); ++i) {
+                 const auto v = cells[columns[i]]; std::uint32_t n{};
+                 if (!v.empty()) { const auto [end, code] = std::from_chars(v.data(), v.data() + v.size(), n); if (code != std::errc{} || end != v.data() + v.size()) { error = "Invalid Objects number"; return false; } }
+diff --git a/plugins/auto-pickup/src/auto_interact/relay_profile.hpp b/plugins/auto-pickup/src/auto_interact/relay_profile.hpp
+new file mode 100644
+index 0000000..a2c9c1f
+--- /dev/null
++++ b/plugins/auto-pickup/src/auto_interact/relay_profile.hpp
+@@ -0,0 +1,81 @@
++#pragma once
++// D2RLoader 1.4.1 relay profile (issue #1202), checked against the 1.4.1 capture
++// reverse-engineering/native-captures/d2rloader-1.4.1-20261206 (D2R 3.4.0 build 95032,
++// D2RCore d00faf66...ca2). Two Auto Interact witnesses moved behind loader relays:
++//
++// - Operation 4 (chest callback, 0x58E2F0): the call rel32 at +0x85 targets the .maho
++//   stub 0x3E2C34C (FF 25 -> relay slot 0x3E2B598 -> D2RCore) instead of 0x4712A0.
++//   The other 1427 bytes are unchanged.
++// - The game's object-interact packet path (0x4B177A): its body is int3 and D2RCore
++//   runs it (Core RVA 0x4644E7). The moved code keeps the same rule: class 0x98 skips
++//   the reach check, class 0x231 skips it on failure, otherwise ObjectReach (0x34BC90)
++//   must pass; then the dispatcher (0x593630) runs with collision on unless class 0x98.
++//   Core calls both through data slots, which must hold the game routines.
++//
++// Any other image keeps the legacy witnesses or refuses.
++#include "native_contract.hpp"
++#include <array>
++#include <cstdint>
++#include <cstring>
++#include <span>
++
++namespace AutoInteract::RelayProfile {
++namespace C = NativeContract;
++
++inline constexpr std::uint32_t Operation4CallRel32 = 0x85;
++inline constexpr std::uint32_t Operation4StubRva = 0x3E2C34C;
++inline constexpr std::array<std::uint8_t, 6> Operation4StubBytes{0xFF, 0x25, 0x46, 0xF2, 0xFF, 0xFF};
++
++[[nodiscard]] constexpr auto Operation4Bytes141() noexcept -> std::array<std::uint8_t, C::Operation4Bytes.size()> {
++    auto bytes = C::Operation4Bytes;
++    const auto rel = Operation4StubRva - (C::Operation4Rva + Operation4CallRel32 + 4);
++    for (std::uint32_t i = 0; i < 4; ++i) bytes[Operation4CallRel32 + i] = static_cast<std::uint8_t>(rel >> (8 * i));
++    return bytes;
++}
++
++[[nodiscard]] constexpr auto PacketReachRetired() noexcept -> std::array<std::uint8_t, C::ObjectPacketReachBytes.size()> {
++    std::array<std::uint8_t, C::ObjectPacketReachBytes.size()> bytes{};
++    for (auto& b : bytes) b = 0xCC;
++    return bytes;
++}
++
++inline constexpr std::uint32_t CorePacketReachRva = 0x4644E7;
++inline constexpr std::array<std::uint8_t, 104> CorePacketReachBytes{
++    0x4C, 0x89, 0xF9, 0xFF, 0x15, 0xC8, 0x60, 0x47, 0x00, 0x90, 0x41, 0x89, 0xC5, 0x48, 0x89, 0xF1,
++    0x4C, 0x89, 0xFA, 0xFF, 0x15, 0xB0, 0xD6, 0x49, 0x00, 0x90, 0x41, 0x81, 0xFD, 0x98, 0x00, 0x00,
++    0x00, 0x74, 0x1F, 0x85, 0xC0, 0x75, 0x1B, 0x4C, 0x89, 0xF9, 0xFF, 0x15, 0xA1, 0x60, 0x47, 0x00,
++    0x90, 0x41, 0xBC, 0x04, 0x00, 0x00, 0x00, 0x3D, 0x31, 0x02, 0x00, 0x00, 0x0F, 0x85, 0x0C, 0x01,
++    0x00, 0x00, 0x48, 0x8B, 0x05, 0x98, 0xD6, 0x49, 0x00, 0x41, 0x81, 0xFD, 0x98, 0x00, 0x00, 0x00,
++    0x0F, 0x95, 0x44, 0x24, 0x20, 0x48, 0x89, 0xF9, 0x48, 0x89, 0xF2, 0x41, 0x89, 0xD8, 0x44, 0x8B,
++    0x8D, 0xCC, 0x00, 0x00, 0x00, 0xFF, 0xD0, 0x90,
++};
++// RIP-relative operands inside CorePacketReachBytes: offset of the disp32, end of the instruction.
++struct SlotOperand { std::uint32_t disp, next, gameRva; };
++// The game's object-class getter; the class-0x98/0x231 rule depends on what it returns.
++inline constexpr std::uint32_t ObjectClassRva = 0x349860;
++inline constexpr SlotOperand CoreClassSlot{0x05, 0x09, ObjectClassRva};             // call [rip+disp], player
++inline constexpr SlotOperand CoreReachSlot{0x15, 0x19, C::ObjectReachRva};          // call [rip+disp]
++inline constexpr SlotOperand CoreClassSlotAgain{0x2C, 0x30, ObjectClassRva};        // call [rip+disp], object
++inline constexpr SlotOperand CoreDispatcherSlot{0x45, 0x49, C::ObjectDispatcherRva}; // mov rax, [rip+disp]
++inline constexpr std::array<SlotOperand, 4> CoreSlots{CoreClassSlot, CoreReachSlot, CoreClassSlotAgain, CoreDispatcherSlot};
++
++[[nodiscard]] inline auto SlotAddress(std::uintptr_t code, std::span<const std::uint8_t> bytes, SlotOperand op) noexcept -> std::uintptr_t {
++    std::int32_t disp{};
++    std::memcpy(&disp, bytes.data() + op.disp, sizeof(disp));
++    return code + op.next + static_cast<std::intptr_t>(disp);
++}
++
++// `code` holds the bytes read at `codeAddress` (D2RCore base + CorePacketReachRva);
++// `readQword(address, value)` reads one pointer-sized data slot.
++template<class ReadQword>
++[[nodiscard]] auto MatchesCorePacketReach(std::span<const std::uint8_t> code, std::uintptr_t codeAddress,
++        std::uintptr_t exeBase, ReadQword&& readQword) noexcept -> bool {
++    if (code.size() != CorePacketReachBytes.size()
++        || std::memcmp(code.data(), CorePacketReachBytes.data(), code.size()) != 0) return false;
++    for (const auto op : CoreSlots) {
++        std::uint64_t target{};
++        if (!readQword(SlotAddress(codeAddress, code, op), target) || target != exeBase + op.gameRva) return false;
++    }
++    return true;
++}
++}
+diff --git a/plugins/auto-pickup/src/client_command_wrapper.hpp b/plugins/auto-pickup/src/client_command_wrapper.hpp
+index 2067b04..bbeefd9 100644
+--- a/plugins/auto-pickup/src/client_command_wrapper.hpp
++++ b/plugins/auto-pickup/src/client_command_wrapper.hpp
+@@ -122,6 +122,57 @@ auto WrapRange(const D2RL::PluginContext* context, const NetworkService* network
+     return true;
+ }
+ 
++// Client-command observers (PluginSDK 0.4.0 network.h, #1202): the host calls the
++// observer on the game thread after the handler and any wrapper chain have run.
++struct ObserverEvent {
++    std::uint32_t structSize;
++    std::uint32_t opcode;
++    std::uint32_t clientId;
++    std::uint32_t size;
++    const std::uint8_t* bytes;
++    std::int64_t result;
++    std::uint32_t owner;
++    std::uint32_t flags;
++};
++static_assert(offsetof(ObserverEvent, clientId) == 8 && offsetof(ObserverEvent, flags) == 36);
++inline constexpr std::uint32_t ObserverEventClientIdEnd = static_cast<std::uint32_t>(offsetof(ObserverEvent, clientId) + sizeof(std::uint32_t));
++using ObserverFn = void(__cdecl*)(const D2RL::PluginContext* context, const ObserverEvent* event, void* userData) noexcept;
++struct ObserverRegistration {
++    std::uint32_t structSize;
++    std::uint32_t flags;
++    std::uint64_t opcodes[4];
++    ObserverFn callback;
++    void* userData;
++};
++static_assert(sizeof(ObserverRegistration) == 56 && offsetof(ObserverRegistration, callback) == 40);
++using ObserveFn = Result(__cdecl*)(const D2RL::PluginContext* context, const ObserverRegistration* registration, Handle* handle) noexcept;
++using UnobserveFn = Result(__cdecl*)(const D2RL::PluginContext* context, Handle handle) noexcept;
++static_assert(offsetof(NetworkService, observeClientCommands) == 64 && offsetof(NetworkService, unobserveClientCommands) == 72);
++inline constexpr std::uint32_t UnobserveClientCommandsFieldEnd =
++    static_cast<std::uint32_t>(offsetof(NetworkService, unobserveClientCommands) + sizeof(void*));
++
++inline auto QueryObserverNetwork(const D2RL::PluginContext* context) noexcept -> const NetworkService* {
++    const void* service{};
++    if (!context || context->QueryService(NetworkServiceId, NetworkServiceAbiVersion, &service) != D2RL::ServiceQueryResult::Success)
++        return nullptr;
++    const auto* network = static_cast<const NetworkService*>(service);
++    return network && network->serviceVersion == NetworkServiceAbiVersion && network->serviceSize >= UnobserveClientCommandsFieldEnd
++        && network->observeClientCommands && network->unobserveClientCommands ? network : nullptr;
++}
++// Observes opcodes first..last with one callback; returns 0 when refused.
++inline auto ObserveRange(const D2RL::PluginContext* context, const NetworkService* network, std::uint8_t first, std::uint8_t last,
++    ObserverFn callback, void* userData) noexcept -> Handle {
++    if (!context || !network || first > last) return 0;
++    ObserverRegistration registration{static_cast<std::uint32_t>(sizeof(ObserverRegistration)), 0, {}, callback, userData};
++    for (unsigned opcode = first; opcode <= last; ++opcode) registration.opcodes[opcode >> 6] |= std::uint64_t{1} << (opcode & 63);
++    Handle handle{};
++    return reinterpret_cast<ObserveFn>(network->observeClientCommands)(context, &registration, &handle) == Result::Success ? handle : 0;
++}
++inline void Unobserve(const D2RL::PluginContext* context, const NetworkService* network, Handle& handle) noexcept {
++    if (handle && context && network) reinterpret_cast<UnobserveFn>(network->unobserveClientCommands)(context, handle);
++    handle = 0;
++}
++
+ // A byte pattern; -1 matches any byte (a RIP-relative or call displacement).
+ inline auto MatchesAt(const std::uint8_t* data, const std::int16_t* pattern, std::size_t length) noexcept -> bool {
+     for (std::size_t i = 0; i < length; ++i)
+diff --git a/plugins/auto-pickup/src/plugin.cpp b/plugins/auto-pickup/src/plugin.cpp
+index 3cc16c7..d79a06c 100644
+--- a/plugins/auto-pickup/src/plugin.cpp
++++ b/plugins/auto-pickup/src/plugin.cpp
+@@ -89,7 +89,7 @@ struct RuntimeMetrics {
+ } Metrics;
+ constexpr D2RL::PluginInfo Info{
+     .infoSize = D2RL::PluginInfoSize, .apiVersion = D2RL_PLUGIN_API_VERSION,
+-    .id = "ruffneckk-auto-pickup", .name = "Auto Pickup", .version = "3.0.2+v141.4",
++    .id = "ruffneckk-auto-pickup", .name = "Auto Pickup", .version = "3.0.2+v141.5",
+     .author = "RuffnecKk",
+     .description = "Walking and post-cast pickup with live item selection and radius settings.",
+     .flags = D2RL::PluginFlags::Shared | D2RL::PluginFlags::NativeHooks,
+@@ -385,7 +385,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context)
+         else {
+             ResolveRuntime(); if (!PotionRouting::Activate() || !InstallMutations()) { Reimagined::EmbeddedTeleportPickup::Stop(); EmbeddedTeleportReady = false; StopRetryLifecycle(); PotionRouting::Stop(); return false; }
+             { std::lock_guard lock(ScanApiMutex); ScanApiReady = true; }
+-            context->LogInfo("Auto Pickup 3.0.2+v141.4 active; normal stacking and placement, built-in post-cast or standalone delegation.");
++            context->LogInfo("Auto Pickup 3.0.2+v141.5 active; normal stacking and placement, built-in post-cast or standalone delegation.");
+         }
+     }
+     if (!context->RegisterConsoleCommand("auto-pickup", Status, "Show item selection pickup counters.")) context->LogWarn("AutoPickupAnything: status command unavailable.");
+diff --git a/plugins/auto-pickup/tests/interact_catalog_tests.cpp b/plugins/auto-pickup/tests/interact_catalog_tests.cpp
+index 0ccc787..4c04506 100644
+--- a/plugins/auto-pickup/tests/interact_catalog_tests.cpp
++++ b/plugins/auto-pickup/tests/interact_catalog_tests.cpp
+@@ -13,6 +13,13 @@ int main(int argc, char** argv) {
+     record[0x15E] = 68; CHECK(catalog.Key(1, 3, record).empty()); record[0x15E] = 14;
+     CHECK(catalog.Key(3, 3, record).empty());
+     CHECK(!catalog.Parse("Class\tInitFn\nLog\t0\n", error)); CHECK(catalog.Size() == 0);
++    // #1202: pd2rX names some classes with spaces ("BR chest"). The row stays, unnamed, so later rows keep their index.
++    CHECK(catalog.Parse("Class\tInitFn\tOperateFn\tSubClass\tSelectable0\tIsDoor\nNull\t0\t0\t0\t0\t0\nBR chest\t3\t4\t0\t1\t0\nLog\t0\t14\t0\t1\t0\n", error));
++    CHECK(catalog.Size() == 3);
++    record[0x15C] = 3; record[0x15E] = 4; CHECK(catalog.Key(1, 3, record).empty());
++    record[0x15C] = 0; record[0x15E] = 14; CHECK(catalog.Key(2, 3, record) == "Log");
++    CHECK(!catalog.Parse("Class\tInitFn\tOperateFn\tSubClass\tSelectable0\tIsDoor\nLog\t0\t14\t0\t1\t0\nLog\t0\t14\t0\t1\t0\n", error));
++    CHECK(!catalog.Parse("Class\tInitFn\tOperateFn\tSubClass\tSelectable0\tIsDoor\n\t0\t14\t0\t1\t0\n", error));
+     if (argc > 1 && std::string_view(argv[1]).ends_with(".txt")) {
+         std::ifstream file(argv[1], std::ios::binary); std::string text{std::istreambuf_iterator<char>(file), {}};
+         CHECK(!text.empty() && catalog.Parse(text, error));
+diff --git a/plugins/auto-pickup/tests/interact_relay_tests.cpp b/plugins/auto-pickup/tests/interact_relay_tests.cpp
+new file mode 100644
+index 0000000..b306ee3
+--- /dev/null
++++ b/plugins/auto-pickup/tests/interact_relay_tests.cpp
+@@ -0,0 +1,74 @@
++// D2RLoader 1.4.1 relay profile for Auto Interact (#1202).
++#include "relay_profile.hpp"
++#include <cstdlib>
++#include <iostream>
++#include <vector>
++#define CHECK(x) do { if (!(x)) { std::cerr << __LINE__ << ": " #x "\n"; std::exit(1); } } while (0)
++using namespace AutoInteract;
++namespace R = RelayProfile;
++namespace C = NativeContract;
++
++int main() {
++    // Operation 4: only the call rel32 at +0x85 differs, and it lands on the .maho stub.
++    constexpr auto op4 = R::Operation4Bytes141();
++    std::vector<std::size_t> changed;
++    for (std::size_t i = 0; i < op4.size(); ++i) if (op4[i] != C::Operation4Bytes[i]) changed.push_back(i);
++    CHECK((changed == std::vector<std::size_t>{0x85, 0x86, 0x87, 0x88}));
++    CHECK(op4[0x84] == 0xE8);
++    CHECK(op4[0x85] == 0xD3 && op4[0x86] == 0xDF && op4[0x87] == 0x89 && op4[0x88] == 0x03);
++    std::int32_t rel{};
++    std::memcpy(&rel, op4.data() + 0x85, 4);
++    CHECK(C::Operation4Rva + 0x89 + rel == R::Operation4StubRva);
++    // capture: FF 25 46 F2 FF FF, jmp [rip-0xDBA] -> relay slot 0x3E2B598.
++    CHECK((R::Operation4StubBytes == std::array<std::uint8_t, 6>{0xFF, 0x25, 0x46, 0xF2, 0xFF, 0xFF}));
++    std::int32_t stubDisp{};
++    std::memcpy(&stubDisp, R::Operation4StubBytes.data() + 2, 4);
++    CHECK(R::Operation4StubRva + 6 + stubDisp == 0x3E2B598);
++
++    // Packet reach: the retired game body is all int3, same length as the legacy witness.
++    constexpr auto retired = R::PacketReachRetired();
++    CHECK(retired.size() == C::ObjectPacketReachBytes.size());
++    for (const auto b : retired) CHECK(b == 0xCC);
++
++    // D2RCore's packet path: bytes and both slots must match.
++    constexpr std::uintptr_t exe = 0x140000000, core = 0xC0DE5000000, code = core + R::CorePacketReachRva;
++    const auto reachSlot = R::SlotAddress(code, R::CorePacketReachBytes, R::CoreReachSlot);
++    const auto dispatchSlot = R::SlotAddress(code, R::CorePacketReachBytes, R::CoreDispatcherSlot);
++    CHECK(reachSlot == core + 0x901BB0);    // capture: D2RCore .data slot holding exe+0x34BC90
++    CHECK(dispatchSlot == core + 0x901BC8); // capture: D2RCore .data slot holding exe+0x593630
++    const auto classSlot = R::SlotAddress(code, R::CorePacketReachBytes, R::CoreClassSlot);
++    CHECK(classSlot == core + 0x8DA5B8);    // capture: D2RCore .data slot holding exe+0x349860
++    CHECK(R::SlotAddress(code, R::CorePacketReachBytes, R::CoreClassSlotAgain) == classSlot);
++    std::uint64_t reachValue = exe + C::ObjectReachRva, dispatchValue = exe + C::ObjectDispatcherRva, classValue = exe + 0x349860;
++    bool readable = true;
++    auto read = [&](std::uintptr_t address, std::uint64_t& value) noexcept {
++        if (!readable) return false;
++        if (address == reachSlot) { value = reachValue; return true; }
++        if (address == dispatchSlot) { value = dispatchValue; return true; }
++        if (address == classSlot) { value = classValue; return true; }
++        return false;
++    };
++    CHECK(R::MatchesCorePacketReach(R::CorePacketReachBytes, code, exe, read));
++
++    // Refusals: another exe base, a hooked dispatcher slot, an unreadable slot, changed or short code.
++    CHECK(!R::MatchesCorePacketReach(R::CorePacketReachBytes, code, exe + 0x1000, read));
++    dispatchValue = 0x7FF600001000; CHECK(!R::MatchesCorePacketReach(R::CorePacketReachBytes, code, exe, read));
++    dispatchValue = exe + C::ObjectDispatcherRva;
++    reachValue = exe + C::ObjectDispatcherRva; CHECK(!R::MatchesCorePacketReach(R::CorePacketReachBytes, code, exe, read));
++    reachValue = exe + C::ObjectReachRva;
++    classValue = 0x7FF600002000; CHECK(!R::MatchesCorePacketReach(R::CorePacketReachBytes, code, exe, read)); // class getter hooked
++    classValue = exe + 0x349860;
++    readable = false; CHECK(!R::MatchesCorePacketReach(R::CorePacketReachBytes, code, exe, read));
++    readable = true;
++    auto altered = R::CorePacketReachBytes;
++    altered[0x1D] ^= 0x01; // cmp r13d, 0x98 -> another class
++    CHECK(!R::MatchesCorePacketReach(altered, code, exe, read));
++    altered = R::CorePacketReachBytes;
++    CHECK(altered[0x50] == 0x0F && altered[0x51] == 0x95);
++    altered[0x51] = 0x94; // setne -> sete: collision check inverted
++    CHECK(!R::MatchesCorePacketReach(altered, code, exe, read));
++    CHECK(!R::MatchesCorePacketReach(std::span<const std::uint8_t>(R::CorePacketReachBytes).first(100), code, exe, read));
++    CHECK(R::MatchesCorePacketReach(R::CorePacketReachBytes, code, exe, read));
++    std::cout << "interact relay profile tests passed\n";
++    return 0;
++}

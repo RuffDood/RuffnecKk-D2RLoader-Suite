@@ -17,3 +17,4 @@ converting line endings or ignoring binaries, so the committed bytes equal the r
 | `progressive-affixes/` | Progressive Affixes | 0.3.5 |
 | `mapsense/` | MapSense with Drop Markers, Light Beams, Pop-up Text and the Pyre 1.4.0+rev.0 profile (DLL, Mapgen helper, config, notice) | Diablo #1173 build |
 | `mapsense-automap-sprites/` | MapSense Automap Sprites | fixture file |
+| `auto-pickup/` | Auto Pickup, source patches only: pd2rX carries the DLL itself | 3.0.2+v142.1 |
