@@ -1,0 +1,109 @@
+diff --git a/plugins/auto-pickup/src/auto_interact/native.cpp b/plugins/auto-pickup/src/auto_interact/native.cpp
+index 7c5636b..e2b71ae 100644
+--- a/plugins/auto-pickup/src/auto_interact/native.cpp
++++ b/plugins/auto-pickup/src/auto_interact/native.cpp
+@@ -122,7 +122,7 @@ auto Native::Resolve(std::uint32_t player) noexcept -> Actor {
+     return {game, unit, player, state.epoch};
+ }
+ auto Native::PlayerCanInteract(void* player) noexcept -> bool {
+-    if (!player || !PlayerReady(b_.mode(player)) || b_.dead(player)) return false;
++    if (!player || !PlayerCanScan(b_.mode(player)) || b_.dead(player)) return false;
+     auto* inventory = b_.inventory(player);
+     return inventory && !b_.cursor(inventory);
+ }
+@@ -243,9 +243,13 @@ auto Native::ReadObject(Actor actor, void* unit, Object& out, const Config& conf
+     if (out.distance < 0 || static_cast<std::uint32_t>(out.distance) > maximum) return true;
+     // The normal barrel callback starts a kick action. Keep its native reach
+     // guard so extended range never asks that skill path to move toward it.
+-    const bool needsReach = !config.interactRange || semantics.operate == 5;
++    const bool kick = semantics.operate == 5;
++    if (kick && !PlayerReady(b_.mode(actor.player))) { out.targetable = false; return true; }
++    const bool needsReach = !config.interactRange || kick;
+     out.inReach = needsReach && b_.reach(actor.player, unit) != 0;
+-    if (needsReach && !out.inReach) return true;
++    // Mark an unreachable object untargetable: with an explicit range the
++    // eligibility test reads distance, not reach.
++    if (needsReach && !out.inReach) { out.targetable = false; return true; }
+     out.blocked = b_.collision(actor.player, unit, 0x804) != 0;
+     return true;
+ }
+diff --git a/plugins/auto-pickup/src/auto_interact/policy.hpp b/plugins/auto-pickup/src/auto_interact/policy.hpp
+index 8b84dd1..f3d0a63 100644
+--- a/plugins/auto-pickup/src/auto_interact/policy.hpp
++++ b/plugins/auto-pickup/src/auto_interact/policy.hpp
+@@ -116,7 +116,12 @@ constexpr auto Selected(Kind k, const Config& c) noexcept -> bool {
+     case Kind::ArmorRack: return c.armorRacks; default: return false;
+     }
+ }
+-// Scan only neutral/town-neutral players. Waiting until walking/casting finishes
+-// avoids changing a path, replacing a target or cancelling any current action.
++// Neutral/town-neutral players. Casting, attacking and other actions still
++// wait, so a scan never replaces a target or cancels an action.
+ constexpr auto PlayerReady(std::uint32_t mode) noexcept -> bool { return mode == 1 || mode == 5; }
++// Walk, run and town walk. The operation dispatcher opens the object in place
++// without touching the player's path, so these scan too. Barrels stay idle-only:
++// their callback starts a kick, which would stop the movement.
++constexpr auto PlayerMoving(std::uint32_t mode) noexcept -> bool { return mode == 2 || mode == 3 || mode == 6; }
++constexpr auto PlayerCanScan(std::uint32_t mode) noexcept -> bool { return PlayerReady(mode) || PlayerMoving(mode); }
+ }
+diff --git a/plugins/auto-pickup/src/plugin.cpp b/plugins/auto-pickup/src/plugin.cpp
+index d79a06c..cc41ef7 100644
+--- a/plugins/auto-pickup/src/plugin.cpp
++++ b/plugins/auto-pickup/src/plugin.cpp
+@@ -89,7 +89,7 @@ struct RuntimeMetrics {
+ } Metrics;
+ constexpr D2RL::PluginInfo Info{
+     .infoSize = D2RL::PluginInfoSize, .apiVersion = D2RL_PLUGIN_API_VERSION,
+-    .id = "ruffneckk-auto-pickup", .name = "Auto Pickup", .version = "3.0.2+v141.5",
++    .id = "ruffneckk-auto-pickup", .name = "Auto Pickup", .version = "3.0.2+v141.6",
+     .author = "RuffnecKk",
+     .description = "Walking and post-cast pickup with live item selection and radius settings.",
+     .flags = D2RL::PluginFlags::Shared | D2RL::PluginFlags::NativeHooks,
+@@ -385,7 +385,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context)
+         else {
+             ResolveRuntime(); if (!PotionRouting::Activate() || !InstallMutations()) { Reimagined::EmbeddedTeleportPickup::Stop(); EmbeddedTeleportReady = false; StopRetryLifecycle(); PotionRouting::Stop(); return false; }
+             { std::lock_guard lock(ScanApiMutex); ScanApiReady = true; }
+-            context->LogInfo("Auto Pickup 3.0.2+v141.5 active; normal stacking and placement, built-in post-cast or standalone delegation.");
++            context->LogInfo("Auto Pickup 3.0.2+v141.6 active; normal stacking and placement, built-in post-cast or standalone delegation.");
+         }
+     }
+     if (!context->RegisterConsoleCommand("auto-pickup", Status, "Show item selection pickup counters.")) context->LogWarn("AutoPickupAnything: status command unavailable.");
+diff --git a/plugins/auto-pickup/tests/interact_native_tests.cpp b/plugins/auto-pickup/tests/interact_native_tests.cpp
+index cee0fe5..d83232b 100644
+--- a/plugins/auto-pickup/tests/interact_native_tests.cpp
++++ b/plugins/auto-pickup/tests/interact_native_tests.cpp
+@@ -159,10 +159,16 @@ int main() {
+     std::memset(record.data(), 0, 64); std::memcpy(record.data(), "ordinary", 9);
+     record[0x15C] = 3; record[0x15E] = 4; object.distance = 2; object.reachable = true;
+     NativeTestAccess::Setup(native);
+-    for (unsigned mode : {0U, 2U, 3U, 4U, 7U, 10U, 17U, 19U}) {
++    for (unsigned mode : {0U, 4U, 7U, 10U, 17U, 19U}) {
+         player.mode = mode; CHECK(native.Snapshot(7, out, count) && count == 0);
+         CHECK(!native.Request({7, 10, 111}, TestPreferences::Interact()));
+     }
++    for (unsigned mode : {2U, 3U, 6U}) { // walking and running scan too
++        player.mode = mode; CHECK(native.Snapshot(7, out, count) && count == 1);
++        std::memset(record.data(), 0, 64); std::memcpy(record.data(), "Barrel", 6); record[0x15C] = 0; record[0x15E] = 5;
++        CHECK(!native.Request({7, 10, 111}, TestPreferences::Interact())); // a kick would stop the movement
++        std::memset(record.data(), 0, 64); std::memcpy(record.data(), "ordinary", 9); record[0x15C] = 3; record[0x15E] = 4;
++    }
+     player.mode = 5; CHECK(native.Snapshot(7, out, count) && count == 1);
+     player.dead = true; CHECK(native.Snapshot(7, out, count) && count == 0); player.dead = false;
+     cursor = true; CHECK(native.Snapshot(7, out, count) && count == 0); cursor = false;
+diff --git a/plugins/auto-pickup/tests/interact_policy_tests.cpp b/plugins/auto-pickup/tests/interact_policy_tests.cpp
+index 3c1d2da..e9b25ad 100644
+--- a/plugins/auto-pickup/tests/interact_policy_tests.cpp
++++ b/plugins/auto-pickup/tests/interact_policy_tests.cpp
+@@ -22,6 +22,12 @@ int main(int argc, char** argv) {
+     CHECK(c.lockedChests && c.retryMs == 60000 && c.intervalMs == 50);
+     CHECK(PlayerReady(1) && PlayerReady(5));
+     for (std::uint32_t mode = 0; mode < 30; ++mode) if (mode != 1 && mode != 5) CHECK(!PlayerReady(mode));
++    CHECK(PlayerMoving(2) && PlayerMoving(3) && PlayerMoving(6));
++    for (std::uint32_t mode = 0; mode < 30; ++mode) {
++        const bool moving = mode == 2 || mode == 3 || mode == 6;
++        CHECK(PlayerMoving(mode) == moving);
++        CHECK(PlayerCanScan(mode) == (moving || mode == 1 || mode == 5));
++    }
+     Semantics s{"ordinary", 3, 4, 0, true, false, true};
+     CHECK(Classify(s) == Kind::Chest); s.init = 57; CHECK(Classify(s) == Kind::Chest);
+     s.init = 45; CHECK(Classify(s) == Kind::Excluded); // Mephisto bridge

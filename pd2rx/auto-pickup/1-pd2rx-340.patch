@@ -1,0 +1,943 @@
+diff --git a/base/plugins/auto-pickup/CMakeLists.txt b/src/plugins/auto-pickup/CMakeLists.txt
+index f602e52..0392e8e 100644
+--- a/base/plugins/auto-pickup/CMakeLists.txt
++++ b/src/plugins/auto-pickup/CMakeLists.txt
+@@ -159,6 +159,19 @@ if(BUILD_TESTING)
+ endif()
+ 
+ if(BUILD_TESTING)
++    add_executable(client_command_slots_tests tests/client_command_slots_tests.cpp)
++    target_compile_features(client_command_slots_tests PRIVATE cxx_std_20)
++    target_compile_definitions(client_command_slots_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++    target_compile_options(client_command_slots_tests PRIVATE /W4 /WX /EHsc)
++    target_include_directories(client_command_slots_tests PRIVATE src)
++    add_test(NAME auto-pickup.client-command-slots COMMAND client_command_slots_tests)
++    add_executable(client_command_wrapper_tests tests/client_command_wrapper_tests.cpp)
++    target_compile_features(client_command_wrapper_tests PRIVATE cxx_std_20)
++    target_compile_definitions(client_command_wrapper_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
++    target_compile_options(client_command_wrapper_tests PRIVATE /W4 /WX /EHsc)
++    target_include_directories(client_command_wrapper_tests PRIVATE src)
++    target_link_libraries(client_command_wrapper_tests PRIVATE D2RLPlugin::D2RLPlugin)
++    add_test(NAME auto-pickup.client-command-wrapper COMMAND client_command_wrapper_tests)
+     add_executable(potion_routing_tests tests/potion_routing_tests.cpp)
+     target_compile_features(potion_routing_tests PRIVATE cxx_std_20)
+     target_compile_definitions(potion_routing_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+diff --git a/src/plugins/auto-pickup/src/client_command_slots.hpp b/src/plugins/auto-pickup/src/client_command_slots.hpp
+new file mode 100644
+index 0000000..96bca9b
+--- /dev/null
++++ b/src/plugins/auto-pickup/src/client_command_slots.hpp
+@@ -0,0 +1,77 @@
++#pragma once
++// Client-command table admission for the two game images Auto Pickup supports.
++//
++// Reimagined 3.2/3.3 (loader 1.3.x): table slot N holds the game handler,
++// Base + legacy handler RVA.
++// pd2rX on D2RLoader 1.4.1 (D2R 3.4.0 build 95032): the game handlers for
++// client commands 0x01-0x12 are int3 and slot N holds Base + 0x3E2C658 +
++// 6 * (N - 1), a .maho stub `FF 25 disp32` that jumps through the relay slot
++// at 0x3E2B620 into one D2RCore dispatcher. Captured in
++// reverse-engineering/native-captures/d2rloader-1.4.1-20261206 (#1127).
++// Calling the slot's original value keeps both paths unchanged.
++#include <Windows.h>
++#include <array>
++#include <cstdint>
++#include <cstring>
++
++namespace Reimagined::ClientCommandSlots {
++inline constexpr std::uintptr_t Loader141StubRva = 0x3E2C658;
++inline constexpr std::uintptr_t Loader141StubStride = 6;
++inline constexpr std::uintptr_t Loader141RelaySlotRva = 0x3E2B620;
++inline constexpr std::uint8_t Loader141FirstOpcode = 0x01;
++inline constexpr std::uint8_t Loader141LastOpcode = 0x12;
++
++constexpr auto Loader141Stub(std::uint8_t opcode) noexcept -> std::uintptr_t {
++    return Loader141StubRva + (opcode - Loader141FirstOpcode) * Loader141StubStride;
++}
++
++// The stub is `jmp [rip + disp32]`; every stub targets the same relay slot.
++constexpr auto Loader141StubBytes(std::uint8_t opcode) noexcept -> std::array<std::uint8_t, 6> {
++    const auto disp = static_cast<std::uint32_t>(static_cast<std::int32_t>(
++        static_cast<std::intptr_t>(Loader141RelaySlotRva) - static_cast<std::intptr_t>(Loader141Stub(opcode) + 6)));
++    return {0xFF, 0x25, static_cast<std::uint8_t>(disp), static_cast<std::uint8_t>(disp >> 8),
++        static_cast<std::uint8_t>(disp >> 16), static_cast<std::uint8_t>(disp >> 24)};
++}
++static_assert(Loader141Stub(0x01) == 0x3E2C658 && Loader141Stub(0x12) == 0x3E2C6BE);
++static_assert(Loader141StubBytes(0x01) == std::array<std::uint8_t, 6>{0xFF, 0x25, 0xC2, 0xEF, 0xFF, 0xFF});
++static_assert(Loader141StubBytes(0x12) == std::array<std::uint8_t, 6>{0xFF, 0x25, 0x5C, 0xEF, 0xFF, 0xFF});
++
++struct Expectation {
++    std::uint64_t slot{};      // the value the table slot must hold
++    bool loader141{};          // true: also admit the stub bytes at stubRva
++    std::uintptr_t stubRva{};
++};
++
++inline auto ImageSize(const std::uint8_t* base) noexcept -> std::uintptr_t {
++    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
++    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
++    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
++    return nt->Signature == IMAGE_NT_SIGNATURE ? nt->OptionalHeader.SizeOfImage : 0;
++}
++
++// Selects the image profile from the slot's current value. Anything other than
++// the legacy handler is checked against the 1.4.1 profile, so an unknown value
++// still fails admission through the loader's own byte check.
++inline auto Expect(const std::uint8_t* base, std::uintptr_t tableRva, std::uint8_t opcode, std::uintptr_t legacyRva) noexcept -> Expectation {
++    const auto legacy = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(base + legacyRva));
++    const auto slotRva = tableRva + opcode * sizeof(std::uint64_t);
++    if (opcode < Loader141FirstOpcode || opcode > Loader141LastOpcode || slotRva + sizeof(std::uint64_t) > ImageSize(base))
++        return {legacy, false, 0};
++    std::uint64_t current{};
++    std::memcpy(&current, base + slotRva, sizeof(current));
++    if (current == legacy) return {legacy, false, 0};
++    const auto stub = Loader141Stub(opcode);
++    return {static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(base + stub)), true, stub};
++}
++
++template<class Context>
++auto Check(const Context* context, const std::uint8_t* base, std::uintptr_t tableRva, std::uint8_t opcode, std::uintptr_t legacyRva) noexcept -> bool {
++    const auto expected = Expect(base, tableRva, opcode, legacyRva);
++    bool valid = context->CheckExpectedBytes(tableRva + opcode * sizeof(std::uint64_t), &expected.slot, sizeof(expected.slot));
++    if (expected.loader141) {
++        const auto bytes = Loader141StubBytes(opcode);
++        valid = context->CheckExpectedBytes(expected.stubRva, bytes.data(), static_cast<std::uint32_t>(bytes.size())) && valid;
++    }
++    return valid;
++}
++}
+diff --git a/src/plugins/auto-pickup/src/client_command_wrapper.hpp b/src/plugins/auto-pickup/src/client_command_wrapper.hpp
+new file mode 100644
+index 0000000..2067b04
+--- /dev/null
++++ b/src/plugins/auto-pickup/src/client_command_wrapper.hpp
+@@ -0,0 +1,267 @@
++#pragma once
++// D2RLoader 1.4.x client-command wrappers (#1127). On loader 1.4.1 D2RCore routes
++// client commands through its NetworkService chain, not through the game's
++// client-command table, so walking and post-cast triggers wrap the commands.
++//
++// NetworkService (ServiceId 6, service ABI 1) is declared with the exact layout of
++// D2RLoader/PluginSDK v0.4.0 include/D2RLPlugin/network.h, as stat_service.hpp does
++// for StatService (#715). The plugin keeps its vendored SDK and queries the service
++// through PluginContext::QueryService.
++//
++// A wrapper gets a PlayerHandle, which never holds a native pointer, and the
++// sender's client id. The host's game and the sender's player unit come from the
++// client id, as pd2rX core-rules does (lan_identity.cpp): the one host game
++// (GameKey and GameById), its client list, and the game's own client-to-unit
++// routine (ClientUnit). All three routines are found by unique byte patterns in
++// the game's .text, never by a pinned RVA (#1268).
++#include <D2RLPlugin/api.h>
++#include <Windows.h>
++#include <array>
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <iterator>
++#include <mutex>
++#include <type_traits>
++
++namespace RuffnecKk::AutoPickup::CommandWrap {
++inline constexpr auto NetworkServiceId = static_cast<D2RL::ServiceId>(6);
++inline constexpr std::uint32_t NetworkServiceAbiVersion = 1;
++inline constexpr std::uint32_t InvalidClientId = 0xFFFFFFFF;
++
++enum class Result : std::uint32_t { Success = 0, InvalidArgument = 1, Unsupported = 2, Unavailable = 3 };
++enum class Outcome : std::uint32_t { Done = 1, Rejected = 2, PassThrough = 3 };
++
++struct Request;
++using CallNextFn = std::int64_t(__cdecl*)(const Request* request) noexcept;
++struct Request {
++    std::uint32_t structSize;
++    std::uint32_t opcode;
++    std::uint32_t clientId;
++    std::uint32_t size;
++    std::uint64_t player;
++    const std::uint8_t* bytes;
++    CallNextFn callNext;
++    std::uint64_t callNextToken;
++};
++static_assert(std::is_standard_layout_v<Request>);
++static_assert(sizeof(Request) == 48 && offsetof(Request, player) == 16 && offsetof(Request, callNext) == 32);
++inline constexpr std::uint32_t RequestRequiredSize = static_cast<std::uint32_t>(offsetof(Request, callNextToken) + sizeof(std::uint64_t));
++
++using WrapperFn = Outcome(__cdecl*)(const D2RL::PluginContext* context, const Request* request, void* userData) noexcept;
++struct Registration {
++    std::uint32_t structSize;
++    std::uint32_t opcode;
++    WrapperFn callback;
++    void* userData;
++};
++static_assert(sizeof(Registration) == 24 && offsetof(Registration, callback) == 8);
++
++using Handle = std::uint64_t;
++using WrapFn = Result(__cdecl*)(const D2RL::PluginContext* context, const Registration* registration, Handle* handle) noexcept;
++using UnwrapFn = Result(__cdecl*)(const D2RL::PluginContext* context, Handle handle) noexcept;
++
++struct NetworkService {
++    std::uint32_t serviceSize;
++    std::uint32_t serviceVersion;
++    void* registerChannel;
++    void* unregisterChannel;
++    void* getChannelInfo;
++    void* connectToHost;
++    void* sendToHost;
++    void* sendToClient;
++    void* getPeerPlayer;
++    void* observeClientCommands;
++    void* unobserveClientCommands;
++    WrapFn wrapClientCommand;
++    UnwrapFn unwrapClientCommand;
++    void* observeServerCommands;
++    void* unobserveServerCommands;
++    void* wrapServerCommand;
++    void* unwrapServerCommand;
++};
++static_assert(std::is_standard_layout_v<NetworkService>);
++static_assert(offsetof(NetworkService, wrapClientCommand) == 80 && offsetof(NetworkService, unwrapClientCommand) == 88);
++inline constexpr std::uint32_t UnwrapClientCommandFieldEnd =
++    static_cast<std::uint32_t>(offsetof(NetworkService, unwrapClientCommand) + sizeof(UnwrapFn));
++
++inline auto HasClientCommandWrappers(const NetworkService* service) noexcept -> bool {
++    return service != nullptr && service->serviceVersion == NetworkServiceAbiVersion
++        && service->serviceSize >= UnwrapClientCommandFieldEnd
++        && service->wrapClientCommand != nullptr && service->unwrapClientCommand != nullptr;
++}
++
++inline auto QueryNetwork(const D2RL::PluginContext* context) noexcept -> const NetworkService* {
++    const void* service{};
++    if (!context || context->QueryService(NetworkServiceId, NetworkServiceAbiVersion, &service) != D2RL::ServiceQueryResult::Success)
++        return nullptr;
++    const auto* network = static_cast<const NetworkService*>(service);
++    return HasClientCommandWrappers(network) ? network : nullptr;
++}
++
++template<std::size_t N>
++void UnwrapAll(const D2RL::PluginContext* context, const NetworkService* network, std::array<Handle, N>& handles) noexcept {
++    for (auto& handle : handles) {
++        if (handle && network && context) network->unwrapClientCommand(context, handle);
++        handle = 0;
++    }
++}
++// Wraps opcodes first..last with one callback; on any refusal unwraps them all.
++template<std::size_t N>
++auto WrapRange(const D2RL::PluginContext* context, const NetworkService* network, std::uint8_t first, std::uint8_t last,
++    WrapperFn callback, std::array<Handle, N>& handles) noexcept -> bool {
++    if (!context || !network || first > last || static_cast<std::size_t>(last - first) + 1 > N) return false;
++    for (std::uint8_t opcode = first; opcode <= last; ++opcode) {
++        const Registration registration{static_cast<std::uint32_t>(sizeof(Registration)), opcode, callback, nullptr};
++        if (network->wrapClientCommand(context, &registration, &handles[opcode - first]) != Result::Success) {
++            UnwrapAll(context, network, handles);
++            return false;
++        }
++    }
++    return true;
++}
++
++// A byte pattern; -1 matches any byte (a RIP-relative or call displacement).
++inline auto MatchesAt(const std::uint8_t* data, const std::int16_t* pattern, std::size_t length) noexcept -> bool {
++    for (std::size_t i = 0; i < length; ++i)
++        if (pattern[i] >= 0 && data[i] != static_cast<std::uint8_t>(pattern[i])) return false;
++    return true;
++}
++// Offset of the only match in [data, data + size), or SIZE_MAX for none or several.
++inline auto FindUnique(const std::uint8_t* data, std::size_t size, const std::int16_t* pattern, std::size_t length) noexcept -> std::size_t {
++    if (!data || !pattern || !length || size < length) return SIZE_MAX;
++    std::size_t found = SIZE_MAX;
++    for (std::size_t i = 0; i + length <= size; ++i) {
++        if (!MatchesAt(data + i, pattern, length)) continue;
++        if (found != SIZE_MAX) return SIZE_MAX;
++        found = i;
++    }
++    return found;
++}
++
++constexpr std::int16_t W = -1;
++// uint64 GameKey(uint16 id): the game table slot for ids 1 to 0x400.
++inline constexpr std::int16_t GameKeyPattern[] = {
++    0x8d, 0x41, 0xff, 0xba, 0xff, 0x03, 0x00, 0x00, 0x66, 0x3b, 0xc2, 0x77, 0x19, 0x0f, 0xb7, 0xc1, 0x48, 0x8d, 0x0d, W, W, W, W,
++    0x48, 0x8b, 0x44, 0xc1, 0xf8, 0x48, 0x8d, 0x48, 0x01, 0x48, 0x83, 0xf9, 0x01, 0x77, 0x02, 0x33, 0xc0, 0xc3};
++// Game* GameById(uint64 key): the hash-map lookup of a live game.
++inline constexpr std::int16_t GameByIdPattern[] = {
++    0x4c, 0x8b, 0x05, W, W, W, W, 0x48, 0x8b, 0xd1, 0x4d, 0x85, 0xc0, 0x74, 0x77, 0x4d, 0x8b, 0x48, 0x08, 0x4d, 0x85, 0xc9, 0x74, 0x6e,
++    0x48, 0x8b, 0xc1, 0x48, 0xc1, 0xe8, 0x21, 0x48, 0x33, 0xc1, 0x48, 0xb9, 0xcd, 0x8c, 0x55, 0xed, 0xd7, 0xaf, 0x51, 0xff};
++// Unit* ClientUnit(Client*, int): the client's player unit (cached at client +0x278).
++inline constexpr std::int16_t ClientUnitPattern[] = {
++    0x48, 0x89, 0x5c, 0x24, 0x10, 0x57, 0x48, 0x83, 0xec, 0x20, 0x8b, 0xfa, 0x48, 0x8b, 0xd9, 0x48, 0x85, 0xc9, 0x75, 0x13,
++    0x88, 0x4c, 0x24, 0x30, 0x48, 0x8d, 0x4c, 0x24, 0x30, 0xe8, W, W, W, W, 0x84, 0xc0, 0x74, 0x01, 0xcc, 0xf6, 0x83, 0xe0,
++    0x04, 0x00, 0x00, 0x01, 0x75, 0x4b, 0x85, 0xff, 0x75, 0x47, 0x48, 0x83, 0xbb, 0x78, 0x02, 0x00, 0x00, 0x00};
++
++// Layout used by pd2rX on the same image (toolkit plugin-common rvas_93847).
++inline constexpr std::size_t GameIdField = 0x08, GameClients = 0x138, ClientNext = 0x628;
++inline constexpr unsigned MaximumClients = 16;
++
++using GameKeyFn = std::uint64_t(__fastcall*)(std::uint16_t) noexcept;
++using GameByIdFn = void*(__fastcall*)(std::uint64_t) noexcept;
++using ClientUnitFn = void*(__fastcall*)(void*, std::int32_t) noexcept;
++
++struct HostRoutines {
++    std::uintptr_t gameKey{}, gameById{}, clientUnit{}; // RVAs, 0 when not found.
++    auto Ready() const noexcept -> bool { return gameKey && gameById && clientUnit; }
++};
++
++inline auto TextSection(const std::uint8_t* base, const std::uint8_t*& text, std::size_t& size) noexcept -> bool {
++    text = nullptr; size = 0;
++    if (!base) return false;
++    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
++    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return false;
++    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + dos->e_lfanew);
++    if (nt->Signature != IMAGE_NT_SIGNATURE) return false;
++    const auto* section = IMAGE_FIRST_SECTION(nt);
++    for (unsigned i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
++        if (std::memcmp(section->Name, ".text", 6) != 0) continue;
++        text = base + section->VirtualAddress;
++        size = section->Misc.VirtualSize;
++        return size != 0;
++    }
++    return false;
++}
++
++inline auto FindHostRoutines(const std::uint8_t* base) noexcept -> HostRoutines {
++    HostRoutines found;
++    const std::uint8_t* text{}; std::size_t size{};
++    if (!TextSection(base, text, size)) return found;
++    const auto at = [&](const std::int16_t* pattern, std::size_t length) noexcept -> std::uintptr_t {
++        const auto offset = FindUnique(text, size, pattern, length);
++        return offset == SIZE_MAX ? 0 : static_cast<std::uintptr_t>(text - base) + offset;
++    };
++    found.gameKey = at(GameKeyPattern, std::size(GameKeyPattern));
++    found.gameById = at(GameByIdPattern, std::size(GameByIdPattern));
++    found.clientUnit = at(ClientUnitPattern, std::size(ClientUnitPattern));
++    return found;
++}
++// Walking and post-cast share one search of the image per load.
++inline auto CachedHostRoutines(const std::uint8_t* base) noexcept -> HostRoutines {
++    static std::mutex lock;
++    static const std::uint8_t* searched{};
++    static HostRoutines cached;
++    std::lock_guard guard(lock);
++    if (searched != base) { cached = FindHostRoutines(base); searched = base; }
++    return cached;
++}
++
++// Why ResolveSender found no player (#1127 diagnostics).
++enum class SenderMiss : std::uint32_t { None = 0, NoRoutines, InvalidClientId, NoHostGame, NoClientMatch, NoUnit, Fault };
++struct Actor { void* game{}; void* player{}; SenderMiss miss{SenderMiss::None}; std::uint32_t clients{}; std::uint32_t firstClientId{InvalidClientId}; };
++
++// Offline and on a TCP/IP host there is one authoritative game in this process.
++// Resolve it afresh on every command so a cached pointer never outlives its game.
++inline auto HostGame(const std::uint8_t* base, const HostRoutines& routines) noexcept -> void* {
++    static std::atomic<std::uint16_t> lastId{0};
++    const auto gameKey = reinterpret_cast<GameKeyFn>(base + routines.gameKey);
++    const auto gameById = reinterpret_cast<GameByIdFn>(base + routines.gameById);
++    const auto at = [&](std::uint16_t id) noexcept -> void* {
++        if (!id) return nullptr;
++        const auto key = gameKey(id);
++        auto* game = key ? gameById(key) : nullptr;
++        return game && *reinterpret_cast<const std::uint16_t*>(static_cast<std::uint8_t*>(game) + GameIdField) == id ? game : nullptr;
++    };
++    if (auto* game = at(lastId.load(std::memory_order_relaxed))) return game;
++    for (std::uint16_t id = 1; id <= 0x400; ++id)
++        if (auto* game = at(id)) { lastId.store(id, std::memory_order_relaxed); return game; }
++    return nullptr;
++}
++
++// The sender's game and player unit, or {} when the command did not come from a
++// client of this process's host game. The caller validates the unit again.
++inline auto ResolveSender(const std::uint8_t* base, const HostRoutines& routines, std::uint32_t clientId) noexcept -> Actor {
++    Actor miss;
++    if (!base || !routines.Ready()) { miss.miss = SenderMiss::NoRoutines; return miss; }
++    // Offline the local player sends with client id 0 (#1127); only the invalid id is refused.
++    if (clientId == InvalidClientId) { miss.miss = SenderMiss::InvalidClientId; return miss; }
++    __try {
++        auto* game = HostGame(base, routines);
++        if (!game) { miss.miss = SenderMiss::NoHostGame; return miss; }
++        miss.game = game;
++        const auto clientUnit = reinterpret_cast<ClientUnitFn>(base + routines.clientUnit);
++        auto* record = *reinterpret_cast<std::uint8_t**>(static_cast<std::uint8_t*>(game) + GameClients);
++        std::uint8_t* only = record;
++        for (unsigned i = 0; record && i < MaximumClients; ++i, record = *reinterpret_cast<std::uint8_t**>(record + ClientNext)) {
++            const auto id = *reinterpret_cast<const std::uint32_t*>(record);
++            if (miss.clients++ == 0) miss.firstClientId = id;
++            if (id != clientId) continue;
++            auto* player = clientUnit(record, 0);
++            if (!player) { miss.miss = SenderMiss::NoUnit; return miss; }
++            return {game, player, SenderMiss::None, miss.clients, miss.firstClientId};
++        }
++        // Client id 0 with one client in the game is the offline local player.
++        if (clientId == 0 && miss.clients == 1 && only) {
++            auto* player = clientUnit(only, 0);
++            if (player) return {game, player, SenderMiss::None, miss.clients, miss.firstClientId};
++            miss.miss = SenderMiss::NoUnit;
++            return miss;
++        }
++        miss.miss = SenderMiss::NoClientMatch;
++    } __except (EXCEPTION_EXECUTE_HANDLER) { miss.miss = SenderMiss::Fault; }
++    miss.player = nullptr;
++    return miss;
++}
++}
+diff --git a/base/plugins/auto-pickup/src/plugin.cpp b/src/plugins/auto-pickup/src/plugin.cpp
+index bc2c2d3..3cc16c7 100644
+--- a/base/plugins/auto-pickup/src/plugin.cpp
++++ b/src/plugins/auto-pickup/src/plugin.cpp
+@@ -11,6 +11,8 @@
+ #include "auto_interact/service.hpp"
+ #include "teleport_owner.hpp"
+ #include "post_cast/engine.hpp"
++#include "client_command_slots.hpp"
++#include "client_command_wrapper.hpp"
+ #include <array>
+ #include <atomic>
+ #include <climits>
+@@ -56,6 +58,10 @@ void ApplyItemSelection(Config config) {
+     if (EmbeddedTeleportReady) Reimagined::EmbeddedTeleportPickup::Apply(PostCastConfig(SnapshotSettings()));
+ }
+ std::array<TriggerFn, LastTriggerOpcode + 1> OriginalTriggers{};
++// D2RLoader 1.4.x: walking commands arrive through NetworkService wrappers (#1127).
++const CommandWrap::NetworkService* Network{};
++CommandWrap::HostRoutines HostRoutines{};
++std::array<CommandWrap::Handle, LastTriggerOpcode - FirstTriggerOpcode + 1> WalkingWrappers{};
+ GetUnitRoomFn GetUnitRoom{};
+ GetRoomNeighboursFn GetRoomNeighbours{};
+ UnitFn GetRoomFirstUnit{}, GetNextUnit{};
+@@ -83,7 +89,7 @@ struct RuntimeMetrics {
+ } Metrics;
+ constexpr D2RL::PluginInfo Info{
+     .infoSize = D2RL::PluginInfoSize, .apiVersion = D2RL_PLUGIN_API_VERSION,
+-    .id = "ruffneckk-auto-pickup", .name = "Auto Pickup", .version = "3.0.2",
++    .id = "ruffneckk-auto-pickup", .name = "Auto Pickup", .version = "3.0.2+v141.4",
+     .author = "RuffnecKk",
+     .description = "Walking and post-cast pickup with live item selection and radius settings.",
+     .flags = D2RL::PluginFlags::Shared | D2RL::PluginFlags::NativeHooks,
+@@ -245,13 +251,41 @@ auto __fastcall HookTrigger(void* game, void* player, void* packet, std::int32_t
+     ScheduleWalkingFollowUp(game, player);
+     return result;
+ }
++// The same trigger through the loader's wrapper chain: run the command first,
++// then scan for the sender, resolved from its client id on the host game.
++auto __cdecl WalkingCommand(const D2RL::PluginContext* context, const CommandWrap::Request* request, void*) noexcept -> CommandWrap::Outcome {
++    if (!request || request->structSize < CommandWrap::RequestRequiredSize || !request->callNext) return CommandWrap::Outcome::PassThrough;
++    request->callNext(request);
++    if (context != Context || !Reimagined::ActionHooks::IsMovement(static_cast<std::uint8_t>(request->opcode)))
++        return CommandWrap::Outcome::PassThrough;
++    const auto sender = CommandWrap::ResolveSender(Base, HostRoutines, request->clientId);
++    if (!sender.player) return CommandWrap::Outcome::PassThrough;
++    Metrics.actions.fetch_add(1, std::memory_order_relaxed);
++    Scan(sender.player);
++    ScheduleWalkingFollowUp(sender.game, sender.player);
++    return CommandWrap::Outcome::PassThrough;
++}
++auto ValidateCommandPath() noexcept -> bool {
++    Network = CommandWrap::QueryNetwork(Context);
++    if (!Network) {
++        bool valid = true;
++        for (std::uint8_t opcode = FirstTriggerOpcode; opcode <= LastTriggerOpcode; ++opcode)
++            valid = Reimagined::ClientCommandSlots::Check(Context, Base, ServerPacketTableRva, opcode, TriggerHandlerRvas[opcode]) && valid;
++        return valid;
++    }
++    HostRoutines = CommandWrap::CachedHostRoutines(Base);
++    char message[256]{};
++    std::snprintf(message, sizeof(message), "Auto Pickup: walking trigger=client-command wrapper; host routines GameKey=0x%llX GameById=0x%llX ClientUnit=0x%llX.",
++        static_cast<unsigned long long>(HostRoutines.gameKey), static_cast<unsigned long long>(HostRoutines.gameById),
++        static_cast<unsigned long long>(HostRoutines.clientUnit));
++    Context->LogInfo(message);
++    if (HostRoutines.Ready()) return true;
++    Context->LogError("Auto Pickup: the host game or client routines were not found exactly once; walking pickup cannot resolve the sender.");
++    return false;
++}
+ #include "pickup_validation.inc"
+ auto ValidateRuntime() noexcept -> bool {
+-    bool valid = true;
+-    for (std::uint8_t opcode = FirstTriggerOpcode; opcode <= LastTriggerOpcode; ++opcode) {
+-        const auto expected = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Base + TriggerHandlerRvas[opcode]));
+-        valid = Context->CheckExpectedBytes(ServerPacketTableRva + opcode * sizeof(std::uintptr_t), &expected, sizeof(expected)) && valid;
+-    }
++    bool valid = ValidateCommandPath();
+     valid = Context->CheckExpectedBytes(GetUnitRoomRva, GetUnitRoomExpected.data(), static_cast<std::uint32_t>(GetUnitRoomExpected.size())) && valid;
+     valid = Context->CheckExpectedBytes(GetRoomNeighboursRva, GetRoomNeighboursExpected.data(), static_cast<std::uint32_t>(GetRoomNeighboursExpected.size())) && valid;
+     valid = Context->CheckExpectedBytes(GetRoomFirstUnitRva, GetRoomFirstUnitExpected.data(), static_cast<std::uint32_t>(GetRoomFirstUnitExpected.size())) && valid;
+@@ -278,9 +312,10 @@ void ResolveRuntime() noexcept {
+     GetWalkingPlayer = At<GetWalkingPlayerFn>(Reimagined::EmbeddedTeleportPickup::GetServerUnitRva);
+ }
+ auto InstallMutations() noexcept -> bool {
++    if (Network) return CommandWrap::WrapRange(Context, Network, FirstTriggerOpcode, LastTriggerOpcode, WalkingCommand, WalkingWrappers);
+     const auto replacement = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&HookTrigger));
+     for (std::uint8_t opcode = FirstTriggerOpcode; opcode <= LastTriggerOpcode; ++opcode) {
+-        const auto expected = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Base + TriggerHandlerRvas[opcode]));
++        const auto expected = Reimagined::ClientCommandSlots::Expect(Base, ServerPacketTableRva, opcode, TriggerHandlerRvas[opcode]).slot;
+         OriginalTriggers[opcode] = reinterpret_cast<TriggerFn>(static_cast<std::uintptr_t>(expected));
+         if (!Context->PatchWriteU64(ServerPacketTableRva + opcode * sizeof(std::uintptr_t), &expected, sizeof(expected), replacement)) return false;
+     }
+@@ -308,6 +343,7 @@ void ResetRuntime() noexcept {
+     Reimagined::EmbeddedTeleportPickup::Stop(); EmbeddedTeleportReady = false; StandaloneTeleport = false;
+     { std::lock_guard lock(ScanApiMutex); ScanApiReady = false; }
+     StopRetryLifecycle(); ResetItemRetries();
++    CommandWrap::UnwrapAll(Context, Network, WalkingWrappers); Network = nullptr; HostRoutines = {};
+     OriginalTriggers.fill(nullptr);
+     { std::unique_lock lock(SettingsMutex); Settings = {}; }
+     GetUnitRoom = nullptr; GetRoomNeighbours = nullptr; GetRoomFirstUnit = nullptr; GetNextUnit = nullptr;
+@@ -349,7 +385,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context)
+         else {
+             ResolveRuntime(); if (!PotionRouting::Activate() || !InstallMutations()) { Reimagined::EmbeddedTeleportPickup::Stop(); EmbeddedTeleportReady = false; StopRetryLifecycle(); PotionRouting::Stop(); return false; }
+             { std::lock_guard lock(ScanApiMutex); ScanApiReady = true; }
+-            context->LogInfo("Auto Pickup 3.0.2 active; normal stacking and placement, built-in post-cast or standalone delegation.");
++            context->LogInfo("Auto Pickup 3.0.2+v141.4 active; normal stacking and placement, built-in post-cast or standalone delegation.");
+         }
+     }
+     if (!context->RegisterConsoleCommand("auto-pickup", Status, "Show item selection pickup counters.")) context->LogWarn("AutoPickupAnything: status command unavailable.");
+diff --git a/base/plugins/auto-pickup/src/post_cast/engine.hpp b/src/plugins/auto-pickup/src/post_cast/engine.hpp
+index 7aae767..bd5e6c6 100644
+--- a/base/plugins/auto-pickup/src/post_cast/engine.hpp
++++ b/src/plugins/auto-pickup/src/post_cast/engine.hpp
+@@ -11,6 +11,9 @@
+ #include "compatibility.hpp"
+ #include "pickup_bridge.hpp"
+ #include "action_hooks.hpp"
++#include "../client_command_slots.hpp"
++#include "../stat_service.hpp"
++#include "../client_command_wrapper.hpp"
+ #include <array>
+ #include <atomic>
+ #include <climits>
+@@ -32,6 +35,11 @@ const D2RL::PluginContext* Context{};
+ std::uint8_t* Base{};
+ Config Settings{};
+ std::array<TriggerFn, LastTriggerOpcode + 1> OriginalTriggers{};
++namespace CommandWrap = RuffnecKk::AutoPickup::CommandWrap;
++// D2RLoader 1.4.x: cast commands arrive through NetworkService wrappers (#1127).
++const CommandWrap::NetworkService* Network{};
++CommandWrap::HostRoutines HostRoutines{};
++std::array<CommandWrap::Handle, LastTriggerOpcode - FirstTriggerOpcode + 1> CastWrappers{};
+ GetUnitRoomFn GetUnitRoom{};
+ GetServerUnitFn GetServerUnit{};
+ GetRoomNeighboursFn GetRoomNeighbours{};
+@@ -46,6 +54,7 @@ using ReadGoldWalletFn = bool(*)(void*, GoldWallet&) noexcept;
+ GoldLimitFn GetInventoryGoldLimit{};
+ ReadGoldWalletFn ReadGoldWallet{};
+ RuffnecKk::NativeStatCompat::Adapter NativeStats;
++const RuffnecKk::AutoPickup::Stats::StatService* StatReader{};
+ GoldRetryGuard GoldRetries;
+ std::mutex GoldRetryMutex;
+ const D2RL::ThreadServiceV1* Threads{};
+@@ -72,7 +81,15 @@ void TraceProgress(const char* stage, std::uint64_t count) noexcept {
+     Context->LogInfo(message);
+ }
+ auto ReadNativeGoldWallet(void* player, GoldWallet& wallet) noexcept -> bool {
+-    if (!GetInventoryGoldLimit || !NativeStats.IsBound(RuffnecKk::NativeStatCompat::Helper::GetUnitStat)) return false;
++    if (!GetInventoryGoldLimit) return false;
++    if (StatReader) {
++        std::int32_t carried{};
++        const auto result = StatReader->readUnitStat(Context, player, 14, 0, RuffnecKk::AutoPickup::Stats::ValueKind::Effective, &carried);
++        if (result != RuffnecKk::AutoPickup::Stats::Result::Success) return false;
++        wallet = {carried, GetInventoryGoldLimit(player)};
++        return wallet.Valid();
++    }
++    if (!NativeStats.IsBound(RuffnecKk::NativeStatCompat::Helper::GetUnitStat)) return false;
+     wallet = {NativeStats.GetUnitStat(player, 14, 0), GetInventoryGoldLimit(player)};
+     return wallet.Valid();
+ }
+@@ -141,8 +158,9 @@ void ScanGold(void* player, std::uint64_t now = GetTickCount64()) noexcept {
+         const auto scan = Metrics.goldScans.fetch_add(1, std::memory_order_relaxed) + 1;
+         if (Context && Settings.diagnosticsEnabled && (scan <= 8 || scan % 100 == 0 || picked)) {
+             char message[256]{};
+-            std::snprintf(message, sizeof(message), "TeleportPickup: gold scan=%llu; rooms=%u; seen=%u; near=%u; blocked=%u; selected=%s; picked=%s.",
+-                static_cast<unsigned long long>(scan), count, goldSeen, withinRange, blocked, best ? "true" : "false", picked ? "true" : "false");
++            std::snprintf(message, sizeof(message), "TeleportPickup: gold scan=%llu; rooms=%u; seen=%u; near=%u; blocked=%u; selected=%s; picked=%s; carried=%d; limit=%u.",
++                static_cast<unsigned long long>(scan), count, goldSeen, withinRange, blocked, best ? "true" : "false", picked ? "true" : "false",
++                wallet.carried, wallet.limit);
+             Context->LogInfo(message);
+         }
+     } __except (EXCEPTION_EXECUTE_HANDLER) {
+@@ -171,6 +189,39 @@ auto __fastcall HookTrigger(void* game, void* player, void* packet, std::int32_t
+     if (Settings.enabled && !Settings.validateOnly) ScheduleFollowUp(game, player);
+     return result;
+ }
++// The same trigger through the loader's wrapper chain: run the command first,
++// then follow up for the sender, resolved from its client id on the host game.
++auto __cdecl CastCommand(const D2RL::PluginContext* context, const CommandWrap::Request* request, void*) noexcept -> CommandWrap::Outcome {
++    if (!request || request->structSize < CommandWrap::RequestRequiredSize || !request->callNext) return CommandWrap::Outcome::PassThrough;
++    std::lock_guard settingsLock(SettingsMutex);
++    request->callNext(request);
++    if (context != Context || !ActionHooks::IsCast(static_cast<std::uint8_t>(request->opcode))) return CommandWrap::Outcome::PassThrough;
++    TraceProgress("cast action received", Metrics.casts.fetch_add(1, std::memory_order_relaxed) + 1);
++    const auto sender = CommandWrap::ResolveSender(Base, HostRoutines, request->clientId);
++    if (!sender.player) {
++        const auto count = Metrics.actorRejected.fetch_add(1, std::memory_order_relaxed) + 1;
++        char stage[160]{};
++        std::snprintf(stage, sizeof(stage), "cast sender not resolved (miss=%u clientId=0x%X game=%s clients=%u firstClientId=0x%X)",
++            static_cast<unsigned>(sender.miss), request->clientId, sender.game ? "found" : "none", sender.clients, sender.firstClientId);
++        TraceProgress(stage, count);
++        return CommandWrap::Outcome::PassThrough;
++    }
++    if (Settings.enabled && !Settings.validateOnly) ScheduleFollowUp(sender.game, sender.player);
++    return CommandWrap::Outcome::PassThrough;
++}
++auto ValidateCommandPath() noexcept -> bool {
++    Network = CommandWrap::QueryNetwork(Context);
++    if (!Network) {
++        bool valid = true;
++        for (std::uint8_t opcode = FirstTriggerOpcode; opcode <= LastTriggerOpcode; ++opcode)
++            valid = ClientCommandSlots::Check(Context, Base, ServerPacketTableRva, opcode, TriggerHandlerRvas[opcode]) && valid;
++        return valid;
++    }
++    HostRoutines = CommandWrap::CachedHostRoutines(Base);
++    if (HostRoutines.Ready()) { Context->LogInfo("TeleportPickup: cast trigger=client-command wrapper."); return true; }
++    Context->LogError("TeleportPickup: the host game or client routines were not found exactly once; nothing was wrapped.");
++    return false;
++}
+ 
+ #include "pickup_validation.inc"
+ 
+@@ -179,13 +230,32 @@ auto ValidateGoldWalletReaders() noexcept -> bool {
+ 
+     // Admit the complete cap routine except its multiplier immediate. The
+     // original function supplies the active game/mod limit without changing it.
+-    if (!Context->CheckExpectedBytes(GetInventoryGoldLimitRva, GetInventoryGoldLimitPrefix.data(),
+-            static_cast<std::uint32_t>(GetInventoryGoldLimitPrefix.size()))
++    // pd2rX core-rules rewrites the first 6 bytes to `mov eax, 5000000; ret`
++    // (pd2rX plugin/core-rules/skill/gold_cap.cpp); the rest stays stock (#1127).
++    auto prefix = GetInventoryGoldLimitPrefix;
++    if (GetInventoryGoldLimitRva + prefix.size() <= ClientCommandSlots::ImageSize(Base)
++        && std::memcmp(Base + GetInventoryGoldLimitRva, Pd2rxGoldCapEntry.data(), Pd2rxGoldCapEntry.size()) == 0) {
++        std::memcpy(prefix.data(), Pd2rxGoldCapEntry.data(), Pd2rxGoldCapEntry.size());
++        Context->LogInfo("TeleportPickup: gold-cap routine carries the pd2rX flat cap.");
++    }
++    if (!Context->CheckExpectedBytes(GetInventoryGoldLimitRva, prefix.data(),
++            static_cast<std::uint32_t>(prefix.size()))
+         || !Context->CheckExpectedBytes(GetInventoryGoldLimitRva + GoldLimitSuffixOffset, GetInventoryGoldLimitSuffix.data(),
+             static_cast<std::uint32_t>(GetInventoryGoldLimitSuffix.size()))) {
+         Context->LogError("TeleportPickup: gold-cap routine fingerprint mismatch; nothing was patched.");
+         return false;
+     }
++    // D2RLoader 1.4.x: read carried gold through the loader's StatService
++    // (#715, #1127). The cap routine's reader is then the loader's own relay.
++    StatReader = nullptr;
++    const void* statService{};
++    if (Context->QueryService(RuffnecKk::AutoPickup::Stats::StatServiceId, RuffnecKk::AutoPickup::Stats::StatServiceAbiVersion, &statService)
++            == D2RL::ServiceQueryResult::Success
++        && RuffnecKk::AutoPickup::Stats::HasReadUnitStat(static_cast<const RuffnecKk::AutoPickup::Stats::StatService*>(statService))) {
++        StatReader = static_cast<const RuffnecKk::AutoPickup::Stats::StatService*>(statService);
++        Context->LogInfo("TeleportPickup: gold reader=StatService.");
++        return true;
++    }
+     // Also validates the reader called by the cap routine itself, including
+     // D2RCore's known replacement. Unknown detours cannot be called safely.
+     if (!NativeStats.BindCurrentProcess(reinterpret_cast<std::uintptr_t>(Base),
+@@ -198,11 +268,7 @@ auto ValidateGoldWalletReaders() noexcept -> bool {
+ }
+ 
+ auto ValidateRuntime() noexcept -> bool {
+-    bool valid = true;
+-    for (std::uint8_t opcode = FirstTriggerOpcode; opcode <= LastTriggerOpcode; ++opcode) {
+-        const auto expected = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Base + TriggerHandlerRvas[opcode]));
+-        valid = Context->CheckExpectedBytes(ServerPacketTableRva + opcode * sizeof(std::uintptr_t), &expected, sizeof(expected)) && valid;
+-    }
++    bool valid = ValidateCommandPath();
+     valid = Context->CheckExpectedBytes(GetUnitRoomRva, GetUnitRoomExpected.data(), static_cast<std::uint32_t>(GetUnitRoomExpected.size())) && valid;
+     valid = Context->CheckExpectedBytes(GetServerUnitRva, GetServerUnitExpected.data(), static_cast<std::uint32_t>(GetServerUnitExpected.size())) && valid;
+     valid = Context->CheckExpectedBytes(GetRoomNeighboursRva, GetRoomNeighboursExpected.data(), static_cast<std::uint32_t>(GetRoomNeighboursExpected.size())) && valid;
+@@ -223,15 +289,16 @@ void ResolveRuntime() noexcept {
+     UnitType = At<UnitIntFn>(UnitTypeRva); UnitId = At<UnitIntFn>(UnitIdRva); UnitMode = At<UnitIntFn>(UnitModeRva);
+     UnitDistance = At<UnitPairFn>(UnitDistanceRva); UnitCollision = At<CollisionFn>(UnitCollisionRva);
+     Pickup = At<PickupFn>(PickupRva); GetItemCode = At<GetItemCodeFn>(GetItemCodeRva);
+-    if (NativeStats.IsBound(RuffnecKk::NativeStatCompat::Helper::GetUnitStat)) {
++    if (StatReader || NativeStats.IsBound(RuffnecKk::NativeStatCompat::Helper::GetUnitStat)) {
+         GetInventoryGoldLimit = At<GoldLimitFn>(GetInventoryGoldLimitRva);
+         ReadGoldWallet = ReadNativeGoldWallet;
+     }
+ }
+ auto InstallMutations() noexcept -> bool {
++    if (Network) return CommandWrap::WrapRange(Context, Network, FirstTriggerOpcode, LastTriggerOpcode, CastCommand, CastWrappers);
+     const auto replacement = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(&HookTrigger));
+     for (std::uint8_t opcode = FirstTriggerOpcode; opcode <= LastTriggerOpcode; ++opcode) {
+-        const auto expected = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(Base + TriggerHandlerRvas[opcode]));
++        const auto expected = ClientCommandSlots::Expect(Base, ServerPacketTableRva, opcode, TriggerHandlerRvas[opcode]).slot;
+         OriginalTriggers[opcode] = reinterpret_cast<TriggerFn>(static_cast<std::uintptr_t>(expected));
+         if (!Context->PatchWriteU64(ServerPacketTableRva + opcode * sizeof(std::uintptr_t), &expected, sizeof(expected), replacement)) return false;
+     }
+@@ -255,7 +322,8 @@ auto Status(D2R::Game::Client*, const D2RL::ConsoleCommandContext* command, void
+     command->plugin->WriteConsoleMessage(message); return D2RL::ConsoleCommandResult::Handled;
+ }
+ void ResetRuntime() noexcept {
+-    StopFollowUps(); ResetGoldRetries(); NativeStats.Reset(); OriginalTriggers.fill(nullptr);
++    CommandWrap::UnwrapAll(Context, Network, CastWrappers); Network = nullptr; HostRoutines = {};
++    StopFollowUps(); ResetGoldRetries(); NativeStats.Reset(); StatReader = nullptr; OriginalTriggers.fill(nullptr);
+     GetUnitRoom = nullptr; GetServerUnit = nullptr; GetRoomNeighbours = nullptr; GetRoomFirstUnit = nullptr; GetNextUnit = nullptr;
+     UnitType = nullptr; UnitId = nullptr; UnitMode = nullptr; UnitDistance = nullptr;
+     UnitCollision = nullptr; Pickup = nullptr; GetItemCode = nullptr;
+diff --git a/base/plugins/auto-pickup/src/post_cast/native.hpp b/src/plugins/auto-pickup/src/post_cast/native.hpp
+index 39369e1..e41e25e 100644
+--- a/base/plugins/auto-pickup/src/post_cast/native.hpp
++++ b/src/plugins/auto-pickup/src/post_cast/native.hpp
+@@ -24,6 +24,8 @@ constexpr auto GetInventoryGoldLimitSuffix = std::to_array<std::uint8_t>({
+     0x48, 0x83, 0xC4, 0x28, 0xC3,
+ });
+ constexpr std::uintptr_t GoldLimitSuffixOffset = 22;
++// pd2rX core-rules: `mov eax, 5000000; ret` over `sub rsp,0x28; xor r8d,r8d`.
++constexpr auto Pd2rxGoldCapEntry = std::to_array<std::uint8_t>({0xB8, 0x40, 0x4B, 0x4C, 0x00, 0xC3});
+ constexpr std::uintptr_t GetInventoryRva = 0x34A360;
+ constexpr std::uintptr_t ResolveOccupancyGridRva = 0x38B070;
+ constexpr std::uintptr_t GetBeltTypeRva = 0x349720;
+diff --git a/src/plugins/auto-pickup/src/stat_service.hpp b/src/plugins/auto-pickup/src/stat_service.hpp
+new file mode 100644
+index 0000000..6c23874
+--- /dev/null
++++ b/src/plugins/auto-pickup/src/stat_service.hpp
+@@ -0,0 +1,44 @@
++#pragma once
++// D2RLoader 1.4.x StatService (ServiceId 24, service ABI 1), declared with the
++// exact layout of D2RLoader/PluginSDK v0.4.0 include/D2RLPlugin/stats.h, as in
++// PlayerX #715. The plugin keeps its vendored SDK and queries the service
++// through PluginContext::QueryService.
++#include <D2RLPlugin/api.h>
++#include <cstddef>
++#include <cstdint>
++#include <type_traits>
++
++namespace RuffnecKk::AutoPickup::Stats {
++inline constexpr auto StatServiceId = static_cast<D2RL::ServiceId>(24);
++inline constexpr std::uint32_t StatServiceAbiVersion = 1;
++
++enum class Result : std::uint32_t {
++    Success = 0, InvalidArgument = 1, Unsupported = 2, Unavailable = 3,
++    NotFound = 4, OwnerInactive = 5, OwnerMismatch = 6, CallbackFault = 7,
++};
++enum class ValueKind : std::uint32_t { Base = 0, Effective = 1, Native = 2 };
++
++using ReadUnitStatFn = Result(__cdecl*)(const D2RL::PluginContext* context, void* unit, std::uint32_t statId,
++    std::uint32_t layer, ValueKind kind, std::int32_t* value) noexcept;
++
++struct StatService {
++    std::uint32_t serviceSize;
++    std::uint32_t serviceVersion;
++    void* registerStatRule;
++    void* unregisterStatRule;
++    ReadUnitStatFn readUnitStat;
++    void* refreshUnitStat;
++    void* setUnitStat;
++};
++static_assert(std::is_standard_layout_v<StatService>);
++static_assert(sizeof(StatService) == 48);
++static_assert(offsetof(StatService, readUnitStat) == 24);
++
++inline constexpr std::uint32_t ReadUnitStatFieldEnd =
++    static_cast<std::uint32_t>(offsetof(StatService, readUnitStat) + sizeof(ReadUnitStatFn));
++
++inline auto HasReadUnitStat(const StatService* service) noexcept -> bool {
++    return service != nullptr && service->serviceVersion == StatServiceAbiVersion
++        && service->serviceSize >= ReadUnitStatFieldEnd && service->readUnitStat != nullptr;
++}
++}
+diff --git a/src/plugins/auto-pickup/tests/client_command_slots_tests.cpp b/src/plugins/auto-pickup/tests/client_command_slots_tests.cpp
+new file mode 100644
+index 0000000..d8d460c
+--- /dev/null
++++ b/src/plugins/auto-pickup/tests/client_command_slots_tests.cpp
+@@ -0,0 +1,82 @@
++#include "client_command_slots.hpp"
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <vector>
++
++namespace {
++int Failures{};
++void Check(bool ok, const char* what) {
++    if (!ok) { std::fprintf(stderr, "FAILED: %s\n", what); ++Failures; }
++}
++constexpr std::uintptr_t Table = 0x1D2A790;
++constexpr std::uintptr_t LegacyMove = 0x4AC050;
++constexpr std::uintptr_t LegacyCast = 0x4ACE80;
++
++struct Image {
++    std::vector<std::uint8_t> bytes;
++    explicit Image(std::size_t size) : bytes(size, 0) {
++        IMAGE_DOS_HEADER dos{}; dos.e_magic = IMAGE_DOS_SIGNATURE; dos.e_lfanew = 0x80;
++        std::memcpy(bytes.data(), &dos, sizeof(dos));
++        IMAGE_NT_HEADERS64 nt{}; nt.Signature = IMAGE_NT_SIGNATURE;
++        nt.OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC; nt.OptionalHeader.SizeOfImage = static_cast<DWORD>(size);
++        std::memcpy(bytes.data() + 0x80, &nt, sizeof(nt));
++    }
++    auto base() noexcept -> std::uint8_t* { return bytes.data(); }
++    void slot(std::uint8_t opcode, std::uintptr_t rva) {
++        const auto value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(base() + rva));
++        std::memcpy(base() + Table + opcode * 8, &value, 8);
++    }
++};
++
++// Records every admission request and answers it from the image.
++struct FakeContext {
++    Image* image{};
++    mutable std::map<std::uintptr_t, std::uint32_t> checked;
++    auto CheckExpectedBytes(std::uintptr_t rva, const void* expected, std::uint32_t size) const noexcept -> bool {
++        checked[rva] = size;
++        return rva + size <= image->bytes.size() && std::memcmp(image->base() + rva, expected, size) == 0;
++    }
++};
++}
++
++int main() {
++    using namespace Reimagined::ClientCommandSlots;
++    Image image(0x3E40000);
++    FakeContext context{&image};
++
++    // Reimagined 3.2/3.3: the slot holds the game handler; only the slot is checked.
++    image.slot(0x01, LegacyMove);
++    auto legacy = Expect(image.base(), Table, 0x01, LegacyMove);
++    Check(!legacy.loader141 && legacy.slot == reinterpret_cast<std::uintptr_t>(image.base() + LegacyMove), "legacy slot selects the game handler");
++    Check(Reimagined::ClientCommandSlots::Check(&context, image.base(), Table, 0x01, LegacyMove), "legacy slot is admitted");
++    Check(context.checked.size() == 1 && context.checked.count(Table + 8), "legacy admission checks the slot only");
++
++    // pd2rX on D2RLoader 1.4.1: the slot holds the .maho stub, whose bytes are checked too.
++    image.slot(0x05, Loader141Stub(0x05));
++    const auto stub = Loader141StubBytes(0x05);
++    std::memcpy(image.base() + Loader141Stub(0x05), stub.data(), stub.size());
++    context.checked.clear();
++    auto relay = Expect(image.base(), Table, 0x05, LegacyCast);
++    Check(relay.loader141 && relay.stubRva == 0x3E2C670, "1.4.1 slot selects the relay stub");
++    Check(Reimagined::ClientCommandSlots::Check(&context, image.base(), Table, 0x05, LegacyCast), "1.4.1 slot and stub are admitted");
++    Check(context.checked.size() == 2 && context.checked.count(0x3E2C670) && context.checked[0x3E2C670] == 6, "1.4.1 admission checks the stub");
++
++    // A changed stub refuses admission.
++    image.base()[Loader141Stub(0x05) + 2] ^= 0x01;
++    Check(!Reimagined::ClientCommandSlots::Check(&context, image.base(), Table, 0x05, LegacyCast), "a changed 1.4.1 stub is refused");
++
++    // An unknown slot value, such as another plugin's detour, is refused.
++    image.slot(0x02, 0x123456);
++    Check(!Reimagined::ClientCommandSlots::Check(&context, image.base(), Table, 0x02, 0x4ACE20), "an unknown slot value is refused");
++
++    // A fixture image smaller than the table never reads past its end.
++    Image small(0x350000);
++    const auto bounded = Expect(small.base(), Table, 0x01, LegacyMove);
++    Check(!bounded.loader141, "a small image keeps the legacy expectation without reading the table");
++
++    if (Failures) return EXIT_FAILURE;
++    std::puts("client command slot tests passed");
++    return EXIT_SUCCESS;
++}
+diff --git a/src/plugins/auto-pickup/tests/client_command_wrapper_tests.cpp b/src/plugins/auto-pickup/tests/client_command_wrapper_tests.cpp
+new file mode 100644
+index 0000000..d1aa6fa
+--- /dev/null
++++ b/src/plugins/auto-pickup/tests/client_command_wrapper_tests.cpp
+@@ -0,0 +1,117 @@
++#include "client_command_wrapper.hpp"
++#include <cstdio>
++#include <cstring>
++#include <vector>
++
++namespace {
++namespace Wrap = RuffnecKk::AutoPickup::CommandWrap;
++int Failures{};
++void Check(bool ok, const char* what) {
++    if (!ok) { std::fprintf(stderr, "FAILED: %s\n", what); ++Failures; }
++}
++
++template<std::size_t N>
++void Put(std::vector<std::uint8_t>& bytes, std::size_t at, const std::int16_t (&pattern)[N], std::uint8_t fill) {
++    for (std::size_t i = 0; i < N; ++i) bytes[at + i] = pattern[i] < 0 ? fill : static_cast<std::uint8_t>(pattern[i]);
++}
++
++constexpr std::size_t TextRva = 0x1000, TextSize = 0x4000;
++auto MakeImage() -> std::vector<std::uint8_t> {
++    std::vector<std::uint8_t> bytes(TextRva + TextSize, 0xCC);
++    IMAGE_DOS_HEADER dos{}; dos.e_magic = IMAGE_DOS_SIGNATURE; dos.e_lfanew = 0x80;
++    std::memcpy(bytes.data(), &dos, sizeof(dos));
++    IMAGE_NT_HEADERS64 nt{}; nt.Signature = IMAGE_NT_SIGNATURE; nt.FileHeader.NumberOfSections = 2;
++    nt.FileHeader.SizeOfOptionalHeader = sizeof(IMAGE_OPTIONAL_HEADER64);
++    nt.OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
++    std::memcpy(bytes.data() + 0x80, &nt, sizeof(nt));
++    IMAGE_SECTION_HEADER sections[2]{};
++    std::memcpy(sections[0].Name, ".rdata", 6); sections[0].VirtualAddress = 0x400; sections[0].Misc.VirtualSize = 0x100;
++    std::memcpy(sections[1].Name, ".text", 5); sections[1].VirtualAddress = TextRva; sections[1].Misc.VirtualSize = TextSize;
++    std::memcpy(bytes.data() + 0x80 + sizeof(nt), sections, sizeof(sections));
++    return bytes;
++}
++
++void FindUniqueRules() {
++    const std::int16_t pattern[] = {0x48, Wrap::W, 0x05};
++    const std::uint8_t one[] = {0x00, 0x48, 0x99, 0x05, 0x00};
++    Check(Wrap::FindUnique(one, sizeof(one), pattern, 3) == 1, "one wildcard match is found");
++    const std::uint8_t two[] = {0x48, 0x01, 0x05, 0x48, 0x02, 0x05};
++    Check(Wrap::FindUnique(two, sizeof(two), pattern, 3) == SIZE_MAX, "two matches are refused");
++    const std::uint8_t none[] = {0x48, 0x01, 0x06};
++    Check(Wrap::FindUnique(none, sizeof(none), pattern, 3) == SIZE_MAX, "no match is refused");
++    Check(Wrap::FindUnique(one, 2, pattern, 3) == SIZE_MAX, "a buffer shorter than the pattern is refused");
++}
++
++void HostRoutinesFromText() {
++    auto image = MakeImage();
++    Put(image, TextRva + 0x100, Wrap::GameKeyPattern, 0x11);
++    Put(image, TextRva + 0x200, Wrap::GameByIdPattern, 0x22);
++    Put(image, TextRva + 0x300, Wrap::ClientUnitPattern, 0x33);
++    auto found = Wrap::FindHostRoutines(image.data());
++    Check(found.Ready(), "all three routines are found");
++    Check(found.gameKey == TextRva + 0x100 && found.gameById == TextRva + 0x200 && found.clientUnit == TextRva + 0x300,
++        "routines are reported as image RVAs");
++    Put(image, TextRva + 0x800, Wrap::ClientUnitPattern, 0x44);
++    found = Wrap::FindHostRoutines(image.data());
++    Check(!found.Ready() && found.clientUnit == 0 && found.gameKey != 0, "a second ClientUnit copy is refused");
++    Put(image, 0x400, Wrap::GameKeyPattern, 0x55);
++    Check(Wrap::FindHostRoutines(image.data()).gameKey == TextRva + 0x100, "bytes outside .text are not searched");
++    image[0] = 0;
++    Check(!Wrap::FindHostRoutines(image.data()).Ready(), "an image without a DOS header is refused");
++}
++
++void ResolveSenderRefusals() {
++    const Wrap::HostRoutines none{};
++    std::uint8_t base[16]{};
++    Check(!Wrap::ResolveSender(base, none, 1).player, "unresolved routines resolve no sender");
++    Check(Wrap::ResolveSender(base, none, 0).miss == Wrap::SenderMiss::NoRoutines, "unresolved routines report why");
++    const Wrap::HostRoutines ready{1, 2, 3};
++    Check(!Wrap::ResolveSender(base, ready, Wrap::InvalidClientId).player, "an unknown sender resolves no sender");
++    Check(Wrap::ResolveSender(base, ready, Wrap::InvalidClientId).miss == Wrap::SenderMiss::InvalidClientId, "an unknown sender reports why");
++}
++
++int Wrapped{}, Unwrapped{}, FailAt{};
++auto __cdecl FakeWrap(const D2RL::PluginContext*, const Wrap::Registration* registration, Wrap::Handle* handle) noexcept -> Wrap::Result {
++    if (!registration || registration->structSize != sizeof(Wrap::Registration) || !registration->callback) return Wrap::Result::InvalidArgument;
++    if (++Wrapped == FailAt) return Wrap::Result::Unavailable;
++    *handle = 0x100 + registration->opcode;
++    return Wrap::Result::Success;
++}
++auto __cdecl FakeUnwrap(const D2RL::PluginContext*, Wrap::Handle) noexcept -> Wrap::Result { ++Unwrapped; return Wrap::Result::Success; }
++auto __cdecl Callback(const D2RL::PluginContext*, const Wrap::Request*, void*) noexcept -> Wrap::Outcome { return Wrap::Outcome::PassThrough; }
++
++void ServiceAndRegistration() {
++    Wrap::NetworkService service{};
++    service.serviceSize = sizeof(service); service.serviceVersion = Wrap::NetworkServiceAbiVersion;
++    service.wrapClientCommand = FakeWrap; service.unwrapClientCommand = FakeUnwrap;
++    Check(Wrap::HasClientCommandWrappers(&service), "a 0.4.0 table offers wrappers");
++    auto shortTable = service; shortTable.serviceSize = 64;
++    Check(!Wrap::HasClientCommandWrappers(&shortTable), "a first V1 table (no command wrappers) is refused");
++    auto otherVersion = service; otherVersion.serviceVersion = 2;
++    Check(!Wrap::HasClientCommandWrappers(&otherVersion), "another service ABI is refused");
++
++    const auto* context = reinterpret_cast<const D2RL::PluginContext*>(&service);
++    std::array<Wrap::Handle, 4> handles{};
++    Wrapped = Unwrapped = 0; FailAt = 0;
++    Check(Wrap::WrapRange(context, &service, 0x01, 0x04, Callback, handles), "four walking opcodes are wrapped");
++    Check(handles[0] == 0x101 && handles[3] == 0x104, "each opcode keeps its own handle");
++    Wrap::UnwrapAll(context, &service, handles);
++    Check(Unwrapped == 4 && handles[0] == 0 && handles[3] == 0, "unwrap releases every handle");
++
++    Wrapped = Unwrapped = 0; FailAt = 3;
++    Check(!Wrap::WrapRange(context, &service, 0x01, 0x04, Callback, handles), "a refused opcode fails the range");
++    Check(Unwrapped == 2 && handles[0] == 0 && handles[1] == 0, "a failed range unwraps what it wrapped");
++    std::array<Wrap::Handle, 2> small{};
++    Check(!Wrap::WrapRange(context, &service, 0x01, 0x04, Callback, small), "a range larger than its handle array is refused");
++}
++}
++
++int main() {
++    FindUniqueRules();
++    HostRoutinesFromText();
++    ResolveSenderRefusals();
++    ServiceAndRegistration();
++    if (Failures) return 1;
++    std::puts("client command wrapper tests passed");
++    return 0;
++}
