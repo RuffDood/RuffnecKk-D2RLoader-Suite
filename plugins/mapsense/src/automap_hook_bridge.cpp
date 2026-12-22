@@ -3,6 +3,7 @@
 #include "pyre_r5_automap_witness.hpp"
 #include "pyre_r6_automap_witness.hpp"
 #include "pyre_r27_automap_witness.hpp"
+#include "pyre_140_automap_witness.hpp"
 #include "celestial_automap_witness.hpp"
 #include "celestial_182_automap_witness.hpp"
 #include "pd2r_loot_filter_automap_witness.hpp"
@@ -29,6 +30,8 @@ constexpr std::array AutomapHookProfiles{
     AutomapHookProfile{AutomapOwner::Pyre, 0x1AF90, 0x170240, PyreR6CallbackWitness},
     AutomapHookProfile{AutomapOwner::Pyre, PyreR27CallbackRva, PyreR27OriginalSlotRva,
         PyreR27CallbackWitness},
+    AutomapHookProfile{AutomapOwner::Pyre, Pyre140CallbackRva, Pyre140OriginalSlotRva,
+        Pyre140CallbackWitness},
     AutomapHookProfile{AutomapOwner::Celestial, CelestialAutomapCallbackRva,
         CelestialAutomapOriginalSlotRva, CelestialCallbackWitness},
     AutomapHookProfile{AutomapOwner::Celestial, Celestial182AutomapCallbackRva,

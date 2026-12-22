@@ -231,6 +231,11 @@ GetUnitByIdAndTypeFn GetUnitByIdAndType{};
 ProjectClientToAutomapFn ProjectClientToAutomap{};
 RenderAutomapUnitFn OriginalRenderAutomapUnit{};
 const D2RL::PluginContext* DiagnosticContext{};
+// The automap pass check line: logged once, on the first local-player pass after the hook is
+// installed, naming who owns the game hook (BRODIABLO/Diablo#1161).
+std::atomic<const D2RL::PluginContext*> PassCheckContext{};
+const char* PassCheckOwner = "native";
+std::atomic_flag PassCheckLogged{};
 
 std::atomic_bool Active{};
 // The monster scan's own game code (game_patterns.h feature "monsters") was found; the automap
@@ -1356,6 +1361,13 @@ void __fastcall ObserveAutomapUnitAfterNative(void* unit, void* automapContext) 
     if (player == nullptr) return;
     NativeNavigationLocalPlayerPasses.fetch_add(
         1U, std::memory_order_relaxed);
+    if (const auto* const checkContext = PassCheckContext.load(std::memory_order_acquire);
+            checkContext != nullptr && !PassCheckLogged.test_and_set(std::memory_order_acq_rel)) {
+        char line[160]{};
+        std::snprintf(line, sizeof(line),
+            "MapSense check: automap-pass local-player=1 hook-owner=%s.", PassCheckOwner);
+        checkContext->LogInfo(line);
+    }
     if (!IsObservedLocalPlayerAlive(player)) {
         NativeNavigationDeadPlayerPasses.fetch_add(
             1U, std::memory_order_relaxed);
@@ -1611,6 +1623,10 @@ auto InitializeNativeAutomapMarker(
     // may still use the wrapper while D2RLoader restores the hook.
     UnitStatAdapter = candidateUnitStatAdapter;
     MonstersAvailable.store(monsters, std::memory_order_release);
+    PassCheckOwner = hookRoute.slot == nullptr ? "native"
+        : hookRoute.owner == Detail::AutomapOwner::Pyre ? "pyre-lootfilter"
+        : "celestialrayone.loot-filter";
+    PassCheckContext.store(context, std::memory_order_release);
     Active.store(true, std::memory_order_release);
     return true;
 }
@@ -1620,6 +1636,7 @@ void ShutdownNativeAutomapMarker() noexcept {
     CollectionEnabled.store(false, std::memory_order_release);
     ImmunityCollectionEnabled.store(false, std::memory_order_release);
     Active.store(false, std::memory_order_release);
+    PassCheckContext.store(nullptr, std::memory_order_release);
     Detail::RestoreAutomapHookRoute();
     ShutdownNativeAutomapMissile();
     LevelObservedCallback.store(nullptr, std::memory_order_release);

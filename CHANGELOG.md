@@ -42,6 +42,10 @@ Checked live on pd2rX with D2RLoader 1.4.1, Normal, player floor 2: PlayerX
 loaded and Blood Moor monsters got pd2rX's +70% life. Other mods, persistence
 and multiplayer remain unqualified on this build.
 
+## MapSense 2.3.1 - Unreleased
+
+- Shares the minimap with Pyre Loot Filter 1.4.0+rev.0 when Pyre loads first. Both draw on the automap: Pyre keeps its item icons and MapSense its map.
+
 ## MapSense 2.3.0 - Unreleased
 
 Thanks to [latedozer](https://github.com/latedozer), who did this update in
