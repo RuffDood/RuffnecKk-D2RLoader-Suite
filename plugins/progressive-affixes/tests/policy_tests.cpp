@@ -152,7 +152,7 @@ from_level_1 = [12.5, 37.5, 37.5, 12.5]
     Check(Throws(advanced + "[unknown]\n"));
     Check(Throws(advanced + "[[rare.categories]]\nname = \"late\"\nitem_types = [\"ring\"]\ncounts = [3]\n" + appended));
 
-    // An advanced file with the legacy [plugin] diagnostics key, then the [diagnostics] table D2RLoader appended.
+    // The legacy [plugin] diagnostics key, then the [diagnostics] table D2RLoader appended, in either format.
     const auto legacyAdvanced = [](const std::string& legacyValue) {
         return "[plugin]\nenabled = true\ndiagnostics = " + legacyValue + R"toml(
 [[rare.categories]]
@@ -174,6 +174,15 @@ weights = [0, 0, 0, 1]
     Check(Parse(diagnosticsOff + legacyAdvanced("true")).diagnostics);
     Check(!Parse(legacyAdvanced("true")).ignoredDiagnosticsTable);
     Check(!mixed.ignoredDiagnosticsTable);
+    const auto legacySimple = Parse("[plugin]\nenabled = true\ndiagnostics = true\n" + appended + diagnosticsOff);
+    Check(legacySimple.diagnostics);
+    Check(legacySimple.ignoredDiagnosticsTable);
+    Check(legacySimple.ignoredSimpleTables.empty());
+    Check(legacySimple.magic.size() == 4 && legacySimple.rare.size() == 2 && legacySimple.crafted.size() == 1);
+    Check(!Parse("[plugin]\nenabled = true\ndiagnostics = false\n" + appended + diagnosticsOn).diagnostics);
+    Check(Throws("[plugin]\nenabled = true\ndiagnostics = true\n" + appended + diagnosticsOff + diagnosticsOff));
+    Check(Throws("[plugin]\nenabled = true\ndiagnostics = true\ndiagnostics = true\n" + appended + diagnosticsOff));
+    Check(Throws("[plugin]\nenabled = true\ndiagnostics = true\n" + appended + "[diagnostics]\nenabled = 0\n"));
     Check(Throws(legacyAdvanced("true") + diagnosticsOff + diagnosticsOff));
     Check(Throws(advanced + diagnosticsOff));
     Check(Throws(legacyAdvanced("true\ndiagnostics = true") + diagnosticsOff));
@@ -190,13 +199,14 @@ enabled = true
 )toml");
     Check(!diagnostics.enabled);
     Check(diagnostics.diagnostics);
-    Check(Throws(R"toml(
+    const auto legacyDisabled = Parse(R"toml(
 [plugin]
 enabled = false
 diagnostics = false
 [diagnostics]
 enabled = true
-)toml"));
+)toml");
+    Check(!legacyDisabled.enabled && !legacyDisabled.diagnostics && legacyDisabled.ignoredDiagnosticsTable);
 
     const auto disabled = Parse("[plugin]\nenabled = false\n");
     Check(!disabled.enabled);

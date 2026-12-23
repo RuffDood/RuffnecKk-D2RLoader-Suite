@@ -62,7 +62,7 @@ struct Config {
     std::vector<WeightedCategory> crafted;
     // Simple-format tables dropped because the same file also has advanced category tables.
     std::vector<std::string> ignoredSimpleTables;
-    // [diagnostics] enabled dropped because the same advanced file also has the legacy [plugin] diagnostics key.
+    // [diagnostics] enabled dropped because the same file also has the legacy [plugin] diagnostics key.
     bool ignoredDiagnosticsTable{};
 };
 
@@ -662,12 +662,9 @@ private:
     }
 
     void ResolveDiagnostics() {
-        // D2RLoader 1.4.2 also appends [diagnostics] to an advanced file that has only the legacy
-        // [plugin] diagnostics key. The key the user wrote wins.
-        if (legacyDiagnostics_ && tableDiagnostics_) {
-            if (!advancedSeen_) throw std::invalid_argument("duplicate diagnostics setting");
-            config_.ignoredDiagnosticsTable = true;
-        }
+        // D2RLoader 1.4.2 also appends [diagnostics] to a file that has only the legacy [plugin] diagnostics key.
+        // The key the user wrote wins.
+        config_.ignoredDiagnosticsTable = legacyDiagnostics_ && tableDiagnostics_;
         config_.diagnostics = legacyDiagnostics_.value_or(tableDiagnostics_.value_or(false));
     }
 
