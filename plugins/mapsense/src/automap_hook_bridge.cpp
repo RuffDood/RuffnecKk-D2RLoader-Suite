@@ -166,10 +166,9 @@ auto QualifyAutomapHookRoute(const D2RL::PluginContext* context,
     const auto entry = context->exeBase + AutomapEntryRva;
     if (!Region(entry, expected.size(), true)) return reject("MapSense ESRDIAG1: automap-route stage=entry-not-executable.");
     if (Matches(entry, expected)) return true;
-    const D2RL::DiagnosticsServiceV1* diagnostics{};
-    if (context->QueryService(D2RL::ServiceId::Diagnostics,
-            D2RL::DiagnosticsServiceV1Version, &diagnostics) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasDiagnosticsServiceV1Field(diagnostics, D2RL::DiagnosticsServiceV1RequiredSize)
+    const D2RL::DiagnosticsService* diagnostics{};
+    if (context->QueryService(&diagnostics) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasDiagnosticsServiceField(diagnostics, D2RL::DiagnosticsServiceRequiredSize)
         || diagnostics->queryHookStatus == nullptr) return reject("MapSense ESRDIAG1: automap-route stage=diagnostics-service-unavailable.");
     D2RL::Diagnostics::HookQuery query{
         .structSize = D2RL::Diagnostics::HookQuerySize, .rva = AutomapEntryRva,

@@ -31,41 +31,15 @@ inline constexpr std::size_t ClientUnitHashLookupDisplacedBytes = 7U;
 // too. As for any game function MapSense only calls (game_function_entry.hpp), the 7-byte entry is
 // the original bytes or a jump to executable code; everything after it must be the game's code.
 
-// SDK 0.4.0 (D2RLoader 1.4) extends Diagnostics service version 1 with
-// enumerateModificationRanges at offset 16. The in-repo SDK v3 header predates it, so the field is
-// declared here with the 0.4.0 layout and used only when the loader's service is large enough.
-namespace DiagnosticsV4 {
-inline constexpr auto BufferTooSmall = static_cast<D2RL::Diagnostics::Result>(5);
-enum class CallThroughState : std::uint32_t { Unknown = 0, No = 1, Yes = 2 };
-struct ModificationRange {
-    std::uint32_t structSize;
-    std::uint32_t flags;
-    std::uint64_t rva;
-    std::uint32_t size;
-    D2RL::Diagnostics::ModificationState state;
-    D2RL::Diagnostics::ModificationKind kind;
-    CallThroughState callThrough;
-    char ownerPluginId[64];
-};
-using EnumerateModificationRangesFn = D2RL::Diagnostics::Result(__cdecl*)(
-    const D2RL::PluginContext* context, const D2RL::Diagnostics::HookQuery* query,
-    ModificationRange* ranges, std::uint32_t capacity, std::uint32_t* count) noexcept;
-struct Service {
-    std::uint32_t serviceSize;
-    std::uint32_t serviceVersion;
-    D2RL::Diagnostics::QueryHookStatusFn queryHookStatus;
-    EnumerateModificationRangesFn enumerateModificationRanges;
-};
-static_assert(sizeof(ModificationRange) == 96);
-static_assert(offsetof(Service, enumerateModificationRanges) == 16 && sizeof(Service) == 24);
-} // namespace DiagnosticsV4
-
 [[nodiscard]] constexpr auto ModificationKindName(D2RL::Diagnostics::ModificationKind kind) noexcept
         -> const char* {
     switch (kind) {
     case D2RL::Diagnostics::ModificationKind::BytePatch: return "byte patch";
     case D2RL::Diagnostics::ModificationKind::InlineHook: return "inline hook";
     case D2RL::Diagnostics::ModificationKind::Multiple: return "several";
+    case D2RL::Diagnostics::ModificationKind::SiteHook: return "site hook";
+    case D2RL::Diagnostics::ModificationKind::LoaderPatch: return "loader patch";
+    case D2RL::Diagnostics::ModificationKind::LoaderReplacement: return "loader replacement";
     case D2RL::Diagnostics::ModificationKind::Unknown: break;
     }
     return "unknown";
@@ -77,12 +51,10 @@ template <std::size_t Size>
 inline void LogClientUnitHashLookupOwner(
         const D2RL::PluginContext* context,
         const std::array<std::uint8_t, Size>& original) noexcept {
-    const DiagnosticsV4::Service* diagnostics{};
-    if (context->QueryService(D2RL::ServiceId::Diagnostics, D2RL::DiagnosticsServiceV1Version,
-            &diagnostics) != D2RL::ServiceQueryResult::Success
-        || diagnostics == nullptr
-        || diagnostics->serviceVersion != D2RL::DiagnosticsServiceV1Version
-        || diagnostics->serviceSize < sizeof(DiagnosticsV4::Service)
+    const D2RL::DiagnosticsService* diagnostics{};
+    if (context->QueryService(&diagnostics) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasDiagnosticsServiceField(
+            diagnostics, D2RL::DiagnosticsServiceEnumerateModificationRangesFieldEnd)
         || diagnostics->enumerateModificationRanges == nullptr) {
         context->LogInfo(
             "MapSense: client unit lookup 0x09F270 has a jump at its entry (owner not reported by this D2RLoader); accepted.");
@@ -96,13 +68,13 @@ inline void LogClientUnitHashLookupOwner(
         .expectedSize = static_cast<std::uint32_t>(ClientUnitHashLookupDisplacedBytes),
         .reserved = 0U,
     };
-    std::array<DiagnosticsV4::ModificationRange, 4U> ranges{};
-    for (auto& range : ranges) range.structSize = sizeof(DiagnosticsV4::ModificationRange);
+    std::array<D2RL::Diagnostics::ModificationRange, 4U> ranges{};
+    for (auto& range : ranges) range.structSize = sizeof(D2RL::Diagnostics::ModificationRange);
     std::uint32_t count{};
     const auto result = diagnostics->enumerateModificationRanges(
         context, &query, ranges.data(), static_cast<std::uint32_t>(ranges.size()), &count);
     if ((result != D2RL::Diagnostics::Result::Success
-            && result != DiagnosticsV4::BufferTooSmall)
+            && result != D2RL::Diagnostics::Result::BufferTooSmall)
         || count == 0U) {
         context->LogInfo(
             "MapSense: client unit lookup 0x09F270 has a jump at its entry (no modification range reported); accepted.");
@@ -119,14 +91,16 @@ inline void LogClientUnitHashLookupOwner(
             "MapSense: client unit lookup 0x09F270 entry: %s, %s at +0x%llX (%u bytes), owner %.*s, call-through %s; accepted.",
             range.state == D2RL::Diagnostics::ModificationState::Tracked ? "tracked"
                 : range.state == D2RL::Diagnostics::ModificationState::Untracked ? "untracked"
+                : range.state == D2RL::Diagnostics::ModificationState::ReplacedByLoader ? "replaced by the loader"
+                : range.state == D2RL::Diagnostics::ModificationState::ChangedByLoader ? "changed by the loader"
                 : "unchanged",
             ModificationKindName(range.kind),
             static_cast<unsigned long long>(range.rva),
             range.size,
             owner.empty() ? 9 : static_cast<int>(owner.size()),
             owner.empty() ? "D2RLoader" : owner.data(),
-            range.callThrough == DiagnosticsV4::CallThroughState::Yes ? "yes"
-                : range.callThrough == DiagnosticsV4::CallThroughState::No ? "no" : "unknown");
+            range.callThrough == D2RL::Diagnostics::CallThroughState::Yes ? "yes"
+                : range.callThrough == D2RL::Diagnostics::CallThroughState::No ? "no" : "unknown");
         context->LogInfo(message);
     }
 }

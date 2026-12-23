@@ -42,6 +42,12 @@ Checked live on pd2rX with D2RLoader 1.4.1, Normal, player floor 2: PlayerX
 loaded and Blood Moor monsters got pd2rX's +70% life. Other mods, persistence
 and multiplayer remain unqualified on this build.
 
+## MapSense 2.3.1 - Unreleased
+
+- The map-seed picker works on D2RLoader 1.4.2. The loader now sends the map-seed hook through its own code, which MapSense did not recognize.
+- Built with PluginSDK 0.6.0. The localization service is asked for version 2 only.
+- Removed the unused check of the gold pickup code, which D2RLoader 1.4.2 replaces.
+
 ## MapSense 2.3.0 - Unreleased
 
 Thanks to [latedozer](https://github.com/latedozer), who did this update in

@@ -57,6 +57,22 @@ The retained upstream files and their SHA-256 values are listed in
 `third_party/PluginSDK-v5/UPSTREAM-SHA256.txt`. The adjacent `CMakeLists.txt`
 is a RuffnecKk integration adapter.
 
+## D2RLoader PluginSDK v0.6.0
+
+MapSense 2.3.1 uses the header surface promoted with D2RLoader 1.4.2 (plugin
+ABI 5), from the official
+[D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK):
+
+- tag: `v0.6.0`;
+- commit: `9345b9508b2448189fc41c97d7c31cbce07a0311`;
+- license: MIT, copyright 2026 D2RLoader contributors;
+- retained paths: `third_party/PluginSDK-v0.6.0/include/D2RLPlugin/` and
+  `third_party/PluginSDK-v0.6.0/LICENSE`.
+
+The retained upstream files and their SHA-256 values are listed in
+`third_party/PluginSDK-v0.6.0/UPSTREAM-SHA256.txt`. The adjacent
+`CMakeLists.txt` is a RuffnecKk integration adapter.
+
 ## D2R Damage Numbers and D2RHUD-2.4 / Floating Damage
 
 The original player-facing project and feature design is

@@ -18,6 +18,8 @@ namespace {
 constexpr std::size_t Initializer = 0x326E89;
 constexpr std::size_t InitializerHook = 0x326E9E;
 constexpr std::size_t Relay = 0x100;
+// A relay MapSense does not know: the loader's relay code is its own and changes between versions.
+constexpr std::array<unsigned char, 4> RelayCode{0xF3, 0x0F, 0x1E, 0xFA};
 constexpr auto InitialConfig = R"toml(config_version = 1
 selected_seed = "Legacy"
 [[seeds]]
@@ -51,9 +53,7 @@ auto __cdecl InstallHook(const D2RL::PluginContext* context,
             - static_cast<std::int32_t>(InitializerHook + 5);
         std::memcpy(site + 1, &displacement, sizeof(displacement));
         auto* relay = reinterpret_cast<unsigned char*>(context->exeBase + Relay);
-        constexpr unsigned char indirectJump[]{0xFF, 0x25, 0, 0, 0, 0};
-        std::memcpy(relay, indirectJump, sizeof(indirectJump));
-        std::memcpy(relay + sizeof(indirectJump), &hook->target, sizeof(hook->target));
+        std::memcpy(relay, RelayCode.data(), RelayCode.size());
     }
     return true;
 }
@@ -93,17 +93,13 @@ bool Run(const std::filesystem::path& config) {
                 0x4210CB, 0x532443, 0x532B74, 0x48AADB, InitializerHook}
             && MapSeedSelector::OwnsSeedInitializer(context.exeBase)
             && Settings::ReadFile(legacy) == InitialConfig,
-            "The integrated picker must recognize its initializer and preserve the legacy config.")) {
+            "The integrated picker must accept the loader's own relay code and preserve the legacy config.")) {
         return false;
     }
     image[InitializerHook + 1] ^= 1;
     if (!Check(!MapSeedSelector::OwnsSeedInitializer(context.exeBase),
             "A later change to the integrated hook must invalidate the atlas witness.")) return false;
     image[InitializerHook + 1] ^= 1;
-    image[Relay + 6] ^= 1;
-    if (!Check(!MapSeedSelector::OwnsSeedInitializer(context.exeBase),
-            "A relay redirected away from MapSense must invalidate the atlas witness.")) return false;
-    image[Relay + 6] ^= 1;
 
     if (!Check(gMapSeedOverrideActive == 0, "The override must default to inactive.")) return false;
     MapSeedSelector::SetOfflineFlowActive(true);

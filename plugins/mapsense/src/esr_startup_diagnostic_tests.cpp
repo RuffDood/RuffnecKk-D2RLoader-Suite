@@ -16,7 +16,7 @@ int main() {
     std::array<std::uint8_t, 4> bytes{0x90,0xCC,0x11,0x22};
     constexpr std::array<std::uint8_t, 4> expected{0x90,0x90,0x11,0x22};
     D2RL::PluginContext context{};
-    context.contextSize = sizeof(context); context.apiVersion = D2RL_PLUGIN_API_VERSION;
+    context.contextSize = sizeof(context); context.abiVersion = D2RL_PLUGIN_ABI_VERSION;
     context.api = &api; context.exeBase = reinterpret_cast<std::uintptr_t>(bytes.data());
     CHECK(RuffnecKk::MapSense::Detail::DiagnosticWitness(&context, "fixture", 0, expected));
     CHECK(Logs.find("admission=PASS") != std::string::npos);

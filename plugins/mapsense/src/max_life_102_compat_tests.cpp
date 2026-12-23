@@ -51,7 +51,7 @@ int wmain(int argc, wchar_t** argv) {
     Relative(original + 4, core + 0x3D8BD0); Absolute(original + 9, entry + 9);
     Absolute(page, dll + 0x1040);
     entry[0] = 0xE9; Relative(entry, page); std::memset(entry + 5, 0x90, 4);
-    D2RL::PluginContext context{.contextSize=D2RL::PluginContextSize,.apiVersion=D2RL_PLUGIN_API_VERSION,.exeBase=0x140000000};
+    D2RL::PluginContext context{.contextSize=D2RL::PluginContextSize,.abiVersion=D2RL_PLUGIN_ABI_VERSION,.exeBase=0x140000000};
     Put(dll + 0xB600, page); Put(dll + 0xB3E8, original); Put(dll + 0xB050, entry);
     Put(dll + 0xB428, &context); dll[0xB048]=1; std::memcpy(dll + 0xB058, entry, 9);
     const auto bytes = std::as_bytes(std::span(expected));
@@ -68,7 +68,7 @@ int wmain(int argc, wchar_t** argv) {
     for (auto* site : sites) {
         const auto old = *site; Change(site, static_cast<std::uint8_t>(old ^ 1)); CHECK(validate() == 0); Change(site, old); CHECK(validate() == 9);
     }
-    D2RL::PluginContext foreign{.contextSize=D2RL::PluginContextSize,.apiVersion=D2RL_PLUGIN_API_VERSION,.exeBase=0x150000000};
+    D2RL::PluginContext foreign{.contextSize=D2RL::PluginContextSize,.abiVersion=D2RL_PLUGIN_ABI_VERSION,.exeBase=0x150000000};
     Put(dll+0xB428,&foreign); CHECK(validate()==0); Put(dll+0xB428,&context);
     DWORD old{}, ignored{}; CHECK(VirtualProtect(page,0x1000,PAGE_READWRITE,&old)); CHECK(validate()==0);
     CHECK(VirtualProtect(page,0x1000,old,&ignored)); CHECK(validate()==9);

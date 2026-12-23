@@ -80,6 +80,17 @@ target_link_libraries(
         D2RLPluginV5::D2RLPluginV5
 )
 
+add_library(RuffnecKkSuiteCommonV060 INTERFACE)
+add_library(RuffnecKk::CommonV060 ALIAS RuffnecKkSuiteCommonV060)
+target_include_directories(RuffnecKkSuiteCommonV060 INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(
+    RuffnecKkSuiteCommonV060
+    INTERFACE
+        RuffnecKk::BuildPolicy
+        D2RLPluginV060::D2RLPluginV060
+        RuffnecKk::SehCall
+)
+
 # Structured exception guard (include/RuffnecKk/seh_call.hpp). The one __try lives in a C file
 # built with real asynchronous SEH: cl on MSVC; on mingw, clang for the msvc target with
 # -fasync-exceptions (clang's mingw target compiles __try without catching faults).

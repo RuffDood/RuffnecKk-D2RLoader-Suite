@@ -228,12 +228,12 @@ expand_direction = "below"
 )toml";
 
 const D2RL::PluginContext* Context{};
-const D2RL::ThreadServiceV1* ThreadService{};
-const D2RL::ResourceServiceV1* ResourceService{};
-const D2RL::PanelServiceV1* PanelService{};
-const D2RL::SharedEventServiceV1* SharedEventService{};
+const D2RL::ThreadService* ThreadService{};
+const D2RL::ResourceService* ResourceService{};
+const D2RL::PanelService* PanelService{};
+const D2RL::SharedEventService* SharedEventService{};
 const MapSeedSelector::ExtendedWidgetService* WidgetService{};
-const D2RL::LifecycleServiceV1* LifecycleService{};
+const D2RL::LifecycleService* LifecycleService{};
 
 D2RL::Resources::RegistrationHandle LayoutHandle{D2RL::Resources::InvalidHandle};
 D2RL::Resources::RegistrationHandle OptionsLayoutHandle{D2RL::Resources::InvalidHandle};
@@ -2437,28 +2437,25 @@ void __cdecl OnGameplayEvent(const D2RL::PluginContext* context,
 }
 
 auto QueryServices(const D2RL::PluginContext* context) noexcept -> bool {
-    if (context->QueryService(D2RL::ServiceId::Thread,
-            D2RL::ThreadServiceV1Version, &ThreadService)
+    if (context->QueryService(&ThreadService)
             != D2RL::ServiceQueryResult::Success
-            || !D2RL::HasThreadServiceV1Field(ThreadService,
-                D2RL::ThreadServiceV1RequiredSize)
+            || !D2RL::HasThreadServiceField(ThreadService,
+                D2RL::ThreadServiceRequiredSize)
             || ThreadService->runOnUiThread == nullptr) {
         return false;
     }
-    if (context->QueryService(D2RL::ServiceId::Resource,
-            D2RL::ResourceServiceV1Version, &ResourceService)
+    if (context->QueryService(&ResourceService)
             != D2RL::ServiceQueryResult::Success
-            || !D2RL::HasResourceServiceV1Field(ResourceService,
-                D2RL::ResourceServiceV1RequiredSize)
+            || !D2RL::HasResourceServiceField(ResourceService,
+                D2RL::ResourceServiceRequiredSize)
             || ResourceService->registerResource == nullptr
             || ResourceService->unregisterResource == nullptr) {
         return false;
     }
-    if (context->QueryService(D2RL::ServiceId::Panel,
-            D2RL::PanelServiceV1Version, &PanelService)
+    if (context->QueryService(&PanelService)
             != D2RL::ServiceQueryResult::Success
-            || !D2RL::HasPanelServiceV1Field(PanelService,
-                D2RL::PanelServiceV1RequiredSize)
+            || !D2RL::HasPanelServiceField(PanelService,
+                D2RL::PanelServiceRequiredSize)
             || PanelService->registerPanel == nullptr
             || PanelService->unregisterPanel == nullptr
             || PanelService->getPanelInfo == nullptr
@@ -2466,17 +2463,15 @@ auto QueryServices(const D2RL::PluginContext* context) noexcept -> bool {
             || PanelService->closePanel == nullptr) {
         return false;
     }
-    if (context->QueryService(D2RL::ServiceId::SharedEvent,
-            D2RL::SharedEventServiceV1Version, &SharedEventService)
+    if (context->QueryService(&SharedEventService)
             != D2RL::ServiceQueryResult::Success
-            || !D2RL::HasSharedEventServiceV1Field(SharedEventService,
-                D2RL::SharedEventServiceV1RequiredSize)
+            || !D2RL::HasSharedEventServiceField(SharedEventService,
+                D2RL::SharedEventServiceRequiredSize)
             || SharedEventService->registerUiMessageListener == nullptr
             || SharedEventService->unregisterUiMessageListener == nullptr) {
         return false;
     }
-    if (context->QueryService(D2RL::ServiceId::Widget,
-            D2RL::WidgetServiceV1Version, &WidgetService)
+    if (context->QueryService(&WidgetService)
             != D2RL::ServiceQueryResult::Success) {
         context->LogWarn("MapSeedSelector: the native widget service is unavailable.");
         return false;
@@ -2513,11 +2508,10 @@ auto QueryServices(const D2RL::PluginContext* context) noexcept -> bool {
             "MapSeedSelector: using the composed D2R dropdown (plugin-owned artwork) instead of the native dropdown widget (widget service size=%u, version=%u).",
             WidgetService->serviceSize, WidgetService->serviceVersion);
     }
-    if (context->QueryService(D2RL::ServiceId::Lifecycle,
-            D2RL::LifecycleServiceV1Version, &LifecycleService)
+    if (context->QueryService(&LifecycleService)
             != D2RL::ServiceQueryResult::Success
-            || !D2RL::HasLifecycleServiceV1Field(LifecycleService,
-                D2RL::LifecycleServiceV1RequiredSize)
+            || !D2RL::HasLifecycleServiceField(LifecycleService,
+                D2RL::LifecycleServiceRequiredSize)
             || LifecycleService->registerDataTablesLoadedListener == nullptr
             || LifecycleService->unregisterDataTablesLoadedListener == nullptr
             || LifecycleService->registerGameplayEventListener == nullptr
@@ -3627,7 +3621,7 @@ void __cdecl OnDataTablesLoaded(const D2RL::PluginContext* context,
 auto MapSeedSelector::StartPicker(
         const D2RL::PluginContext* context) noexcept -> bool {
     if (!D2RL::HasContext(context)
-            || context->apiVersion != D2RL_PLUGIN_API_VERSION) {
+            || context->abiVersion != D2RL_PLUGIN_ABI_VERSION) {
         return false;
     }
     if (GetModuleHandleW(L"d2rl-map-seed-selector.dll") != nullptr) {

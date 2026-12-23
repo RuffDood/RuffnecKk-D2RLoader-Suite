@@ -51,7 +51,9 @@
 #pragma once
 
 #include <D2RLPlugin/api.h>
-#include "plugin_communication_v1.hpp"
+#if !defined(D2RL_PLUGIN_ABI_VERSION)
+#include "plugin_communication_v1.hpp" // PluginSDK v0.5.0 (ABI 5) and later declare it themselves.
+#endif
 #include <cstdint>
 
 namespace PluginMenu {
@@ -94,6 +96,12 @@ struct Service {
 	uint64_t (__cdecl* registerInterface)(const D2RL::PluginContext* caller, const InterfaceInfo* info) noexcept;
 };
 
+#if defined(D2RL_PLUGIN_ABI_VERSION)
+using LifecycleService = D2RL::LifecycleService;
+#else
+using LifecycleService = D2RL::LifecycleServiceV1;
+#endif
+
 class Connection {
   public:
 	bool Start(const D2RL::PluginContext* context, const char* schemaToml, GetFn get, SetFn set, void* user) noexcept {
@@ -133,14 +141,23 @@ class Connection {
 		Stop();
 		context_ = context;
 		tried_ = false;
+#if defined(D2RL_PLUGIN_ABI_VERSION)
+		if (!context || context->QueryService(&comm_) != D2RL::ServiceQueryResult::Success
+#else
 		if (!context || context->QueryService(static_cast<D2RL::ServiceId>(21), 1, &comm_) != D2RL::ServiceQueryResult::Success
+#endif
 		    || !D2RL::HasPluginCommunicationServiceField(comm_, D2RL::PluginCommunicationServiceRequiredSize)) {
 			comm_ = nullptr;
 			return false;
 		}
         if (TryRegister()) return true;
-		const D2RL::LifecycleServiceV1* lifecycle = nullptr;
-		if (context->QueryService(D2RL::ServiceId::Lifecycle, 1, &lifecycle) == D2RL::ServiceQueryResult::Success && D2RL::HasLifecycleServiceV1Field(lifecycle, D2RL::LifecycleServiceV1RequiredSize) && lifecycle->registerDataTablesLoadedListener && lifecycle->unregisterDataTablesLoadedListener) {
+		const LifecycleService* lifecycle = nullptr;
+#if defined(D2RL_PLUGIN_ABI_VERSION)
+		const bool found = context->QueryService(&lifecycle) == D2RL::ServiceQueryResult::Success && D2RL::HasLifecycleServiceField(lifecycle, D2RL::LifecycleServiceRequiredSize);
+#else
+		const bool found = context->QueryService(D2RL::ServiceId::Lifecycle, 1, &lifecycle) == D2RL::ServiceQueryResult::Success && D2RL::HasLifecycleServiceV1Field(lifecycle, D2RL::LifecycleServiceV1RequiredSize);
+#endif
+		if (found && lifecycle->registerDataTablesLoadedListener && lifecycle->unregisterDataTablesLoadedListener) {
 			const D2RL::Lifecycle::DataTablesLoadedListener listener { sizeof(D2RL::Lifecycle::DataTablesLoadedListener), 0, &Connection::AfterLoad, this };
 			lifecycle_ = lifecycle;
 			(void)lifecycle->registerDataTablesLoadedListener(context, &listener, &listener_);
@@ -178,7 +195,7 @@ class Connection {
 	ClientInfo                                       info_ {};
 	InterfaceInfo                                    interface_ {};
 	uint64_t                                         handle_ {};
-	const D2RL::LifecycleServiceV1* lifecycle_ {};
+	const LifecycleService* lifecycle_ {};
     D2RL::Lifecycle::ListenerHandle listener_ {};
 	bool                                             tried_ {};
 };

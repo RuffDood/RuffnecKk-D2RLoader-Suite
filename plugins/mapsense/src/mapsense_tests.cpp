@@ -256,7 +256,11 @@ auto __cdecl FakeCatalogGetStringByKey(
     if (key == nullptr || requiredSize == nullptr) {
         return D2RL::Localization::Result::InvalidArgument;
     }
-    const auto found = CatalogTranslations.find(key);
+    // Service version 2 knows the game's strings only under the d2r: namespace.
+    const std::string_view requested{key};
+    const auto found = requested.starts_with("d2r:")
+        ? CatalogTranslations.find(std::string(requested.substr(4U)))
+        : CatalogTranslations.end();
     if (!EchoCatalogLocalizationKeys
         && found == CatalogTranslations.end()) {
         *requiredSize = 0U;
@@ -294,9 +298,9 @@ auto __cdecl FakeCatalogGetStringById(
     return D2RL::Localization::Result::NotFound;
 }
 
-const D2RL::LocalizationServiceV1 FakeCatalogLocalizationService{
-    .serviceSize = D2RL::LocalizationServiceV1Size,
-    .serviceVersion = D2RL::LocalizationServiceV1Version,
+const D2RL::LocalizationService FakeCatalogLocalizationService{
+    .serviceSize = D2RL::LocalizationServiceSize,
+    .serviceVersion = D2RL::LocalizationService::AbiVersion,
     .getStringById = FakeCatalogGetStringById,
     .getStringByKey = FakeCatalogGetStringByKey,
 };
@@ -311,7 +315,7 @@ auto __cdecl FakeCatalogQueryService(
     if (serviceId != D2RL::ServiceId::Localization) {
         return D2RL::ServiceQueryResult::UnknownService;
     }
-    if (serviceVersion != D2RL::LocalizationServiceV1Version) {
+    if (serviceVersion != D2RL::LocalizationService::AbiVersion) {
         return D2RL::ServiceQueryResult::UnsupportedVersion;
     }
     *service = &FakeCatalogLocalizationService;

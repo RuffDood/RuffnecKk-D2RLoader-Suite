@@ -669,15 +669,6 @@ auto InstallGameSeedIngressHook(
     return true;
 }
 
-auto SeedHookTargetsPicker(std::uintptr_t gameBase) noexcept -> bool {
-    using namespace RuffnecKk::LocalProviderCompat;
-    const Memory memory{Read};
-    const auto picker = reinterpret_cast<std::uintptr_t>(MapDrlgSeedInitializationHook);
-    std::uintptr_t target{};
-    return Relative(memory, gameBase + DrlgSeedInitializationRva(), 0xE9, target)
-        && (target == picker || Absolute(memory, target, picker));
-}
-
 // Fills the witness arrays from the canonical bytes and the game image. False (and the seed
 // picker stays off) when one of the five sites was not found (game_sites.cpp logged it).
 auto LoadSeedWitnesses() noexcept -> bool {
@@ -720,7 +711,10 @@ auto InstallSeedHook(const D2RL::PluginContext* context) noexcept -> bool {
     }
     constexpr auto hookEnd =
         DrlgSeedInitializationHookOffset + DrlgSeedInitializationOverwriteSize;
-    return SeedHookTargetsPicker(context->exeBase)
+    // The loader reported the hook as ours. Its jump may pass through a relay whose code is the
+    // loader's own and changes between versions (it did in 1.4.2), so only the site is checked:
+    // a jump stands there and the bytes around it are untouched.
+    return InstalledSeedWitness[DrlgSeedInitializationHookOffset] == 0xE9
         && std::equal(InstalledSeedWitness.begin(),
             InstalledSeedWitness.begin() + DrlgSeedInitializationHookOffset,
             DrlgSeedInitializationWitness.begin())
@@ -1132,7 +1126,6 @@ auto Initialize(const D2RL::PluginContext* context,
 
 auto OwnsSeedInitializer(std::uintptr_t gameBase) noexcept -> bool {
     return SeedHookAvailable.load(std::memory_order_acquire)
-        && SeedHookTargetsPicker(gameBase)
         && RuffnecKk::LocalProviderCompat::Equal(
             {RuffnecKk::LocalProviderCompat::Read},
             gameBase + DrlgSeedInitializationWitnessRva, InstalledSeedWitness);

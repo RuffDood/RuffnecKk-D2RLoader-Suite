@@ -47,21 +47,4 @@ inline bool Seed(Memory m,std::uintptr_t at,std::span<const std::uint8_t> native
  }
  return std::equal(live.begin(),live.end(),native.begin());
 }
-// at: the gold-move site where it was found (game_patterns.h MoveGoldWitness, known at
-// game+0x19329d); native: its bytes in this game image (MoveGoldNative with the call distance at
-// +47 taken from the image); original: where that call goes natively (MoveGoldOriginal, known at
-// game+0xfe3b0); game: the game's image base.
-inline bool Gold(Memory m,std::uintptr_t at,std::span<const std::uint8_t> native,std::uintptr_t original,
-  std::uintptr_t game,std::uintptr_t provider) noexcept {
- if(!at || !original || native.size()!=MoveGoldNative.size())return false;
- if(Equal(m,at,native))return true;
- if(!provider || !Equal(m,provider+GoldTextRva,GoldText))return false;
- std::array<std::uint8_t,MoveGoldNative.size()> live{};
- std::uintptr_t relay{},saved{},base{};
- if(!m.read(at,live.data(),live.size()) || !Relative(m,at+47,0xe8,relay)
-  || !Absolute(m,relay,provider+0x1450) || !Pointer(m,provider+0x74e8,saved)
-  || saved!=original || !Pointer(m,provider+0x74c0,base) || base!=game)return false;
- std::copy_n(native.begin()+47,5,live.begin()+47);
- return std::equal(live.begin(),live.end(),native.begin());
-}
 }

@@ -96,9 +96,9 @@ std::array ActionTokens{
 
 const D2RL::PluginContext* Context{};
 TxtModeSource StartupTxtMode{TxtModeSource::Unavailable};
-const D2RL::InputServiceV1* InputService{};
-const D2RL::LifecycleServiceV1* LifecycleService{};
-const D2RL::ThreadServiceV1* ThreadService{};
+const D2RL::InputService* InputService{};
+const D2RL::LifecycleService* LifecycleService{};
+const D2RL::ThreadService* ThreadService{};
 Config Settings{};
 enum class RevealMode { Off, Map, LabelsOnly };
 std::atomic<RevealMode> RevealPreference{RevealMode::Off};
@@ -3130,7 +3130,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         message,
         sizeof(message),
-            "RuffnecKk MapSense 2.3.0: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-hooks=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; presents=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; buckets=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
+            "RuffnecKk MapSense 2.3.1: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-hooks=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; presents=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; buckets=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
         IsRevealEngineActive() ? "true" : "false",
         IsExternalLabelProviderActive() ? "ready" : "unavailable",
         GameplayReady.load(std::memory_order_acquire) ? "ready" : "inactive",
@@ -6408,10 +6408,10 @@ namespace {
 
 constexpr D2RL::PluginInfo PluginInfo{
     .infoSize = D2RL::PluginInfoSize,
-    .apiVersion = D2RL_PLUGIN_API_VERSION,
+    .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-mapsense",
     .name = "RuffnecKk MapSense",
-    .version = "2.3.0",
+    .version = "2.3.1",
     .author = "RuffnecKk",
     .description = "Reveals maps, marks monsters, and draws navigation guidance.",
     .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -6428,7 +6428,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         const D2RL::PluginContext* context) noexcept -> bool {
     using namespace RuffnecKk::MapSense;
     if (!D2RL::HasContext(context)
-        || context->apiVersion != D2RL_PLUGIN_API_VERSION) {
+        || context->abiVersion != D2RL_PLUGIN_ABI_VERSION) {
         return false;
     }
     Context = context;
@@ -6524,24 +6524,18 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     const bool sFillLocationSuppressionAvailable =
         ValidateSFillLocationDiagnosticSuppression(context);
 
-    if (context->QueryService(
-            D2RL::ServiceId::Input,
-            D2RL::InputServiceV1Version,
-            &InputService) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasInputServiceV1Field(
-            InputService, D2RL::InputServiceV1RequiredSize)
+    if (context->QueryService(&InputService) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasInputServiceField(
+            InputService, D2RL::InputServiceRequiredSize)
         || InputService->registerAction == nullptr
         || InputService->unregisterAction == nullptr) {
         context->LogError(
             "MapSense: D2RLoader InputService v1 is unavailable.");
         return false;
     }
-    if (context->QueryService(
-            D2RL::ServiceId::Thread,
-            D2RL::ThreadServiceV1Version,
-            &ThreadService) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasThreadServiceV1Field(
-            ThreadService, D2RL::ThreadServiceV1RequiredSize)
+    if (context->QueryService(&ThreadService) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasThreadServiceField(
+            ThreadService, D2RL::ThreadServiceRequiredSize)
         || ThreadService->runOnUiThread == nullptr) {
         context->LogError(
             "MapSense: D2RLoader ThreadService v1 is unavailable.");
@@ -6558,12 +6552,9 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         ShutdownNavigationRefreshTimer();
         return false;
     }
-    if (context->QueryService(
-            D2RL::ServiceId::Lifecycle,
-            D2RL::LifecycleServiceV1Version,
-            &LifecycleService) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasLifecycleServiceV1Field(
-            LifecycleService, D2RL::LifecycleServiceV1RequiredSize)
+    if (context->QueryService(&LifecycleService) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasLifecycleServiceField(
+            LifecycleService, D2RL::LifecycleServiceRequiredSize)
         || LifecycleService->registerGameplayEventListener == nullptr
         || LifecycleService->unregisterGameplayEventListener == nullptr) {
         context->LogError(
@@ -6735,7 +6726,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     std::snprintf(
         loadedMessage,
         sizeof(loadedMessage),
-        "RuffnecKk MapSense 2.3.0 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
+        "RuffnecKk MapSense 2.3.1 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
         poiRuntimeAvailable ? "pending-localization" : "unavailable",
         externalLabelsAvailable ? "active" : "unavailable",
         markerAvailable ? "active" : "unavailable",
