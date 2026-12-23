@@ -14,7 +14,7 @@ converting line endings or ignoring binaries, so the committed bytes equal the r
 | `cast-triggers/` | Cast Triggers (D2RLoader 1.4.1 and 1.4.2) | 1.3.0 |
 | `floating-damage/` | Floating Damage (StatService, pd2rX default) | 1.5.6+v141.1 |
 | `ethereal-item-rules/` | Ethereal Item Rules | 1.0.3 |
-| `progressive-affixes/` | Progressive Affixes | 0.3.5 |
+| `progressive-affixes/` | Progressive Affixes (D2RLoader 1.4.2) | 0.3.6 |
 | `mapsense/` | MapSense with Drop Markers, Light Beams, Pop-up Text and the Pyre 1.4.0+rev.0 profile (DLL, Mapgen helper, config, notice) | Diablo #1173 build |
 | `mapsense-automap-sprites/` | MapSense Automap Sprites | fixture file |
 | `auto-pickup/` | Auto Pickup, source patches only: pd2rX carries the DLL itself | 3.0.2+v142.1 |
