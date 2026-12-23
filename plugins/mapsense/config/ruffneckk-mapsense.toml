@@ -2,7 +2,7 @@
 # Configure normal settings in the in-game MapSense menu.
 # Edit navigation.custom_levels.targets and navigation.routing.overrides manually.
 
-schema_version = 21
+schema_version = 23
 
 [general]
 # Master switch for every MapSense feature. The settings panel remains available.

@@ -51,6 +51,13 @@ Checked live on pd2rX with D2RLoader 1.4.1, Normal, player floor 2: PlayerX
 loaded and Blood Moor monsters got pd2rX's +70% life. Other mods, persistence
 and multiplayer remain unqualified on this build.
 
+## MapSense 2.4.0 - Unreleased
+
+- New: Drop Markers. Choose runes, misc items, uniques and set items, and MapSense announces their drops with a chat line, a pop-up and a light beam. It is off by default: turn on Enable Drop Markers in the MapSense menu.
+- Name items before identification, an option in Drop Markers, shows a unique or set item's own name instead of its rarity and base.
+- Works next to PD2R's loot filter on D2RLoader 1.4.2. MapSense follows the extra jumps that loader puts around the filter's automap hook; before, monster markers, map labels and Reveal Map turned off.
+- When preparing an act's map in advance fails, the log names that act.
+
 ## MapSense 2.3.1 - Unreleased
 
 - The map-seed picker works on D2RLoader 1.4.2. The loader now sends the map-seed hook through its own code, which MapSense did not recognize.

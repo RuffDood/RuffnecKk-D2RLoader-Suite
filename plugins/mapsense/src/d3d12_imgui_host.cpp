@@ -495,6 +495,9 @@ std::atomic<bool> TransientMinHookInstallFailureLogged{};
 std::atomic<bool> PermanentMinHookInstallFailureLogged{};
 std::atomic<bool> PermanentMinHookInstallFailure{};
 std::atomic<bool> MenuOpen{};
+// True while an ImGui text box (the Drop Markers search) owns the keyboard.
+// Published once per frame; the window subclass swallows key messages then.
+std::atomic<bool> TextInputActive{};
 // A pending warm request is consumed by the first Present that
 // passes the swap-chain checks; armed stays set so a ResizeBuffers reset rebuilds
 // the renderer on the next Present instead of on the next automap open.
@@ -1732,6 +1735,10 @@ auto CALLBACK HostWindowSubclassProc(
         // Never consume Tab and never feed it to ImGui. D2R remains the sole
         // owner of its native automap key, including key-up, system-key and
         // translated character messages.
+        // A focused text box takes every key, Tab included: the automap must
+        // not toggle while the player types in the search box.
+        if (MenuOpen.load(std::memory_order_acquire)
+            && TextInputActive.load(std::memory_order_acquire)) return 0;
         LogInfo(
             "MapSense diagnostic input: native Tab message bypassed ImGui and was forwarded to D2R.");
         return DefSubclassProc(window, message, wParam, lParam);
@@ -1829,6 +1836,21 @@ auto CALLBACK HostWindowSubclassProc(
     case WM_KILLFOCUS:
         CancelOwnedMouseButtons();
         FeedImGuiWin32Message(window, message, wParam, lParam);
+        break;
+    case WM_KEYDOWN:
+    case WM_KEYUP:
+    case WM_SYSKEYDOWN:
+    case WM_SYSKEYUP:
+    case WM_CHAR:
+    case WM_SYSCHAR:
+    case WM_UNICHAR:
+        // A focused ImGui text box takes every key; D2R's hotkeys must not
+        // fire. Tab already returned above. Esc and Enter deactivate the box
+        // inside ImGui, which clears the flag on the next frame.
+        if (MenuOpen.load(std::memory_order_acquire)) {
+            FeedImGuiWin32Message(window, message, wParam, lParam);
+            if (TextInputActive.load(std::memory_order_acquire)) return 0;
+        }
         break;
     default:
         // Keyboard and non-input messages remain D2R-owned. Feeding them to
@@ -3037,6 +3059,8 @@ auto RenderPanelFrame(
         LogMapSenseMenuScaleSelection(menuScale);
     }
     if (!open) bounds = {};
+    TextInputActive.store(
+        open && ImGui::GetIO().WantTextInput, std::memory_order_release);
     MenuOpen.store(open, std::memory_order_release);
     PublishPanelBounds(bounds);
     AwaitingFirstBounds.store(

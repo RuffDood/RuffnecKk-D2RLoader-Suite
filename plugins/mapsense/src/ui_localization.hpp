@@ -130,6 +130,32 @@ enum class UiTextId : std::uint16_t {
     ThemeHighContrast,
     AdaptModShortcuts,
     TownShortcutRoutes,
+    DropMarkers,
+    DropRune,
+    DropChatLine,
+    DropPopup,
+    DropNoRunes,
+    // A pattern with one "{item}" slot for the game's localized item name.
+    DropDroppedLine,
+    // Pillar column (#1172): header, its tooltip, and the two reasons it is
+    // greyed out.
+    DropPillar,
+    DropPillarTooltip,
+    DropPillarRoutineUnverified,
+    DropPillarLegacyGraphics,
+    // Items list (#1173): the first column, the search box hint, the All
+    // column, the rarity-and-base row names (one "{base}" slot each), and the
+    // empty search result.
+    DropItem,
+    DropSearchHint,
+    DropAll,
+    DropUniqueBase,
+    DropSetBase,
+    DropNoMatches,
+    // The "Name items before identification" switch (#1174) and its tooltip.
+    DropNameItems,
+    DropNameItemsTooltip,
+    DropEnabled,
     Count,
 };
 

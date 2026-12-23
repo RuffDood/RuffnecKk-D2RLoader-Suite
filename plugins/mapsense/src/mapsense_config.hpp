@@ -13,6 +13,7 @@
 #include <iomanip>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -25,7 +26,7 @@
 
 namespace RuffnecKk::MapSense {
 
-inline constexpr std::int64_t CurrentConfigSchemaVersion = 21;
+inline constexpr std::int64_t CurrentConfigSchemaVersion = 23;
 
 inline constexpr float MinimumMonsterMarkerSize = 3.0F;
 inline constexpr float MaximumMonsterMarkerSize = 40.0F;
@@ -465,6 +466,120 @@ struct MenuOptions {
     float positionY{0.04F};
 };
 
+// Drop Markers (#1170, #1171, #1172, #1173). `[drops]` maps an item key (the
+// item code, or "u:" or "s:" and the name of a unique or set item) to its Chat
+// line tick, `[drops.popup]` to its Pop-up tick and `[drops.pillar]` to its
+// Pillar tick. An absent code takes DropChatLineDefault; the choice is shared
+// by every character. Only codes the player has changed are stored.
+// `nameItems` is the "Name items before identification" switch (#1174), stored
+// as `name_items_before_identification` in `[drops]`: off by default, it
+// unfolds each unique and set base row into its specific items and names them
+// in lines and pop-ups. It changes no tick.
+// `enabled` is the master switch, off by default. Only the pd2rX builds wrote
+// schema 22, and they had no switch: such a file reads as on.
+struct DropsOptions {
+    bool enabled{};
+    bool nameItems{};
+    std::map<std::string, bool, std::less<>> chatLine{};
+    std::map<std::string, bool, std::less<>> popup{};
+    std::map<std::string, bool, std::less<>> pillar{};
+};
+
+// The `[drops]` key of DropsOptions::nameItems. It is longer than any item
+// code, so it never collides with a tick key.
+inline constexpr std::string_view DropNameItemsKey =
+    "name_items_before_identification";
+
+inline constexpr std::string_view DropEnabledKey = "enabled";
+
+// Standard rune codes r01..r33 are El..Zod; Pul (r21) to Zod (r33) default on.
+inline constexpr int FirstDefaultChatLineRune = 21;
+inline constexpr int LastRuneCode = 33;
+
+[[nodiscard]] constexpr auto DropChatLineDefault(
+        std::string_view code) noexcept -> bool {
+    if (code.size() != 3U || code[0] != 'r') return false;
+    if (code[1] < '0' || code[1] > '9' || code[2] < '0' || code[2] > '9') {
+        return false;
+    }
+    const auto number = (code[1] - '0') * 10 + (code[2] - '0');
+    return number >= FirstDefaultChatLineRune && number <= LastRuneCode;
+}
+
+[[nodiscard]] inline auto IsDropChatLineEnabled(
+        const DropsOptions& drops,
+        std::string_view code) noexcept -> bool {
+    const auto found = drops.chatLine.find(code);
+    return found == drops.chatLine.end()
+        ? DropChatLineDefault(code)
+        : found->second;
+}
+
+inline void SetDropChatLine(
+        DropsOptions& drops,
+        std::string_view code,
+        bool enabled) {
+    drops.chatLine.insert_or_assign(std::string(code), enabled);
+}
+
+// The Pop-up tick shares the Chat line default: Pul to Zod on.
+[[nodiscard]] inline auto IsDropPopupEnabled(
+        const DropsOptions& drops,
+        std::string_view code) noexcept -> bool {
+    const auto found = drops.popup.find(code);
+    return found == drops.popup.end()
+        ? DropChatLineDefault(code)
+        : found->second;
+}
+
+inline void SetDropPopup(
+        DropsOptions& drops,
+        std::string_view code,
+        bool enabled) {
+    drops.popup.insert_or_assign(std::string(code), enabled);
+}
+
+// The Pillar tick (#1172) shares the same default: Pul to Zod on.
+[[nodiscard]] inline auto IsDropPillarEnabled(
+        const DropsOptions& drops,
+        std::string_view code) noexcept -> bool {
+    const auto found = drops.pillar.find(code);
+    return found == drops.pillar.end()
+        ? DropChatLineDefault(code)
+        : found->second;
+}
+
+inline void SetDropPillar(
+        DropsOptions& drops,
+        std::string_view code,
+        bool enabled) {
+    drops.pillar.insert_or_assign(std::string(code), enabled);
+}
+
+// A drop key is an item code (one to four ASCII letters or digits, as in the
+// item tables) for a rune or misc item, or "u:" or "s:" and the item's name for
+// a specific unique or set item (#1173). A name holds no quote, backslash or
+// control character, so it is stored as a quoted TOML key as it stands.
+[[nodiscard]] inline auto IsValidDropItemCode(std::string_view code) noexcept
+        -> bool {
+    if (code.size() > 2U && (code.starts_with("u:") || code.starts_with("s:"))) {
+        if (code.size() > 82U) return false;
+        for (const auto character : code) {
+            const auto byte = static_cast<unsigned char>(character);
+            if (byte < 0x20U || byte == 0x7FU || character == '"'
+                || character == '\\') {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (code.empty() || code.size() > 4U) return false;
+    for (const auto character : code) {
+        if (!std::isalnum(static_cast<unsigned char>(character))) return false;
+    }
+    return true;
+}
+
 struct Config {
     bool enabled{true};
     bool revealMap{true};
@@ -479,6 +594,7 @@ struct Config {
     ObjectsOptions objects{};
     NavigationOptions navigation{};
     HudOptions hud{};
+    DropsOptions drops{};
     MenuOptions menu{};
 };
 
@@ -1293,7 +1409,7 @@ inline auto ReadCustomLevelLineOptions(
 inline auto ParseConfig(const toml::table& root) -> Config {
     RejectUnknownKeys(
         root,
-        {"schema_version", "general", "overlay", "monsters", "immunities", "missiles", "objects", "navigation", "hud", "menu", "diagnostics"},
+        {"schema_version", "general", "overlay", "monsters", "immunities", "missiles", "objects", "navigation", "hud", "drops", "menu", "diagnostics"},
         "root");
 
     const auto* schemaNode = root.get("schema_version");
@@ -1319,6 +1435,10 @@ inline auto ParseConfig(const toml::table& root) -> Config {
     if (*schemaVersion < 15 && root.contains("missiles")) {
         throw std::runtime_error(
             "MapSense missile settings require schema_version 15");
+    }
+    if (*schemaVersion < 22 && root.contains("drops")) {
+        throw std::runtime_error(
+            "MapSense drop settings require schema_version 22");
     }
 
     Config config{};
@@ -1636,6 +1756,63 @@ inline auto ParseConfig(const toml::table& root) -> Config {
             *hud, "experience_tracker", config.hud.experienceTracker);
         config.hud.showWithAutomapOnly = ReadOptional(
             *hud, "show_with_automap_only", config.hud.showWithAutomapOnly);
+    }
+    config.drops.enabled = *schemaVersion == 22;
+    if (const auto* drops = ReadOptionalTable(root, "drops")) {
+        for (const auto& [key, node] : *drops) {
+            const auto code = std::string(key.str());
+            if (code == DropEnabledKey) {
+                if (!node.is_boolean()) {
+                    throw std::runtime_error(
+                        "MapSense key has the wrong type: drops." + code);
+                }
+                config.drops.enabled = node.value<bool>().value_or(false);
+                continue;
+            }
+            if (code == DropNameItemsKey) {
+                if (!node.is_boolean()) {
+                    throw std::runtime_error(
+                        "MapSense key has the wrong type: drops." + code);
+                }
+                config.drops.nameItems = node.value<bool>().value_or(false);
+                continue;
+            }
+            if (code == "popup" || code == "pillar") {
+                auto& ticks = code == "popup"
+                    ? config.drops.popup : config.drops.pillar;
+                const auto* const table = node.as_table();
+                if (table == nullptr) {
+                    throw std::runtime_error(
+                        "MapSense key has the wrong type: drops." + code);
+                }
+                for (const auto& [tickKey, tickNode] : *table) {
+                    const auto tickCode = std::string(tickKey.str());
+                    if (!IsValidDropItemCode(tickCode)) {
+                        throw std::runtime_error(
+                            "Unknown MapSense key in drops." + code + ": "
+                            + tickCode);
+                    }
+                    if (!tickNode.is_boolean()) {
+                        throw std::runtime_error(
+                            "MapSense key has the wrong type: " + code + "."
+                            + tickCode);
+                    }
+                    ticks.insert_or_assign(
+                        tickCode, tickNode.value<bool>().value_or(false));
+                }
+                continue;
+            }
+            if (!IsValidDropItemCode(code)) {
+                throw std::runtime_error(
+                    "Unknown MapSense key in drops: " + code);
+            }
+            if (!node.is_boolean()) {
+                throw std::runtime_error(
+                    "MapSense key has the wrong type: " + code);
+            }
+            config.drops.chatLine.insert_or_assign(
+                code, node.value<bool>().value_or(false));
+        }
     }
     if (const auto* menu = ReadOptionalTable(root, "menu")) {
         if (*schemaVersion >= 17) {
@@ -1987,6 +2164,41 @@ inline auto SerializeConfig(const Config& config) -> std::string {
             << ", kind = \"" << (route.kind == NavigationLineKind::Quest ? "quest" : "progression") << "\" },\n";
     }
     output << "]\n";
+    output
+        << "\n"
+        << "[drops]\n"
+        << "# Drop Markers: chat line, pop-up and light beam for chosen drops.\n"
+        << DropEnabledKey << " = " << config.drops.enabled << "\n"
+        << "# Name items before identification: unfold each unique and set base into\n"
+        << "# its specific items and name them in lines and pop-ups. Changes no tick.\n"
+        << DropNameItemsKey << " = " << config.drops.nameItems << "\n"
+        << "# Chat line tick per item key, shared by every character: an item code,\n"
+        << "# or u:<name> and s:<name> for one unique or set item. A key left out\n"
+        << "# takes its default (runes Pul to Zod on, everything else off).\n";
+    for (const auto& [code, enabled] : config.drops.chatLine) {
+        if (IsValidDropItemCode(code)) {
+            output << "\"" << code << "\" = " << enabled << "\n";
+        }
+    }
+    output
+        << "\n"
+        << "[drops.popup]\n"
+        << "# Pop-up tick per item code, same defaults as the chat line.\n";
+    for (const auto& [code, enabled] : config.drops.popup) {
+        if (IsValidDropItemCode(code)) {
+            output << "\"" << code << "\" = " << enabled << "\n";
+        }
+    }
+    output
+        << "\n"
+        << "[drops.pillar]\n"
+        << "# Pillar tick per item code (the game's own light-pillar beam on the\n"
+        << "# item while it lies on the ground), same defaults as the chat line.\n";
+    for (const auto& [code, enabled] : config.drops.pillar) {
+        if (IsValidDropItemCode(code)) {
+            output << "\"" << code << "\" = " << enabled << "\n";
+        }
+    }
     output
         << "\n"
         << "[menu]\n"

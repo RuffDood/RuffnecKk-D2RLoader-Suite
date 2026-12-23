@@ -1,4 +1,6 @@
 #include "d3d12_imgui_host.hpp"
+#include "drop_markers.hpp"
+#include "drop_menu.hpp"
 #include "automap_sprite_package.hpp"
 #include "automap_sprite_projection.hpp"
 #include "external_atlas_cache.hpp"
@@ -6,6 +8,7 @@
 #include "external_label_provider.hpp"
 #include "gps_route_artifact.hpp"
 #include "gps_route_coordinator_policy.hpp"
+#include "helper_failure_diagnostics.hpp"
 #include "mapsense_config.hpp"
 #include "mapsense_data_catalog.hpp"
 #include "navigation_engine.hpp"
@@ -5997,11 +6000,792 @@ void CheckTownWaypointLabelPolicy() {
 
 } // namespace
 
+// Drop Markers (#1170): rune table reading, the [drops] settings round-trip
+// and the announcement policy, driven by scripted tables and sightings.
+void CheckDropMarkers() {
+    using namespace RuffnecKk::MapSense;
+    const std::string weapons =
+        "name\tcode\ttype\r\nHand Axe\thax\taxe\r\nExpansion\t\t\r\nWand\twnd\twand\r\n";
+    const std::string armor = "name\tcode\ttype\r\nCap\tcap\thelm\r\n";
+    const std::string misc =
+        "name\tcode\ttype\tnamestr\r\n"
+        "Key\tkey\tkey\tkey\r\n"
+        "El Rune\tr01\trune\tr01\r\n"
+        "Expansion\t\t\t\r\n"
+        "Ber Rune\tr30\trune\tr30\r\n"
+        "Zod Rune\tr33\trune\tr33\r\n"
+        "Mod Rune\tr34\trune\tModRuneName\r\n"
+        "Gem\tgsw\tgem\tgsw\r\n";
+    const auto runes = ParseDropRunes(weapons, armor, misc);
+    CHECK(runes.has_value());
+    if (runes) {
+        CHECK(runes->size() == 4U);
+        // Three item rows come before misc (Expansion separators not counted):
+        // 2 weapons + 1 armor; misc rows follow in order.
+        CHECK((*runes)[0].code == "r01");
+        CHECK((*runes)[0].classId == 3U + 1U);
+        CHECK((*runes)[1].code == "r30");
+        CHECK((*runes)[1].classId == 3U + 2U);
+        CHECK((*runes)[1].name == "Ber Rune");
+        CHECK((*runes)[3].code == "r34");
+        CHECK((*runes)[3].nameKey == "ModRuneName");
+    }
+    CHECK(!ParseDropRunes("name\tcolor\r\nx\ty\r\n", armor, misc).has_value());
+    CHECK(FormatRuneDroppedLine("Ber Rune") == "Ber Rune dropped");
+
+    // [drops]: defaults, explicit ticks, and the round-trip through the file.
+    const auto defaults = ParseConfig("schema_version = 22");
+    CHECK(!IsDropChatLineEnabled(defaults.drops, "r20"));
+    CHECK(IsDropChatLineEnabled(defaults.drops, "r21"));
+    CHECK(IsDropChatLineEnabled(defaults.drops, "r30"));
+    CHECK(IsDropChatLineEnabled(defaults.drops, "r33"));
+    CHECK(!IsDropChatLineEnabled(defaults.drops, "r34"));
+    CHECK(!IsDropChatLineEnabled(defaults.drops, "hax"));
+    CHECK(defaults.drops.chatLine.empty());
+    // A schema 21 file (the shipped MapSense 2.3.x) still loads, with defaults.
+    CHECK(IsDropChatLineEnabled(
+        ParseConfig("schema_version = 21").drops, "r30"));
+
+    auto configured = defaults;
+    SetDropChatLine(configured.drops, "r01", true);
+    SetDropChatLine(configured.drops, "r30", false);
+    const auto serializedDrops = SerializeConfig(configured);
+    CHECK(serializedDrops.find("schema_version = 23") != std::string::npos);
+    CHECK(serializedDrops.find("[drops]") != std::string::npos);
+    CHECK(serializedDrops.find("\"r01\" = true") != std::string::npos);
+    CHECK(serializedDrops.find("\"r30\" = false") != std::string::npos);
+    CHECK(serializedDrops.find("\"r21\"") == std::string::npos);
+    const auto reloaded = ParseConfig(serializedDrops);
+    CHECK(IsDropChatLineEnabled(reloaded.drops, "r01"));
+    CHECK(!IsDropChatLineEnabled(reloaded.drops, "r30"));
+    CHECK(IsDropChatLineEnabled(reloaded.drops, "r33"));
+    CHECK(reloaded.drops.chatLine.size() == 2U);
+    CHECK(SerializeConfig(reloaded) == serializedDrops);
+    CHECK(Throws([] { ParseConfig("schema_version = 24"); }));
+
+    // Master switch: off by default, on for a file of the switchless builds.
+    CHECK(!Config{}.drops.enabled);
+    CHECK(!ParseConfig("schema_version = 21").drops.enabled);
+    CHECK(!ParseConfig("schema_version = 23").drops.enabled);
+    CHECK(ParseConfig("schema_version = 22").drops.enabled);
+    CHECK(reloaded.drops.enabled);
+    CHECK(ParseConfig("schema_version = 23\n[drops]\nenabled = true").drops.enabled);
+    CHECK(!ParseConfig("schema_version = 22\n[drops]\nenabled = false").drops.enabled);
+    CHECK(!ParseConfig(SerializeConfig(Config{})).drops.enabled);
+    CHECK(Throws([] { ParseConfig("schema_version = 23\n[drops]\nenabled = 1"); }));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 21\n[drops]\nr30 = true");
+    }));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops]\nr30 = 1");
+    }));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops]\n\"not a code\" = true");
+    }));
+
+    // [drops.popup] (#1171): Pul to Zod default on, independent of the chat
+    // line, saved and reloaded beside it.
+    CHECK(!IsDropPopupEnabled(defaults.drops, "r20"));
+    CHECK(IsDropPopupEnabled(defaults.drops, "r21"));
+    CHECK(IsDropPopupEnabled(defaults.drops, "r30"));
+    CHECK(IsDropPopupEnabled(defaults.drops, "r33"));
+    CHECK(!IsDropPopupEnabled(defaults.drops, "r34"));
+    CHECK(defaults.drops.popup.empty());
+    CHECK(IsDropPopupEnabled(ParseConfig("schema_version = 21").drops, "r30"));
+    auto popupConfigured = defaults;
+    SetDropChatLine(popupConfigured.drops, "r30", false);
+    SetDropPopup(popupConfigured.drops, "r01", true);
+    CHECK(!IsDropChatLineEnabled(popupConfigured.drops, "r30"));
+    CHECK(IsDropPopupEnabled(popupConfigured.drops, "r30"));
+    CHECK(!IsDropChatLineEnabled(popupConfigured.drops, "r01"));
+    CHECK(IsDropPopupEnabled(popupConfigured.drops, "r01"));
+    SetDropPopup(popupConfigured.drops, "r31", false);
+    const auto serializedPopup = SerializeConfig(popupConfigured);
+    CHECK(serializedPopup.find("[drops.popup]") != std::string::npos);
+    CHECK(serializedPopup.find("[drops.popup]")
+          > serializedPopup.find("\"r30\" = false"));
+    const auto popupReloaded = ParseConfig(serializedPopup);
+    CHECK(popupReloaded.drops.chatLine.size() == 1U);
+    CHECK(popupReloaded.drops.popup.size() == 2U);
+    CHECK(IsDropPopupEnabled(popupReloaded.drops, "r01"));
+    CHECK(!IsDropPopupEnabled(popupReloaded.drops, "r31"));
+    CHECK(IsDropChatLineEnabled(popupReloaded.drops, "r31"));
+    CHECK(!IsDropChatLineEnabled(popupReloaded.drops, "r30"));
+    CHECK(IsDropPopupEnabled(popupReloaded.drops, "r30"));
+    CHECK(SerializeConfig(popupReloaded) == serializedPopup);
+    // A schema 22 file written before the Pop-up column still loads.
+    CHECK(IsDropPopupEnabled(
+        ParseConfig("schema_version = 22\n[drops]\nr30 = false").drops, "r30"));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops]\npopup = true");
+    }));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops.popup]\nr30 = 1");
+    }));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops.popup]\n\"not a code\" = true");
+    }));
+
+    // [drops.pillar] (#1172): Pul to Zod default on, independent of the other
+    // two columns, and round-trips through the file.
+    CHECK(!IsDropPillarEnabled(defaults.drops, "r20"));
+    CHECK(IsDropPillarEnabled(defaults.drops, "r21"));
+    CHECK(IsDropPillarEnabled(defaults.drops, "r30"));
+    CHECK(IsDropPillarEnabled(defaults.drops, "r33"));
+    CHECK(!IsDropPillarEnabled(defaults.drops, "r34"));
+    CHECK(defaults.drops.pillar.empty());
+    {
+        auto pillarConfigured = ParseConfig("schema_version = 22");
+        SetDropPillar(pillarConfigured.drops, "r01", true);
+        SetDropPillar(pillarConfigured.drops, "r30", false);
+        CHECK(IsDropChatLineEnabled(pillarConfigured.drops, "r30"));
+        CHECK(IsDropPopupEnabled(pillarConfigured.drops, "r30"));
+        CHECK(!IsDropChatLineEnabled(pillarConfigured.drops, "r01"));
+        const auto serializedPillar = SerializeConfig(pillarConfigured);
+        CHECK(serializedPillar.find("[drops.pillar]") != std::string::npos);
+        const auto pillarReloaded = ParseConfig(serializedPillar);
+        CHECK(pillarReloaded.drops.pillar.size() == 2U);
+        CHECK(pillarReloaded.drops.chatLine.empty());
+        CHECK(pillarReloaded.drops.popup.empty());
+        CHECK(IsDropPillarEnabled(pillarReloaded.drops, "r01"));
+        CHECK(!IsDropPillarEnabled(pillarReloaded.drops, "r30"));
+        CHECK(IsDropPillarEnabled(pillarReloaded.drops, "r31"));
+        CHECK(SerializeConfig(pillarReloaded) == serializedPillar);
+    }
+    // A file written before the Pillar column still loads.
+    CHECK(IsDropPillarEnabled(
+        ParseConfig("schema_version = 22\n[drops.popup]\nr30 = false").drops,
+        "r30"));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops]\npillar = true");
+    }));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops.pillar]\nr30 = 1");
+    }));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops.pillar]\n\"not a code\" = true");
+    }));
+
+    // Pillar availability: the routines first, then the graphics mode.
+    CHECK(ResolveDropPillarAvailability(true, true)
+          == DropPillarAvailability::Available);
+    CHECK(ResolveDropPillarAvailability(true, false)
+          == DropPillarAvailability::LegacyGraphics);
+    CHECK(ResolveDropPillarAvailability(false, true)
+          == DropPillarAvailability::RoutineUnverified);
+    CHECK(ResolveDropPillarAvailability(false, false)
+          == DropPillarAvailability::RoutineUnverified);
+
+    // Pillar plan: a beam on every ticked ground item (own drops and
+    // filter-hidden items are ground items like any other), removed on
+    // pickup, untick, or when the column stops working; never attached twice.
+    {
+        constexpr auto Available = DropPillarAvailability::Available;
+        constexpr auto Legacy = DropPillarAvailability::LegacyGraphics;
+        constexpr auto Unverified = DropPillarAvailability::RoutineUnverified;
+        CHECK(PlanDropPillar(true, true, Available, false)
+              == DropPillarAction::Attach);
+        CHECK(PlanDropPillar(true, true, Available, true)
+              == DropPillarAction::Keep);
+        CHECK(PlanDropPillar(true, false, Available, false)
+              == DropPillarAction::Keep);
+        // Untick while on the ground.
+        CHECK(PlanDropPillar(true, false, Available, true)
+              == DropPillarAction::Remove);
+        // Picked up (an item that kept its beam off the ground).
+        CHECK(PlanDropPillar(false, true, Available, true)
+              == DropPillarAction::Remove);
+        CHECK(PlanDropPillar(false, true, Available, false)
+              == DropPillarAction::Keep);
+        // Legacy graphics or an unverified routine: nothing attached, an
+        // existing beam removed.
+        CHECK(PlanDropPillar(true, true, Legacy, false)
+              == DropPillarAction::Keep);
+        CHECK(PlanDropPillar(true, true, Legacy, true)
+              == DropPillarAction::Remove);
+        CHECK(PlanDropPillar(true, true, Unverified, false)
+              == DropPillarAction::Keep);
+    }
+    for (std::size_t language = 0; language < UiLanguageCount; ++language) {
+        const auto locale = static_cast<UiLanguage>(language);
+        CHECK(std::string_view(UiText(UiTextId::DropPillar, locale)).size() > 0U);
+        CHECK(std::string_view(UiText(UiTextId::DropPillarTooltip, locale)).size() > 0U);
+        CHECK(std::string_view(
+                  UiText(UiTextId::DropPillarRoutineUnverified, locale)).size() > 0U);
+        CHECK(std::string_view(
+                  UiText(UiTextId::DropPillarLegacyGraphics, locale)).size() > 0U);
+    }
+
+    // Signals: chat line and pop-up are independent; a missing chat path
+    // turns a ticked chat line into one pop-up.
+    {
+        const auto chatOnly = SelectDropSignals(true, false, true);
+        CHECK(chatOnly.chatLine && !chatOnly.popup);
+        const auto popupOnly = SelectDropSignals(false, true, true);
+        CHECK(!popupOnly.chatLine && popupOnly.popup);
+        const auto both = SelectDropSignals(true, true, true);
+        CHECK(both.chatLine && both.popup);
+        const auto fallback = SelectDropSignals(true, false, false);
+        CHECK(!fallback.chatLine && fallback.popup);
+        const auto fallbackBoth = SelectDropSignals(true, true, false);
+        CHECK(!fallbackBoth.chatLine && fallbackBoth.popup);
+        const auto neither = SelectDropSignals(false, false, true);
+        CHECK(!neither.chatLine && !neither.popup);
+    }
+
+    // Line text: the localized pattern places the item name.
+    CHECK(FormatDropLine("{item} dropped", "Ber Rune") == "Ber Rune dropped");
+    CHECK(FormatDropLine("Выпало: {item}", "Бер") == "Выпало: Бер");
+    CHECK(FormatDropLine("Dropped", "Ber Rune") == "Dropped Ber Rune");
+    // pd2rX's Ber rune in English and German, a unique's icon, and plain names.
+    using DropMarkersDetail::PlainItemName;
+    CHECK(PlainItemName("\n       \xC3\xBF" "c8\xEE\xA4\x8D\xEE\xA4\xB3 Ber Rune       \n") == "Ber Rune");
+    CHECK(PlainItemName("[fs]\n       \xEE\xA4\x8D\xEE\xA4\xB3 Ber-Rune       \n") == "Ber-Rune");
+    CHECK(PlainItemName("\xC3\xBF" "c3\xEE\xA4\x8D\xEE\xA4\x86\xC3\xBF" "c0 Sapphire") == "Sapphire");
+    CHECK(PlainItemName("\xEF\xA3\xBF Khalim's Flail") == "Khalim's Flail");
+    CHECK(PlainItemName("Two\nLines") == "Two Lines");
+    CHECK(PlainItemName("Бер \xEF\xBC\x9A") == "Бер \xEF\xBC\x9A");
+    CHECK(PlainItemName("\xC3\xBF" "c2\xEE\xA4\x81 \xC3\xBF" "c0").empty());
+    CHECK(std::string_view(UiText(UiTextId::DropDroppedLine, UiLanguage::English))
+          == "{item} dropped");
+    for (std::size_t language = 0; language < UiLanguageCount; ++language) {
+        CHECK(std::string_view(UiText(
+                  UiTextId::DropDroppedLine,
+                  static_cast<UiLanguage>(language)))
+              .find("{item}") != std::string_view::npos);
+    }
+
+    // Pop-up layout: ~18% down, scaled to the screen height, stacking down,
+    // fully opaque until the last 1.5 s of ~9 s.
+    CHECK(DropPopupLineTop(1080.0F, 0U) > 194.0F);
+    CHECK(DropPopupLineTop(1080.0F, 0U) < 195.0F);
+    CHECK(DropPopupTextHeight(2160.0F) == 2.0F * DropPopupTextHeight(1080.0F));
+    CHECK(DropPopupTextHeight(100.0F) == DropPopupMinimumTextHeight);
+    CHECK(DropPopupLineTop(1080.0F, 1U) > DropPopupLineTop(1080.0F, 0U)
+          + DropPopupTextHeight(1080.0F));
+    CHECK(DropPopupAlpha(0.0F) == 1.0F);
+    CHECK(DropPopupAlpha(7.5F) == 1.0F);
+    CHECK(DropPopupAlpha(8.25F) > 0.49F);
+    CHECK(DropPopupAlpha(8.25F) < 0.51F);
+    CHECK(DropPopupAlpha(9.0F) == 0.0F);
+
+    // Announcement policy. The pop-up shares it: the caller passes
+    // "chat line or pop-up ticked" as `ticked`.
+    DropAnnouncementPolicy policy;
+    // A ticked rune near the player is announced once.
+    CHECK(policy.ObserveGround(100U, true, true));
+    CHECK(!policy.ObserveGround(100U, true, true));
+    // An unticked rune is never announced, and is not announced after a later
+    // tick either: the first sighting decided.
+    CHECK(!policy.ObserveGround(101U, true, false));
+    CHECK(!policy.ObserveGround(101U, true, true));
+    // An item out of range is not recorded; approached later it is announced.
+    CHECK(!policy.ObserveGround(102U, false, true));
+    CHECK(policy.SeenCount() == 2U);
+    CHECK(policy.ObserveGround(102U, true, true));
+    CHECK(!policy.ObserveGround(102U, true, true));
+    // An item the player carried (inventory or cursor) and drops is silent,
+    // also when it is dropped again.
+    policy.ObserveCarried(200U);
+    CHECK(!policy.ObserveGround(200U, true, true));
+    // An announced item the player picks up and drops again stays silent.
+    policy.ObserveCarried(100U);
+    CHECK(!policy.ObserveGround(100U, true, true));
+    // A new game resets the record.
+    policy.NewGame();
+    CHECK(policy.SeenCount() == 0U);
+    CHECK(policy.ObserveGround(100U, true, true));
+    CHECK(policy.ObserveGround(200U, true, true));
+}
+
+// Drop Markers items list (#1173): the catalogue from vanilla-shaped and
+// PD2R-shaped tables, the stored keys, the ticks of a base row, the search, the
+// All tick and the column headers, with no screen.
+void CheckDropItems() {
+    using namespace RuffnecKk::MapSense;
+    // Class ids: weapons 0-1, armor 2, misc from 3.
+    const std::string weapons =
+        "name\tcode\ttype\tnamestr\r\n"
+        "Short Sword\tssd\tswor\tssd\r\nExpansion\t\t\t\r\n"
+        "Hand Axe\thax\taxe\thax\r\n";
+    const std::string armor = "name\tcode\ttype\tnamestr\r\nCap\tcap\thelm\tcap\r\n";
+    const std::string misc =
+        "name\tcode\ttype\tnamestr\r\n"
+        "Ring\trin\tring\trin\r\n"
+        "Amulet\tamu\tamul\tamu\r\n"
+        "Key\tkey\tkey\tkey\r\n"
+        "El Rune\tr01\trune\tr01\r\n"
+        "Ber Rune\tr30\trune\tr30\r\n"
+        "Twisted Essence of Hatred\ttes\tubr\ttes\r\n"
+        "Map of Fire\tmf01\tmap\tmf01\r\n"
+        "toolongcode\ttoolong\tmisc\tx\r\n"
+        "\tnon\tmisc\t\r\n";
+    const std::string itemTypes =
+        "ItemType\tCode\r\nRing\tring\r\nAmulet\tamul\r\nKey\tkey\r\nRune\trune\r\n";
+    // Vanilla shape (enabled column) with a blank section row that still
+    // counts, and the Expansion separator that does not.
+    const std::string uniques =
+        "index\t*ID\tenabled\tcode\r\n"
+        "Stone of Jordan\t0\t1\trin\r\n"
+        "Armor\t\t\t\r\n"
+        "Expansion\t\t\t\r\n"
+        "Nagelring\t2\t1\trin\r\n"
+        "Retired Ring\t3\t0\trin\r\n"
+        "Gnasher\t4\t1\thax\r\n"
+        "Mara's Kaleidoscope\t5\t1\tamu\r\n"
+        "Orphan\t6\t1\tzzz\r\n"
+        "Say \"Hi\"\t7\t1\tcap\r\n"
+        "Nagelring\t8\t1\trin\r\n";
+    const std::string setItems =
+        "index\t*ID\tset\titem\r\n"
+        "Angelic Wings\t0\tAngelic Raiment\tamu\r\n"
+        "Angelic Halo\t1\tAngelic Raiment\trin\r\n"
+        "Civerb's Ward\t2\tCiverb's Vestments\tssd\r\n";
+    const std::string sets = "index\tname\r\nAngelic Raiment\tAngelic Raiment\r\n";
+    auto catalogue = ParseDropCatalogue(DropTables{
+        weapons, armor, misc, itemTypes, uniques, setItems, sets});
+    CHECK(catalogue.has_value());
+    if (!catalogue) return;
+    auto& rows = *catalogue;
+    const auto find = [&](DropRowKind kind, std::string_view code) -> const DropRow* {
+        for (const auto& row : rows) {
+            if (row.kind == kind && row.code == code) return &row;
+        }
+        return nullptr;
+    };
+
+    // Runes and every other misc item come from the table, no hand list: the
+    // code too long for a settings key and the nameless row are left out.
+    CHECK(find(DropRowKind::Rune, "r01") != nullptr);
+    CHECK(find(DropRowKind::Rune, "r30") != nullptr);
+    CHECK(find(DropRowKind::Misc, "key") != nullptr);
+    CHECK(find(DropRowKind::Misc, "tes") != nullptr);
+    CHECK(find(DropRowKind::Misc, "mf01") != nullptr);
+    CHECK(find(DropRowKind::Misc, "rin") != nullptr);
+    CHECK(find(DropRowKind::Misc, "toolong") == nullptr);
+    CHECK(find(DropRowKind::Misc, "non") == nullptr);
+    CHECK(find(DropRowKind::Rune, "key") == nullptr);
+    CHECK(find(DropRowKind::Misc, "key")->classId == 3U + 2U);
+    CHECK(find(DropRowKind::Misc, "key")->kindText.find("key") != std::string::npos);
+    CHECK(find(DropRowKind::Misc, "tes")->name == "Twisted Essence of Hatred");
+    // The runes come first.
+    CHECK(rows.front().kind == DropRowKind::Rune);
+
+    // Uniques by base, with the file index among the table's rows: the blank
+    // section row counts, the Expansion separator does not.
+    const auto* const uniqueRing = find(DropRowKind::UniqueBase, "rin");
+    CHECK(uniqueRing != nullptr);
+    CHECK(find(DropRowKind::UniqueBase, "zzz") == nullptr);
+    if (uniqueRing != nullptr) {
+        CHECK(uniqueRing->name == "Ring");
+        CHECK(uniqueRing->classId == 3U);
+        CHECK(uniqueRing->kindText.find("ring") != std::string::npos);
+        CHECK(uniqueRing->kindText.find("unique") != std::string::npos);
+        // Stone of Jordan 0, Nagelring 2, the retired ring 3 (left out),
+        // the repeated Nagelring 8 (its own key).
+        CHECK(uniqueRing->items.size() == 3U);
+        CHECK(uniqueRing->items[0].key == "u:Stone of Jordan");
+        CHECK(uniqueRing->items[0].fileIndex == 0U);
+        CHECK(uniqueRing->items[1].key == "u:Nagelring");
+        CHECK(uniqueRing->items[1].fileIndex == 2U);
+        CHECK(uniqueRing->items[2].key == "u:Nagelring#2");
+        CHECK(uniqueRing->items[2].fileIndex == 8U);
+    }
+    const auto* const uniqueAxe = find(DropRowKind::UniqueBase, "hax");
+    CHECK(uniqueAxe != nullptr && uniqueAxe->items.size() == 1U
+          && uniqueAxe->items[0].fileIndex == 4U);
+    // A key the settings file cannot hold is left out.
+    CHECK(find(DropRowKind::UniqueBase, "cap") == nullptr);
+    const auto* const setAmulet = find(DropRowKind::SetBase, "amu");
+    CHECK(setAmulet != nullptr);
+    if (setAmulet != nullptr) {
+        CHECK(setAmulet->items.size() == 1U);
+        CHECK(setAmulet->items[0].key == "s:Angelic Wings");
+        CHECK(setAmulet->items[0].detail == "Angelic Raiment");
+        CHECK(setAmulet->kindText.find("set") != std::string::npos);
+    }
+    const auto* const setSword = find(DropRowKind::SetBase, "ssd");
+    CHECK(setSword != nullptr && setSword->classId == 0U);
+    // Row ids are stable and distinct per rarity.
+    CHECK(DropRowId(*uniqueRing) == "u/rin");
+    CHECK(DropRowId(*find(DropRowKind::SetBase, "amu")) == "s/amu");
+    CHECK(DropRowId(*find(DropRowKind::Misc, "key")) == "key");
+    // The same tables parse to the same keys every time.
+    const auto again = ParseDropCatalogue(DropTables{
+        weapons, armor, misc, itemTypes, uniques, setItems, sets});
+    CHECK(again.has_value() && again->size() == rows.size());
+    if (again && again->size() == rows.size()) {
+        for (std::size_t index = 0; index < rows.size(); ++index) {
+            CHECK(DropRowId(rows[index]) == DropRowId((*again)[index]));
+            CHECK(rows[index].items.size() == (*again)[index].items.size());
+        }
+    }
+
+    // PD2R shape: the disabled column, a PD2R-only unique on a base that only
+    // PD2R has (an uber essence base), and tables without itemtypes or sets.
+    const std::string pd2rUniques =
+        "index\t*ID\tversion\tdisabled\tspawnable\tcode\r\n"
+        "Pd2r Essence Charm\t0\t100\t0\t1\ttes\r\n"
+        "Switched Off\t1\t100\t1\t1\trin\r\n"
+        "Expansion\t\t\t\t\t\r\n"
+        "Pd2r Ring\t2\t100\t0\t1\trin\r\n";
+    const auto pd2r = ParseDropCatalogue(DropTables{
+        weapons, armor, misc, {}, pd2rUniques, {}, {}});
+    CHECK(pd2r.has_value());
+    if (pd2r) {
+        const auto* base = static_cast<const DropRow*>(nullptr);
+        const DropRow* ring = nullptr;
+        for (const auto& row : *pd2r) {
+            if (row.kind == DropRowKind::UniqueBase && row.code == "tes") base = &row;
+            if (row.kind == DropRowKind::UniqueBase && row.code == "rin") ring = &row;
+        }
+        CHECK(base != nullptr);
+        if (base != nullptr) {
+            CHECK(base->name == "Twisted Essence of Hatred");
+            CHECK(base->items.size() == 1U
+                  && base->items[0].key == "u:Pd2r Essence Charm"
+                  && base->items[0].fileIndex == 0U);
+        }
+        CHECK(ring != nullptr && ring->items.size() == 1U
+              && ring->items[0].fileIndex == 2U);
+    }
+    CHECK(!ParseDropCatalogue(DropTables{"name\tcolor\r\n", armor, misc, {}, {}, {}, {}}).has_value());
+    // No uniques or sets table: only runes and misc rows.
+    const auto bare = ParseDropCatalogue(DropTables{weapons, armor, misc, {}, {}, {}, {}});
+    CHECK(bare.has_value());
+    if (bare) {
+        for (const auto& row : *bare) {
+            CHECK(row.kind == DropRowKind::Rune || row.kind == DropRowKind::Misc);
+        }
+    }
+
+    // Lines name the rarity and base, never the specific item.
+    CHECK(DropRowLabel(*uniqueRing, "Unique {base}", "Set {base}") == "Unique Ring");
+    CHECK(DropRowLabel(*setAmulet, "Unique {base}", "Set {base}") == "Set Amulet");
+    CHECK(FormatDropLine("{item} dropped",
+                         DropRowLabel(*uniqueRing, "Unique {base}", "Set {base}"))
+          == "Unique Ring dropped");
+    CHECK(DropRowLabel(*find(DropRowKind::Misc, "key"), "Unique {base}", "Set {base}")
+          == "Key");
+    CHECK(DropRowLabel(*uniqueRing, "{base} único", "Set {base}") == "Ring único");
+    CHECK(DropRowLabel(*uniqueRing, "Unique", "Set") == "Unique Ring");
+    CHECK(DropRowColour(DropRowKind::UniqueBase).red != DropRowColour(DropRowKind::SetBase).red);
+    for (const auto& row : rows) {
+        for (const auto& item : row.items) {
+            if (row.kind == DropRowKind::UniqueBase
+                || row.kind == DropRowKind::SetBase) {
+                const auto label = DropRowLabel(row, "Unique {base}", "Set {base}");
+                CHECK(label.find(item.name) == std::string::npos);
+            }
+        }
+    }
+
+    // Keys: valid to store, round-trip through the file.
+    CHECK(IsValidDropItemCode("r30"));
+    CHECK(IsValidDropItemCode("u:Stone of Jordan"));
+    CHECK(IsValidDropItemCode("s:Civerb's Ward"));
+    CHECK(!IsValidDropItemCode("u:"));
+    CHECK(!IsValidDropItemCode("u:bad\"quote"));
+    CHECK(!IsValidDropItemCode("not a code"));
+    CHECK(!IsValidDropItemCode("x:Stone"));
+    DropsOptions drops;
+    const auto columns = DropColumns{};
+
+    // A base row ticks every item behind it, stored one key per item.
+    CHECK(RowTick(drops, *uniqueRing, DropColumn::ChatLine) == DropTick::None);
+    SetRowTick(drops, *uniqueRing, DropColumn::ChatLine, true);
+    CHECK(RowTick(drops, *uniqueRing, DropColumn::ChatLine) == DropTick::All);
+    CHECK(drops.chatLine.size() == 3U);
+    CHECK(drops.chatLine.at("u:Stone of Jordan") && drops.chatLine.at("u:Nagelring")
+          && drops.chatLine.at("u:Nagelring#2"));
+    CHECK(drops.popup.empty() && drops.pillar.empty());
+    // One item unticked: the base row is partly ticked, the others stay on.
+    SetDropTicked(drops, DropColumn::ChatLine, "u:Nagelring", false);
+    CHECK(RowTick(drops, *uniqueRing, DropColumn::ChatLine) == DropTick::Partial);
+    CHECK(IsDropTicked(drops, DropColumn::ChatLine, "u:Stone of Jordan"));
+    CHECK(!IsDropTicked(drops, DropColumn::ChatLine, "u:Nagelring"));
+    CHECK(DropTickTarget(DropTick::Partial) && DropTickTarget(DropTick::None)
+          && !DropTickTarget(DropTick::All));
+    // The ticks survive a save and reload under their specific keys.
+    {
+        Config config;
+        config.drops = drops;
+        const auto text = SerializeConfig(config);
+        CHECK(text.find("\"u:Stone of Jordan\" = true") != std::string::npos);
+        CHECK(text.find("\"u:Nagelring\" = false") != std::string::npos);
+        const auto reloaded = ParseConfig(text);
+        CHECK(reloaded.drops.chatLine == drops.chatLine);
+        CHECK(SerializeConfig(reloaded) == text);
+    }
+    // Rune defaults still hold and a misc row defaults off.
+    DropsOptions fresh;
+    CHECK(RowTick(fresh, *find(DropRowKind::Rune, "r30"), DropColumn::Popup) == DropTick::All);
+    CHECK(RowTick(fresh, *find(DropRowKind::Rune, "r01"), DropColumn::Popup) == DropTick::None);
+    CHECK(RowTick(fresh, *find(DropRowKind::Misc, "key"), DropColumn::ChatLine) == DropTick::None);
+
+    // All: every signal of the row; partly ticked when only some are on.
+    const auto* const key = find(DropRowKind::Misc, "key");
+    DropsOptions all;
+    CHECK(RowAllTick(all, *key, columns) == DropTick::None);
+    SetDropTicked(all, DropColumn::Popup, "key", true);
+    CHECK(RowAllTick(all, *key, columns) == DropTick::Partial);
+    SetRowAll(all, *key, true, columns);
+    CHECK(RowAllTick(all, *key, columns) == DropTick::All);
+    CHECK(IsDropTicked(all, DropColumn::ChatLine, "key")
+          && IsDropTicked(all, DropColumn::Popup, "key")
+          && IsDropTicked(all, DropColumn::Pillar, "key"));
+    SetRowAll(all, *key, false, columns);
+    CHECK(RowAllTick(all, *key, columns) == DropTick::None);
+    // A base row's All covers every item and every signal.
+    SetRowAll(all, *setAmulet, true, columns);
+    CHECK(RowAllTick(all, *setAmulet, columns) == DropTick::All);
+    CHECK(IsDropTicked(all, DropColumn::Pillar, "s:Angelic Wings"));
+    // Without Light Beams, All leaves that column alone and still reads fully on.
+    const DropColumns noBeams{true, true, false};
+    DropsOptions limited;
+    SetRowAll(limited, *key, true, noBeams);
+    CHECK(RowAllTick(limited, *key, noBeams) == DropTick::All);
+    CHECK(!IsDropTicked(limited, DropColumn::Pillar, "key"));
+    CHECK(RowAllTick(limited, *key, columns) == DropTick::Partial);
+
+    // Search: name, base, set name and kind; every word must match.
+    const auto shownFor = [&](std::string_view needle) {
+        std::vector<std::string> ids;
+        for (const auto index : FilterDropRows(rows, needle)) {
+            ids.push_back(DropRowId(rows[index]));
+        }
+        return ids;
+    };
+    const auto has = [](const std::vector<std::string>& ids, std::string_view id) {
+        return std::find(ids.begin(), ids.end(), id) != ids.end();
+    };
+    CHECK(shownFor("").size() == rows.size());
+    CHECK(shownFor("   ").size() == rows.size());
+    {
+        const auto ring = shownFor("ring");
+        CHECK(has(ring, "u/rin") && has(ring, "s/rin") && has(ring, "rin"));
+        CHECK(!has(ring, "key") && !has(ring, "u/hax"));
+        // The kind "ring" finds the ring bases by type, the word "Nagelring" by
+        // a unique's own name.
+        const auto name = shownFor("NAGELRING");
+        CHECK(name.size() == 1U && has(name, "u/rin"));
+        // Base: Hand Axe, by the base's name and by its code.
+        CHECK(has(shownFor("hand axe"), "u/hax"));
+        CHECK(has(shownFor("hax"), "u/hax"));
+        CHECK(!has(shownFor("hand axe"), "key"));
+        // Set name.
+        const auto setName = shownFor("angelic");
+        CHECK(setName.size() == 2U && has(setName, "s/amu") && has(setName, "s/rin"));
+        CHECK(shownFor("raiment civerb").empty());
+        CHECK(has(shownFor("civerb"), "s/ssd"));
+        // Kind words of misc rows: key, essence (by name), rune.
+        CHECK(has(shownFor("key"), "key"));
+        CHECK(has(shownFor("essence"), "tes"));
+        CHECK(has(shownFor("rune"), "r30"));
+        CHECK(has(shownFor("amulet"), "amu") && has(shownFor("amulet"), "u/amu"));
+        // The rarity word picks the rarity's rows only.
+        const auto uniqueWord = shownFor("unique");
+        CHECK(has(uniqueWord, "u/rin") && !has(uniqueWord, "s/rin") && !has(uniqueWord, "key"));
+        CHECK(shownFor("unique ring") == std::vector<std::string>{"u/rin"});
+        CHECK(shownFor("zzzz").empty());
+    }
+
+    // A column header ticks or unticks that column for exactly the rows shown.
+    {
+        DropsOptions header;
+        const auto shown = FilterDropRows(rows, "ring");
+        const std::size_t shownCount = shown.size();
+        CHECK(shownCount == 3U);
+        CHECK(ColumnTick(header, rows, shown, DropColumn::Popup) == DropTick::None);
+        SetColumnTick(header, rows, shown, DropColumn::Popup, true);
+        CHECK(ColumnTick(header, rows, shown, DropColumn::Popup) == DropTick::All);
+        CHECK(IsDropTicked(header, DropColumn::Popup, "rin"));
+        CHECK(IsDropTicked(header, DropColumn::Popup, "u:Nagelring"));
+        CHECK(IsDropTicked(header, DropColumn::Popup, "s:Angelic Halo"));
+        // Rows the search hides, and the other columns, are untouched.
+        CHECK(!IsDropTicked(header, DropColumn::Popup, "key"));
+        CHECK(!IsDropTicked(header, DropColumn::Popup, "u:Gnasher"));
+        CHECK(!IsDropTicked(header, DropColumn::Popup, "s:Angelic Wings"));
+        CHECK(!IsDropTicked(header, DropColumn::ChatLine, "rin"));
+        CHECK(IsDropTicked(header, DropColumn::Popup, "r30"));  // the default, not written
+        CHECK(header.popup.size() == 1U + 3U + 1U);
+        // With another search the same column reads partly ticked, then clears
+        // for the rows shown only.
+        const auto wider = FilterDropRows(rows, "unique");
+        CHECK(ColumnTick(header, rows, wider, DropColumn::Popup) == DropTick::Partial);
+        SetColumnTick(header, rows, shown, DropColumn::Popup, false);
+        CHECK(ColumnTick(header, rows, shown, DropColumn::Popup) == DropTick::None);
+        CHECK(!IsDropTicked(header, DropColumn::Popup, "u:Nagelring"));
+        // All header: every signal of the rows shown.
+        SetAllColumn(header, rows, shown, true, columns);
+        CHECK(AllColumnTick(header, rows, shown, columns) == DropTick::All);
+        CHECK(!IsDropTicked(header, DropColumn::ChatLine, "key"));
+        CHECK(IsDropTicked(header, DropColumn::Pillar, "s:Angelic Halo"));
+    }
+
+    // "Name items before identification" (#1174).
+    {
+        // Off by default and not written as a tick.
+        CHECK(!Config{}.drops.nameItems);
+        CHECK(!ParseConfig("schema_version = 22").drops.nameItems);
+        CHECK(SerializeConfig(Config{}).find("name_items_before_identification = false")
+              != std::string::npos);
+        const auto on = ParseConfig(
+            "schema_version = 22\n[drops]\nname_items_before_identification = true\n"
+            "\"u:Stone of Jordan\" = true");
+        CHECK(on.drops.nameItems);
+        CHECK(on.drops.chatLine.size() == 1U);
+        CHECK(SerializeConfig(ParseConfig(SerializeConfig(on))) == SerializeConfig(on));
+        CHECK(Throws([] {
+            ParseConfig("schema_version = 22\n[drops]\nname_items_before_identification = 1");
+        }));
+        CHECK(Throws([] {
+            ParseConfig("schema_version = 21\n[drops]\nname_items_before_identification = true");
+        }));
+
+        // Unfolded rows: one per specific item, the other rows as they stand.
+        const auto expanded = ExpandDropRows(rows);
+        std::size_t items = 0;
+        for (const auto& row : rows) {
+            const auto base = row.kind == DropRowKind::UniqueBase
+                || row.kind == DropRowKind::SetBase;
+            items += base ? row.items.size() : 1U;
+        }
+        CHECK(expanded.size() == items);
+        const auto specific = [&](std::string_view key) -> const DropRow* {
+            for (const auto& row : expanded) {
+                if (row.specific && DropRowId(row) == key) return &row;
+            }
+            return nullptr;
+        };
+        const auto* const soj = specific("u:Stone of Jordan");
+        CHECK(soj != nullptr && soj->name == "Stone of Jordan"
+              && soj->items.size() == 1U && soj->code == "rin"
+              && soj->kind == DropRowKind::UniqueBase);
+        CHECK(specific("u:Nagelring#2") != nullptr);
+        CHECK(DropRowId(*specific("s:Angelic Wings")) == "s:Angelic Wings");
+        CHECK(DropRowLabel(*specific("s:Angelic Wings"), "Unique {base}", "Set {base}")
+              == "Angelic Wings (Angelic Raiment)");
+        CHECK(DropRowLabel(*soj, "Unique {base}", "Set {base}") == "Stone of Jordan");
+        // Ticks of a specific row are the ticks of its key.
+        DropsOptions ticks;
+        SetRowTick(ticks, *soj, DropColumn::Popup, true);
+        CHECK(ticks.popup.size() == 1U && IsDropTicked(ticks, DropColumn::Popup, "u:Stone of Jordan"));
+        CHECK(RowTick(ticks, *soj, DropColumn::Popup) == DropTick::All);
+        CHECK(RowTick(ticks, *uniqueRing, DropColumn::Popup) == DropTick::Partial);
+        // Row ids stay distinct; the search finds an item by name and by base.
+        std::set<std::string> ids;
+        for (const auto& row : expanded) CHECK(ids.insert(DropRowId(row)).second);
+        CHECK(FilterDropRows(expanded, "stone of jordan").size() == 1U);
+        const auto ringItems = FilterDropRows(expanded, "unique ring");
+        CHECK(ringItems.size() == 3U);
+        CHECK(FilterDropRows(expanded, "angelic").size() == 2U);
+        // Names: rarity and base off, the item's own name on; misc items always
+        // keep their own name.
+        CHECK(DropAnnouncementName(DropRowKind::UniqueBase, "Ring", "Stone of Jordan",
+                                   false, "Unique {base}", "Set {base}") == "Unique Ring");
+        CHECK(DropAnnouncementName(DropRowKind::UniqueBase, "Ring", "Stone of Jordan",
+                                   true, "Unique {base}", "Set {base}") == "Stone of Jordan");
+        CHECK(DropAnnouncementName(DropRowKind::SetBase, "Amulet", "Angelic Wings",
+                                   true, "Unique {base}", "Set {base}") == "Angelic Wings");
+        CHECK(DropAnnouncementName(DropRowKind::SetBase, "Amulet", "Angelic Wings",
+                                   false, "Unique {base}", "Set {base}") == "Set Amulet");
+        CHECK(DropAnnouncementName(DropRowKind::Misc, "Key", "Key", true,
+                                   "Unique {base}", "Set {base}") == "Key");
+        CHECK(DropAnnouncementName(DropRowKind::UniqueBase, "Ring", "", true,
+                                   "Unique {base}", "Set {base}") == "Unique Ring");
+    }
+
+    // The new menu texts exist in every language.
+    for (std::size_t language = 0; language < UiLanguageCount; ++language) {
+        const auto locale = static_cast<UiLanguage>(language);
+        for (const auto id : {UiTextId::DropNameItems, UiTextId::DropNameItemsTooltip}) {
+            CHECK(std::string_view(UiText(id, locale)).size() > 0U);
+        }
+        for (const auto id : {UiTextId::DropItem, UiTextId::DropSearchHint,
+                              UiTextId::DropAll, UiTextId::DropNoMatches}) {
+            CHECK(std::string_view(UiText(id, locale)).size() > 0U);
+        }
+        for (const auto id : {UiTextId::DropUniqueBase, UiTextId::DropSetBase}) {
+            CHECK(std::string_view(UiText(id, locale)).find("{base}")
+                  != std::string_view::npos);
+        }
+    }
+}
+
+// A prewarm failure names the act being prewarmed, not the act and level of
+// the request that triggered it (#1233).
+void CheckHelperFailureAct() {
+    using RuffnecKk::MapSense::Detail::FormatHelperFailure;
+    const std::string prefix =
+        "MapSense helper failure: stage=process-exit operation=";
+    const std::string suffix =
+        " win32=0 exit=unavailable timeout=no cwd=[] command=[] output=[]";
+
+    // Act 1 request (act=0 level=1) whose prewarm of Act 5 fails.
+    CHECK(FormatHelperFailure({.stage = "process-exit", .operation = 3U,
+              .seed = 7U, .difficulty = 2U, .act = 0, .level = 1,
+              .prewarmAct = 4})
+        == prefix + "3 seed=7 difficulty=2 act=4 level=0" + suffix);
+    CHECK(FormatHelperFailure({.stage = "process-exit", .operation = 2U,
+              .seed = 7U, .difficulty = 2U, .act = 0, .level = 1})
+        == prefix + "2 seed=7 difficulty=2 act=0 level=1" + suffix);
+}
+
 int main(int argc, char** argv) {
     using namespace RuffnecKk::MapSense;
+    CheckHelperFailureAct();
     CheckTxtOnlyCatalogAdmission();
     if (argc == 2 && std::string_view(argv[1]) == "--txt-only-regression") {
         std::cout << "TXT-only catalog regression: " << (Failures ? "FAIL" : "PASS") << '\n';
+        return Failures ? EXIT_FAILURE : EXIT_SUCCESS;
+    }
+
+    // Reads a real excel directory (vanilla, pd2rX or an installed mod) and
+    // checks the catalogue it yields: no table is hand-listed, every settings
+    // key is valid and unique, every row has an item.
+    if (argc == 3 && std::string_view(argv[1]) == "--drop-tables") {
+        const std::filesystem::path directory(argv[2]);
+        const auto read = [&](const char* name) {
+            const auto path = (directory / name).string();
+            return std::filesystem::exists(path) ? ReadFile(path.c_str()) : std::string{};
+        };
+        const auto weapons = read("weapons.txt");
+        const auto armor = read("armor.txt");
+        const auto misc = read("misc.txt");
+        const auto itemTypes = read("itemtypes.txt");
+        const auto uniques = read("uniqueitems.txt");
+        const auto setItems = read("setitems.txt");
+        const auto sets = read("sets.txt");
+        const auto rows = ParseDropCatalogue(DropTables{
+            weapons, armor, misc, itemTypes, uniques, setItems, sets});
+        CHECK(rows.has_value());
+        std::size_t counts[4]{};
+        std::size_t items[4]{};
+        std::set<std::string> keys;
+        if (rows) {
+            for (const auto& row : *rows) {
+                ++counts[static_cast<std::size_t>(row.kind)];
+                items[static_cast<std::size_t>(row.kind)] += row.items.size();
+                CHECK(!row.items.empty());
+                for (const auto& item : row.items) {
+                    CHECK(IsValidDropItemCode(item.key));
+                    CHECK(keys.insert(item.key).second);
+                }
+            }
+            DropsOptions drops;
+            for (const auto& row : *rows) SetRowAll(drops, row, true);
+            Config config;
+            config.drops = drops;
+            const auto text = SerializeConfig(config);
+            const auto reloaded = ParseConfig(text);
+            CHECK(reloaded.drops.chatLine == drops.chatLine);
+            CHECK(SerializeConfig(reloaded) == text);
+        }
+        std::cout << "catalogue " << argv[2] << ": runes=" << counts[0] << " misc=" << counts[1]
+                  << " unique_bases=" << counts[2] << " (" << items[2] << " items)"
+                  << " set_bases=" << counts[3] << " (" << items[3] << " items) keys="
+                  << keys.size() << (Failures ? " FAIL" : " PASS") << '\n';
         return Failures ? EXIT_FAILURE : EXIT_SUCCESS;
     }
 
@@ -6105,12 +6889,14 @@ int main(int argc, char** argv) {
     CheckAutomapWaypointCatalogContract();
     CheckAutomapLevelCatalogContract();
     CheckTownWaypointLabelPolicy();
+    CheckDropMarkers();
+    CheckDropItems();
     CheckAutomapLabelResolutionPolicy();
     CheckNearAutomapLabelPlacement();
     CheckWaypointLabelResolutionPolicy();
     CheckExitLabelViewportPolicy();
 
-    static_assert(CurrentConfigSchemaVersion == 21);
+    static_assert(CurrentConfigSchemaVersion == 23);
     static_assert(MenuThemes.size() == 10U);
     static_assert(MenuScales.size() == 6U);
     static_assert(ResolveMenuScale(MenuScale::Automatic, 4.0F / 3.0F)
@@ -6819,7 +7605,7 @@ theme = "arcane_sanctuary"
         == MenuScale::Automatic);
     const auto serializedSchema16 = SerializeConfig(
         schema16FeatureMastersAndTheme);
-    CHECK(serializedSchema16.find("schema_version = 21")
+    CHECK(serializedSchema16.find("schema_version = 23")
         != std::string::npos);
     CHECK(serializedSchema16.find("features_enabled") == std::string::npos);
     CHECK(serializedSchema16.find("[overlay]\nenabled")

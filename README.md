@@ -49,7 +49,7 @@ or tests that belong to that component. The table highlights several of those pl
 | Cast Triggers | Adds chance-to-cast events for modders, including skill casts, Open Wounds, Crushing Blow, and attack attempts. | Trigger families, conditions, and skills. |
 | Armageddon-Hurricane CtC Fix | Lets Armageddon and Hurricane start correctly from chance-to-cast effects. | No extra options. |
 | Resistance Floor | Configures minimum resistances for characters, minions, and monsters. | Limits for each category. |
-| MapSense | Reveals maps, marks destinations, draws GPS routes, and includes a map seed selector. | Walk/Run and Teleport routes, markers, themes, and custom destinations. |
+| MapSense | Reveals maps, marks destinations, draws GPS routes, includes a map seed selector, and can announce chosen drops. | Walk/Run and Teleport routes, markers, themes, custom destinations, and Drop Markers (off by default). |
 | PlayerX Scaling Tweaks | Extends `/players` controls. | Command limit, minimum setting, monster XP and life scaling caps, NoDrop party simulation, and optional Battle.net-style scaling. |
 | Doll Explosion | Delays undead Doll death explosions and makes their physical damage configurable. | Monster IDs, timing, radius, and damage formula. |
 | Shared Waypoints | Shares discovered waypoints between offline characters in a compatible mod while respecting act and quest progression. | No extra options. |

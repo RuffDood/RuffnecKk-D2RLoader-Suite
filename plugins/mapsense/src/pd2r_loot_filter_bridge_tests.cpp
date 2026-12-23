@@ -166,6 +166,38 @@ int wmain(int argc, wchar_t** argv) {
     RestoreAutomapHookRoute();
     CHECK(*slot == trampoline);
 
+    // D2RLoader 1.4.2 puts a second relay behind the first: entry E9, FF25 beside the game image,
+    // FF25 in the loader's hook table, then the callback. The slot holds a jump to the trampoline
+    // (both read live, #1284).
+    auto* originalStub = fixture + 0x8C0;
+    AbsoluteJump(originalStub, trampoline);
+    *slot = originalStub;
+    AbsoluteJump(fixture + 0x800, fixture + 0x840);
+    AbsoluteJump(fixture + 0x840, image + callbackRva);
+    CHECK(QualifyAutomapHookRoute(&context, Expected, route));
+    CHECK(route.slot == slot && route.owner == AutomapOwner::Pd2rLootFilter);
+    CHECK(InstallAutomapHookRoute(&context, Expected, route, Observe, Original, ObserveOnly));
+    NativeCalls = 0; ObserverCalls = 0;
+    callback(reinterpret_cast<void*>(0x1230), reinterpret_cast<void*>(0x4560));
+    CHECK(NativeCalls == 1 && ObserverCalls == 1);
+    RestoreAutomapHookRoute();
+    CHECK(*slot == originalStub);
+    // A stub that leads anywhere but the trampoline, or through a second jump, is refused.
+    AbsoluteJump(originalStub, reinterpret_cast<void*>(&Native));
+    CHECK(!QualifyAutomapHookRoute(&context, Expected, route));
+    AbsoluteJump(originalStub, fixture + 0x8E0);
+    AbsoluteJump(fixture + 0x8E0, trampoline);
+    CHECK(!QualifyAutomapHookRoute(&context, Expected, route));
+    *slot = trampoline;
+    CHECK(QualifyAutomapHookRoute(&context, Expected, route));
+    // A third relay, and a chain that loops, are refused.
+    AbsoluteJump(fixture + 0x840, fixture + 0x880);
+    AbsoluteJump(fixture + 0x880, image + callbackRva);
+    CHECK(!QualifyAutomapHookRoute(&context, Expected, route));
+    AbsoluteJump(fixture + 0x840, fixture + 0x800);
+    CHECK(!QualifyAutomapHookRoute(&context, Expected, route));
+    AbsoluteJump(fixture + 0x840, image + callbackRva);
+
     // Competing owners, modifications and unavailable diagnostics are rejected.
     Owner = "other-plugin"; CHECK(!QualifyAutomapHookRoute(&context, Expected, route));
     Owner = "loot-filter2"; CHECK(!QualifyAutomapHookRoute(&context, Expected, route));
