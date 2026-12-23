@@ -111,6 +111,77 @@ weights = [1, 3, 3, 1]
     Check(legacy.rare.size() == 2);
     CheckDistribution(legacy.rare[0], 1, {1, 1});
 
+    // A file D2RLoader 1.4.2 mixed: advanced categories, then the simple-format defaults it appended.
+    const std::string advanced = R"toml(
+[plugin]
+enabled = true
+[[rare.categories]]
+name = "regular_rare_items"
+item_types = ["*"]
+counts = [3, 4, 5, 6]
+[[rare.categories.steps]]
+minimum_item_level = 1
+weights = [0, 0, 0, 1]
+[diagnostics]
+enabled = false
+)toml";
+    const std::string appended = R"toml(
+[crafted]
+from_level_1 = [40, 20, 20, 20]
+[magic]
+weapons_and_armor = 65
+jewels_rings_and_amulets = 85
+charms = 90
+[rare_jewels]
+from_level_1 = [50, 50]
+[regular_rare_items]
+from_level_1 = [12.5, 37.5, 37.5, 12.5]
+)toml";
+    const auto mixed = Parse(advanced + appended);
+    Check(mixed.ignoredSimpleTables
+        == std::vector<std::string>{"magic", "rare_jewels", "regular_rare_items", "crafted"});
+    Check(mixed.magic.empty() && mixed.crafted.empty() && mixed.rare.size() == 1);
+    CheckDistribution(mixed.rare[0], 1, {0, 0, 0, 1});
+    Check(Parse(appended + advanced).rare.size() == 1);
+    Check(Parse(advanced).ignoredSimpleTables.empty());
+    Check(config.ignoredSimpleTables.empty());
+    // A mistake is still refused: in the advanced tables, and in a value or key of an ignored one.
+    Check(Throws(advanced + "[crafted]\nfrom_level_1 = [40, 20, twenty, 20]\n"));
+    Check(Throws(advanced + "[magic]\ncharm = 90\n"));
+    Check(Throws(advanced + "[magic]\ncharms = high\n"));
+    Check(Throws(advanced + "[unknown]\n"));
+    Check(Throws(advanced + "[[rare.categories]]\nname = \"late\"\nitem_types = [\"ring\"]\ncounts = [3]\n" + appended));
+
+    // An advanced file with the legacy [plugin] diagnostics key, then the [diagnostics] table D2RLoader appended.
+    const auto legacyAdvanced = [](const std::string& legacyValue) {
+        return "[plugin]\nenabled = true\ndiagnostics = " + legacyValue + R"toml(
+[[rare.categories]]
+name = "regular_rare_items"
+item_types = ["*"]
+counts = [3, 4, 5, 6]
+[[rare.categories.steps]]
+minimum_item_level = 1
+weights = [0, 0, 0, 1]
+)toml";
+    };
+    const std::string diagnosticsOff = "[diagnostics]\nenabled = false\n";
+    const std::string diagnosticsOn = "[diagnostics]\nenabled = true\n";
+    const auto legacyOn = Parse(legacyAdvanced("true") + diagnosticsOff + appended);
+    Check(legacyOn.diagnostics);
+    Check(legacyOn.ignoredDiagnosticsTable);
+    Check(legacyOn.ignoredSimpleTables.size() == 4);
+    Check(!Parse(legacyAdvanced("false") + diagnosticsOn).diagnostics);
+    Check(Parse(diagnosticsOff + legacyAdvanced("true")).diagnostics);
+    Check(!Parse(legacyAdvanced("true")).ignoredDiagnosticsTable);
+    Check(!mixed.ignoredDiagnosticsTable);
+    Check(Throws(legacyAdvanced("true") + diagnosticsOff + diagnosticsOff));
+    Check(Throws(advanced + diagnosticsOff));
+    Check(Throws(legacyAdvanced("true\ndiagnostics = true") + diagnosticsOff));
+    Check(Throws(legacyAdvanced("true") + diagnosticsOff + "enabled = false\n"));
+    Check(Throws(legacyAdvanced("true") + "[diagnostics]\nenable = false\n"));
+    Check(Throws(legacyAdvanced("true") + "[diagnostics]\nenabled = 0\n"));
+    Check(Throws(legacyAdvanced("1") + diagnosticsOff));
+
     const auto diagnostics = Parse(R"toml(
 [plugin]
 enabled = false
@@ -190,6 +261,7 @@ from_level_1 = [12.5, 37.5, 37.5, 12.5]
 [crafted]
 from_level_1 = [40, 20, 20, 20]
 )toml"));
+    // Mixed with an advanced category that has no step.
     Check(Throws(R"toml(
 [plugin]
 enabled = true

@@ -10,7 +10,8 @@
     "pluginSdkOverrides": {
       "ruffneckk-vendor-stock-refresh": "6eb8f8b6192868214706bd6d528c5294f2f551b7",
       "ruffneckk-mass-identify": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
-      "ruffneckk-instant-mercenary-auras": "8d6bf3633554800f0f870d9ae84fc1935ce223a3"
+      "ruffneckk-instant-mercenary-auras": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
+      "ruffneckk-progressive-affixes": "8d6bf3633554800f0f870d9ae84fc1935ce223a3"
     },
     "loaderArchiveSha256": "923B4933476A8649B7D7C4B50286C0E7FC64CE013B561A446C152A41868C4EDB",
     "d2rCoreSha256": "013B047612BFF0EB564891037508FD43D03AFDFB20BFEB9B5BC683B36559FFC6"

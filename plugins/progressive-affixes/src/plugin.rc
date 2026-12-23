@@ -1,11 +1,11 @@
 #include <D2RLPlugin/resource.h>
 #include <D2RLPlugin/version.h>
 
-D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_API_VERSION) }
+D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_ABI_VERSION) }
 
 1 VERSIONINFO
-FILEVERSION 0,3,5,0
-PRODUCTVERSION 0,3,5,0
+FILEVERSION 0,3,6,0
+PRODUCTVERSION 0,3,6,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -13,11 +13,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "RuffnecKk"
       VALUE "FileDescription", "Increases generated item affix counts as item levels rise."
-      VALUE "FileVersion", "0.3.5"
+      VALUE "FileVersion", "0.3.6"
       VALUE "InternalName", "ruffneckk-progressive-affixes"
       VALUE "OriginalFilename", "d2rl-ruffneckk-progressive-affixes.dll"
       VALUE "ProductName", "Progressive Affixes"
-      VALUE "ProductVersion", "0.3.5"
+      VALUE "ProductVersion", "0.3.6"
     END
   END
   BLOCK "VarFileInfo"

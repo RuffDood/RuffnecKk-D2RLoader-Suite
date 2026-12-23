@@ -1,0 +1,8 @@
+#pragma once
+
+// Generated from config/ruffneckk-progressive-affixes.toml.
+namespace RuffnecKk::ProgressiveAffixes {
+
+inline constexpr char DefaultConfigToml[] = R"toml(@PROGRESSIVE_AFFIXES_DEFAULT_CONFIG@)toml";
+
+} // namespace RuffnecKk::ProgressiveAffixes

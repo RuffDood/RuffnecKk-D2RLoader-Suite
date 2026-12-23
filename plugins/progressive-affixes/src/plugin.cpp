@@ -1,5 +1,6 @@
 #include <D2RLPlugin/api.h>
 
+#include "default_config.hpp"
 #include "policy.hpp"
 #include "rare_patch.hpp"
 #include "relay.hpp"
@@ -22,6 +23,7 @@ namespace RuffnecKk::ProgressiveAffixes {
 namespace {
 
 constexpr std::size_t MaximumConfigBytes = 65'536;
+constexpr std::uint32_t MaximumLoggedSelections = 256;
 
 constexpr std::uintptr_t GeneralSeedRollRva = 0x153B00;
 constexpr std::uintptr_t PowerOfTwoSeedRollRva = 0x367160;
@@ -101,9 +103,9 @@ std::atomic<std::uint64_t> RareSelections{};
 std::atomic<std::uint64_t> CraftedSelections{};
 std::atomic_flag RuntimeConfigErrorLogged = ATOMIC_FLAG_INIT;
 std::atomic_bool TypeResolutionReported{};
-std::atomic_bool MagicSelectionReported{};
-std::atomic_bool RareSelectionReported{};
-std::atomic_bool CraftedSelectionReported{};
+std::atomic<std::uint32_t> MagicSelectionsLogged{};
+std::atomic<std::uint32_t> RareSelectionsLogged{};
+std::atomic<std::uint32_t> CraftedSelectionsLogged{};
 thread_local ResolvedTypeCache TypeCache{};
 
 template <typename Function>
@@ -114,6 +116,10 @@ Function At(std::uintptr_t rva) noexcept {
 bool LoadConfig() noexcept {
     Settings = {};
     LoadedConfigPath = "ruffneckk-progressive-affixes.toml";
+
+    // Not d2rlplugin_embed_config: D2RLoader 1.4.2 appends every declared default that a file lacks, which puts
+    // simple-format tables into an advanced file.
+    static_cast<void>(Context->EnsureConfig(DefaultConfigToml));
 
     std::array<char, MaximumConfigBytes> buffer{};
     std::uint32_t requiredSize{};
@@ -138,25 +144,38 @@ bool LoadConfig() noexcept {
         Context->LogError(message.c_str());
         return false;
     }
+    if (!Settings.ignoredSimpleTables.empty()) {
+        std::string message =
+            "ProgressiveAffixes: the configuration mixes the simple and advanced formats; "
+            "the advanced settings are used and these tables are ignored:";
+        for (const auto& table : Settings.ignoredSimpleTables) message += " [" + table + "]";
+        message += '.';
+        Context->LogWarn(message.c_str());
+    }
+    if (Settings.ignoredDiagnosticsTable) {
+        Context->LogWarn(
+            "ProgressiveAffixes: the configuration sets diagnostics twice; "
+            "[plugin] diagnostics is used and [diagnostics] enabled is ignored.");
+    }
     return true;
 }
 
-void LogFirstSelection(
-        std::atomic_bool& reported,
+void LogSelection(
+        std::atomic<std::uint32_t>& logged,
         const char* quality,
         const std::string& category,
         std::int32_t itemLevel,
         std::int32_t affixCount) noexcept {
-    if (!Settings.diagnostics || !Context
-            || reported.exchange(true, std::memory_order_acq_rel)) {
-        return;
-    }
+    if (!Settings.diagnostics || !Context) return;
+    const auto number = logged.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (number > MaximumLoggedSelections) return;
     char message[256]{};
     std::snprintf(
         message,
         sizeof(message),
-        "ProgressiveAffixes diagnostics: first %s selection used category=%s, ilvl=%d, affixes=%d.",
+        "ProgressiveAffixes diagnostics: %s selection %u used category=%s, ilvl=%d, affixes=%d.",
         quality,
+        number,
         category.c_str(),
         itemLevel,
         affixCount);
@@ -346,8 +365,8 @@ extern "C" std::int32_t __fastcall SelectMagicPrefixValue(
     const auto* step = category ? FindStep(category->steps, level) : nullptr;
     if (step && step->minimumAffixes == 2) {
         MagicSelections.fetch_add(1, std::memory_order_relaxed);
-        LogFirstSelection(
-            MagicSelectionReported,
+        LogSelection(
+            MagicSelectionsLogged,
             "Magic",
             category->name,
             level,
@@ -387,8 +406,8 @@ extern "C" std::int32_t __fastcall SelectRareCount(
     if (!category || !step) return VanillaRareCount(seed, item);
     const auto count = PickWeightedCount(*category, *step, CustomRoll(seed, *step));
     RareSelections.fetch_add(1, std::memory_order_relaxed);
-    LogFirstSelection(
-        RareSelectionReported,
+    LogSelection(
+        RareSelectionsLogged,
         "Rare",
         category->name,
         level,
@@ -409,8 +428,8 @@ extern "C" std::int32_t __fastcall SelectCraftedCount(
     if (!category || !step) return VanillaCraftedCount(seed, level);
     const auto count = PickWeightedCount(*category, *step, CustomRoll(seed, *step));
     CraftedSelections.fetch_add(1, std::memory_order_relaxed);
-    LogFirstSelection(
-        CraftedSelectionReported,
+    LogSelection(
+        CraftedSelectionsLogged,
         "Crafted",
         category->name,
         level,
@@ -611,14 +630,11 @@ bool ValidateComposableItemTypeEntry(
     }
     if (Matches(CheckItemTypeRva, entry)) return true;
 
-    const D2RL::DiagnosticsServiceV1* diagnostics{};
-    if (Context->QueryService(
-            D2RL::ServiceId::Diagnostics,
-            D2RL::DiagnosticsServiceV1Version,
-            &diagnostics) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasDiagnosticsServiceV1Field(
+    const D2RL::DiagnosticsService* diagnostics{};
+    if (Context->QueryService(&diagnostics) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasDiagnosticsServiceField(
             diagnostics,
-            D2RL::DiagnosticsServiceV1RequiredSize)
+            D2RL::DiagnosticsServiceRequiredSize)
         || !diagnostics->queryHookStatus) {
         Context->LogError(
             "ProgressiveAffixes: Diagnostics v1 is required to validate the shared item-type entry.");
@@ -814,7 +830,7 @@ auto Status(
     std::snprintf(
         message,
         sizeof(message),
-        "Progressive Affixes 0.3.5: %s; diagnostics=%s; config=%s; categories magic=%zu rare=%zu crafted=%zu; types resolved=%u unresolved=%u; selections magic=%llu rare=%llu crafted=%llu.",
+        "Progressive Affixes 0.3.6: %s; diagnostics=%s; config=%s; categories magic=%zu rare=%zu crafted=%zu; types resolved=%u unresolved=%u; selections magic=%llu rare=%llu crafted=%llu.",
         RuntimeConfigRejected.load(std::memory_order_acquire)
             ? "runtime configuration rejected"
             : (Operational.load(std::memory_order_acquire) ? "active" : "disabled"),
@@ -839,10 +855,10 @@ namespace {
 
 constexpr D2RL::PluginInfo Info{
     .infoSize = D2RL::PluginInfoSize,
-    .apiVersion = D2RL_PLUGIN_API_VERSION,
+    .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-progressive-affixes",
     .name = "Progressive Affixes",
-    .version = "0.3.5",
+    .version = "0.3.6",
     .author = "RuffnecKk",
     .description = "Increases generated item affix counts as item levels rise.",
     .flags = D2RL::PluginFlags::Server | D2RL::PluginFlags::NativeHooks,
@@ -858,7 +874,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         const D2RL::PluginContext* context) noexcept -> bool {
     using namespace RuffnecKk::ProgressiveAffixes;
     if (!D2RL::HasContext(context)
-        || context->apiVersion != D2RL_PLUGIN_API_VERSION) {
+        || context->abiVersion != D2RL_PLUGIN_ABI_VERSION) {
         return false;
     }
     Context = context;
@@ -872,9 +888,9 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     CraftedSelections.store(0, std::memory_order_relaxed);
     RuntimeConfigErrorLogged.clear(std::memory_order_relaxed);
     TypeResolutionReported.store(false, std::memory_order_relaxed);
-    MagicSelectionReported.store(false, std::memory_order_relaxed);
-    RareSelectionReported.store(false, std::memory_order_relaxed);
-    CraftedSelectionReported.store(false, std::memory_order_relaxed);
+    MagicSelectionsLogged.store(0, std::memory_order_relaxed);
+    RareSelectionsLogged.store(0, std::memory_order_relaxed);
+    CraftedSelectionsLogged.store(0, std::memory_order_relaxed);
     TypeCache = {};
     if (!Base) {
         Context->LogError(
@@ -884,7 +900,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     if (!LoadConfig()) return false;
     if (!Settings.enabled) {
         const auto message = std::string(
-            "Progressive Affixes 0.3.5 by RuffnecKk loaded disabled; config=")
+            "Progressive Affixes 0.3.6 by RuffnecKk loaded disabled; config=")
             + LoadedConfigPath + ".";
         Context->LogInfo(message.c_str());
         static_cast<void>(Context->RegisterConsoleCommand(
@@ -924,7 +940,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
             "ProgressiveAffixes: optional status command could not be registered.");
     }
     const auto message = std::string(
-        "Progressive Affixes 0.3.5 by RuffnecKk active; config=")
+        "Progressive Affixes 0.3.6 by RuffnecKk active; config=")
         + LoadedConfigPath + ".";
     Context->LogInfo(message.c_str());
     return true;
