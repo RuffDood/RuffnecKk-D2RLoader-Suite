@@ -1,9 +1,10 @@
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
-    project(RuffnecKkMapSense VERSION 2.3.0 LANGUAGES C CXX RC)
+    project(RuffnecKkMapSense VERSION 2.3.1 LANGUAGES C CXX RC)
     include(CTest)
     option(RUFFNECKK_SUITE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
     add_subdirectory(../../third_party/PluginSDK "${CMAKE_BINARY_DIR}/_deps/PluginSDK")
+    add_subdirectory(../../third_party/PluginSDK-v0.6.0 "${CMAKE_BINARY_DIR}/_deps/PluginSDK-v0.6.0")
     add_subdirectory(../../common "${CMAKE_BINARY_DIR}/_deps/common")
 else()
     enable_language(C)
@@ -83,7 +84,7 @@ target_compile_definitions(ruffneckk_mapsense_game_sites PRIVATE WIN32_LEAN_AND_
 target_include_directories(ruffneckk_mapsense_game_sites PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/patterns"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/game-patterns")
-target_link_libraries(ruffneckk_mapsense_game_sites PUBLIC D2RLPlugin::D2RLPlugin)
+target_link_libraries(ruffneckk_mapsense_game_sites PUBLIC D2RLPluginV060::D2RLPluginV060)
 if(MSVC)
     target_compile_options(ruffneckk_mapsense_game_sites PRIVATE /W4 /permissive- /EHsc /utf-8)
 endif()
@@ -137,7 +138,7 @@ target_include_directories(ruffneckk_mapsense PRIVATE "${MAP_SEED_SELECTOR_GENER
 target_link_libraries(ruffneckk_mapsense PRIVATE
     ruffneckk_mapsense_game_sites
     user32
-    RuffnecKk::Common
+    RuffnecKk::CommonV060
     ruffneckk_mapsense_imgui
     minhook
     tomlplusplus::tomlplusplus
@@ -186,7 +187,7 @@ if(BUILD_TESTING)
         src/seed_selector/map_seed_selector.cpp
         src/seed_selector/seed_selector_hooks.asm)
     target_include_directories(ruffneckk_mapsense_seed_selector_tests PRIVATE src)
-    target_link_libraries(ruffneckk_mapsense_seed_selector_tests PRIVATE RuffnecKk::Common)
+    target_link_libraries(ruffneckk_mapsense_seed_selector_tests PRIVATE RuffnecKk::CommonV060)
     add_test(NAME ruffneckk.mapsense.seed-selector COMMAND ruffneckk_mapsense_seed_selector_tests)
 
     add_executable(ruffneckk_mapsense_helper_failure_tests src/helper_failure_diagnostics_tests.cpp)
@@ -196,7 +197,7 @@ if(BUILD_TESTING)
     add_executable(ruffneckk_mapsense_reimagined_stat_tests
         src/reimagined_stat_compat.cpp src/max_life_102_compat.cpp src/reimagined_stat_compat_tests.cpp)
     target_link_libraries(ruffneckk_mapsense_reimagined_stat_tests PRIVATE
-        RuffnecKk::Common RuffnecKk::NativeStatCompat)
+        RuffnecKk::CommonV060 RuffnecKk::NativeStatCompat)
     target_compile_definitions(ruffneckk_mapsense_reimagined_stat_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(ruffneckk_mapsense_reimagined_stat_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_MAPS_TEST_DLL "" CACHE FILEPATH "Offline reference Reimagined Maps DLL")
@@ -211,7 +212,7 @@ if(BUILD_TESTING)
     endif()
     add_executable(ruffneckk_mapsense_automap_bridge_tests
         src/automap_hook_bridge.cpp src/automap_hook_bridge_tests.cpp)
-    target_link_libraries(ruffneckk_mapsense_automap_bridge_tests PRIVATE RuffnecKk::Common)
+    target_link_libraries(ruffneckk_mapsense_automap_bridge_tests PRIVATE RuffnecKk::CommonV060)
     target_compile_definitions(ruffneckk_mapsense_automap_bridge_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     target_compile_options(ruffneckk_mapsense_automap_bridge_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_MAPS_0125_TEST_DLL "" CACHE FILEPATH "Offline reference Maps 0.12.5 DLL")
@@ -228,7 +229,7 @@ if(BUILD_TESTING)
         src/tracked_native_transform_compat_tests.cpp)
     target_compile_features(ruffneckk_mapsense_tracked_native_transform_tests PRIVATE cxx_std_20)
     target_link_libraries(ruffneckk_mapsense_tracked_native_transform_tests PRIVATE
-        RuffnecKk::Common)
+        RuffnecKk::CommonV060)
     if(MSVC)
         target_compile_options(ruffneckk_mapsense_tracked_native_transform_tests PRIVATE
             /W4 /permissive- /EHsc /utf-8
@@ -293,7 +294,7 @@ if(BUILD_TESTING)
         WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
         RUFFNECKK_MAPSENSE_ENABLE_GPS_COLLISION_PROBE=0)
     target_link_libraries(ruffneckk_mapsense_gps_collision_probe_tests PRIVATE
-        D2RLPlugin::D2RLPlugin RuffnecKk::SehCall bcrypt)
+        D2RLPluginV060::D2RLPluginV060 RuffnecKk::SehCall bcrypt)
     if(MSVC)
         target_compile_options(ruffneckk_mapsense_gps_collision_probe_tests PRIVATE
             /W4 /permissive- /EHsc /utf-8
@@ -382,7 +383,7 @@ if(BUILD_TESTING)
         src/gps_route_artifact_tests.cpp)
     target_compile_features(ruffneckk_mapsense_gps_route_tests PRIVATE cxx_std_20)
     target_link_libraries(ruffneckk_mapsense_gps_route_tests PRIVATE
-        D2RLPlugin::D2RLPlugin)
+        D2RLPluginV060::D2RLPluginV060)
     # gps_route_serve_client.hpp brings in windows.h ahead of the SDK headers; without NOMINMAX
     # its max() macro breaks std::numeric_limits<>::max() in D2RLPlugin/item.h under MSVC.
     target_compile_definitions(ruffneckk_mapsense_gps_route_tests PRIVATE
@@ -415,7 +416,7 @@ if(BUILD_TESTING)
     target_compile_definitions(ruffneckk_mapsense_font_tests PRIVATE
         WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     target_link_libraries(ruffneckk_mapsense_font_tests PRIVATE
-        RuffnecKk::Common ruffneckk_mapsense_imgui)
+        RuffnecKk::CommonV060 ruffneckk_mapsense_imgui)
     if(MSVC)
         target_compile_options(ruffneckk_mapsense_font_tests PRIVATE
             /W4 /permissive- /EHsc /utf-8
@@ -429,7 +430,7 @@ if(BUILD_TESTING)
     target_compile_definitions(ruffneckk_mapsense_settings_panel_tests PRIVATE
         WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
     target_link_libraries(ruffneckk_mapsense_settings_panel_tests PRIVATE
-        RuffnecKk::Common ruffneckk_mapsense_imgui tomlplusplus::tomlplusplus)
+        RuffnecKk::CommonV060 ruffneckk_mapsense_imgui tomlplusplus::tomlplusplus)
     if(MSVC)
         target_compile_options(ruffneckk_mapsense_settings_panel_tests PRIVATE
             /W4 /permissive- /EHsc /utf-8
@@ -455,7 +456,7 @@ if(BUILD_TESTING)
         WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
     )
     target_link_libraries(ruffneckk_mapsense_tests PRIVATE
-        RuffnecKk::Common
+        RuffnecKk::CommonV060
         RuffnecKk::NativeStatCompat
         tomlplusplus::tomlplusplus
         nlohmann_json::nlohmann_json
@@ -511,14 +512,14 @@ endif()
 
 if(BUILD_TESTING)
     add_executable(mapsense_esr_diagnostic_tests src/esr_startup_diagnostic_tests.cpp)
-    target_link_libraries(mapsense_esr_diagnostic_tests PRIVATE RuffnecKk::Common)
+    target_link_libraries(mapsense_esr_diagnostic_tests PRIVATE RuffnecKk::CommonV060)
     target_compile_options(mapsense_esr_diagnostic_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     add_test(NAME ruffneckk.mapsense.esr-startup-diagnostic COMMAND mapsense_esr_diagnostic_tests)
 endif()
 
 if(BUILD_TESTING)
     add_executable(mapsense_celestial_bridge_tests src/automap_hook_bridge.cpp src/celestial_automap_bridge_tests.cpp)
-    target_link_libraries(mapsense_celestial_bridge_tests PRIVATE RuffnecKk::Common)
+    target_link_libraries(mapsense_celestial_bridge_tests PRIVATE RuffnecKk::CommonV060)
     target_compile_options(mapsense_celestial_bridge_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_CELESTIAL_TEST_DLL "" CACHE FILEPATH "Offline CelestialRayOne Loot Filter 1.5.3 reference DLL")
     if(RUFFNECKK_MAPSENSE_CELESTIAL_TEST_DLL)
@@ -531,7 +532,7 @@ if(BUILD_TESTING)
     endif()
     add_executable(mapsense_pd2r_loot_filter_bridge_tests
         src/automap_hook_bridge.cpp src/pd2r_loot_filter_bridge_tests.cpp)
-    target_link_libraries(mapsense_pd2r_loot_filter_bridge_tests PRIVATE RuffnecKk::Common)
+    target_link_libraries(mapsense_pd2r_loot_filter_bridge_tests PRIVATE RuffnecKk::CommonV060)
     target_compile_options(mapsense_pd2r_loot_filter_bridge_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_PD2R_LOOT_FILTER_TEST_DLL "" CACHE FILEPATH
         "Offline PD2R loot-filter.dll reference (SHA-256 in pd2r_loot_filter_automap_witness.hpp)")
@@ -543,7 +544,7 @@ endif()
 
 if(BUILD_TESTING)
     add_executable(mapsense_max_life_102_tests src/max_life_102_compat.cpp src/max_life_102_compat_tests.cpp)
-    target_link_libraries(mapsense_max_life_102_tests PRIVATE RuffnecKk::Common RuffnecKk::NativeStatCompat)
+    target_link_libraries(mapsense_max_life_102_tests PRIVATE RuffnecKk::CommonV060 RuffnecKk::NativeStatCompat)
     target_compile_options(mapsense_max_life_102_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
     set(RUFFNECKK_MAPSENSE_MAX_LIFE_TEST_DLL "" CACHE FILEPATH "Offline Max Life One 1.0.2 reference DLL")
     if(RUFFNECKK_MAPSENSE_MAX_LIFE_TEST_DLL)

@@ -42,8 +42,8 @@ D2RL::Diagnostics::Result Query(const D2RL::PluginContext*,
     std::memcpy(status->ownerPluginId, Owner, std::strlen(Owner) + 1U);
     return D2RL::Diagnostics::Result::Success;
 }
-D2RL::DiagnosticsServiceV1 Diagnostics{D2RL::DiagnosticsServiceV1Size,
-    D2RL::DiagnosticsServiceV1Version, Query};
+D2RL::DiagnosticsService Diagnostics{D2RL::DiagnosticsServiceSize,
+    D2RL::DiagnosticsService::AbiVersion, Query};
 D2RL::ServiceQueryResult Service(const D2RL::PluginContext*, D2RL::ServiceId,
         std::uint32_t, const void** result) noexcept {
     *result = &Diagnostics;
@@ -97,7 +97,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto savedSlot = *slot;
     D2RL::PluginApi api{.apiSize = D2RL::PluginApiSize,
         .logInfo = Log, .installInlineHook = Install, .queryService = Service};
-    D2RL::PluginContext context{.contextSize = D2RL::PluginContextSize, .apiVersion = D2RL_PLUGIN_API_VERSION,
+    D2RL::PluginContext context{.contextSize = D2RL::PluginContextSize, .abiVersion = D2RL_PLUGIN_ABI_VERSION,
         .api = &api, .exeBase = reinterpret_cast<std::uintptr_t>(fixture)};
     AutomapHookRoute route{};
     std::memcpy(entry, Expected.data(), Expected.size());

@@ -1,11 +1,11 @@
 #include <D2RLPlugin/resource.h>
 #include <D2RLPlugin/version.h>
 
-D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_API_VERSION) }
+D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_ABI_VERSION) }
 
 1 VERSIONINFO
- FILEVERSION 2,3,0,0
- PRODUCTVERSION 2,3,0,0
+ FILEVERSION 2,3,1,0
+ PRODUCTVERSION 2,3,1,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -13,11 +13,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "RuffnecKk"
       VALUE "FileDescription", "Reveals maps, marks monsters, and draws Direct and GPS navigation on D2R's native automap."
-      VALUE "FileVersion", "2.3.0"
+      VALUE "FileVersion", "2.3.1"
       VALUE "InternalName", "mapsense"
       VALUE "OriginalFilename", "d2rl-ruffneckk-mapsense.dll"
       VALUE "ProductName", "RuffnecKk MapSense"
-      VALUE "ProductVersion", "2.3.0"
+      VALUE "ProductVersion", "2.3.1"
     END
   END
   BLOCK "VarFileInfo"

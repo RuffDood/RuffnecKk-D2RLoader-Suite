@@ -11,9 +11,9 @@ namespace {
 
 struct NativePanelState {
     const D2RL::PluginContext* context{};
-    const D2RL::ResourceServiceV1* resources{};
-    const D2RL::PanelServiceV1* panels{};
-    const D2RL::SharedEventServiceV1* sharedEvents{};
+    const D2RL::ResourceService* resources{};
+    const D2RL::PanelService* panels{};
+    const D2RL::SharedEventService* sharedEvents{};
     D2RL::Resources::RegistrationHandle resourceHandle{
         D2RL::Resources::InvalidHandle};
     D2RL::Panels::RegistrationHandle panelHandle{
@@ -103,11 +103,11 @@ void CleanupRegistrations() noexcept {
 auto QueryServices() noexcept -> bool {
     if (State.context->QueryService(
             D2RL::ServiceId::Resource,
-            D2RL::ResourceServiceV1Version,
+            D2RL::ResourceService::AbiVersion,
             &State.resources) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasResourceServiceV1Field(
+        || !D2RL::HasResourceServiceField(
             State.resources,
-            D2RL::ResourceServiceV1RequiredSize)
+            D2RL::ResourceServiceRequiredSize)
         || State.resources->registerResource == nullptr
         || State.resources->unregisterResource == nullptr) {
         State.context->LogWarn(
@@ -116,11 +116,11 @@ auto QueryServices() noexcept -> bool {
     }
     if (State.context->QueryService(
             D2RL::ServiceId::Panel,
-            D2RL::PanelServiceV1Version,
+            D2RL::PanelService::AbiVersion,
             &State.panels) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasPanelServiceV1Field(
+        || !D2RL::HasPanelServiceField(
             State.panels,
-            D2RL::PanelServiceV1RequiredSize)
+            D2RL::PanelServiceRequiredSize)
         || State.panels->registerPanel == nullptr
         || State.panels->unregisterPanel == nullptr
         || State.panels->getPanelInfo == nullptr
@@ -132,11 +132,11 @@ auto QueryServices() noexcept -> bool {
     }
     if (State.context->QueryService(
             D2RL::ServiceId::SharedEvent,
-            D2RL::SharedEventServiceV1Version,
+            D2RL::SharedEventService::AbiVersion,
             &State.sharedEvents) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasSharedEventServiceV1Field(
+        || !D2RL::HasSharedEventServiceField(
             State.sharedEvents,
-            D2RL::SharedEventServiceV1RequiredSize)
+            D2RL::SharedEventServiceRequiredSize)
         || State.sharedEvents->registerUiMessageListener == nullptr
         || State.sharedEvents->unregisterUiMessageListener == nullptr) {
         State.context->LogWarn(
