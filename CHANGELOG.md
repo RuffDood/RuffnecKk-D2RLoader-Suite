@@ -9,6 +9,10 @@
 - With diagnostics on, the log names the first 256 selections of each quality instead of only the first.
 - Requires D2RLoader 1.4 or later (PluginSDK v0.5.0, plugin ABI 5). Keep 0.3.5 on D2RLoader 1.3.
 
+Checked live on pd2rX with D2RLoader 1.4.2. An earlier 0.3.6 build gave the
+configured affix counts on 20 magic, 25 rare and 3 crafted items. The final
+build repeated 10 rare rings. D2RLoader 1.4.1 and multiplayer were not checked.
+
 ## Instant Mercenary Auras 1.1.1 - 2026-12-20
 
 - New in the Suite. Starts a mercenary's aura as soon as it is hired, resurrected, or enters the game, instead of waiting for its first natural pulse.

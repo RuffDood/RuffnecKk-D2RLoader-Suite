@@ -18,6 +18,9 @@ ctest --test-dir <build> -C Release -R progressive-affixes
 ```
 
 - Two builds, one from a checkout and one from a fresh `git archive`, gave the same DLL byte for byte.
+- Game check with pd2rX on D2RLoader 1.4.2, with this DLL: pd2rX's own config loaded with no warning and stayed
+  unchanged. A mixed file with the older `diagnostics` key loaded with both warnings, and 10 rare rings at item level
+  99 had 6 affixes each. The larger affix sample was taken with an earlier 0.3.6 build.
 - The TOML is the plugin's default config. pd2rX ships its own in `companions/config/`.
 - License: MIT (`/LICENSE` at the repository root, `/THIRD_PARTY_NOTICES.md` for third parties).
 
