@@ -3,15 +3,11 @@
 ## Progressive Affixes 0.3.6 - 2026-12-22
 
 - Loads on D2RLoader 1.4.2 with an advanced-format config. That loader adds missing default settings to config files, and 0.3.5 refused the mix, so items rolled D2R's own affix counts.
-- In a file with both formats, the advanced `[[...]]` tables are used and a warning names the ignored ones.
-- An advanced file with `diagnostics` under `[plugin]` and an added `[diagnostics]` table also loads. The `[plugin]` value is used, with a warning.
+- In a file with both formats, the advanced `[[...]]` tables are used and a warning names the ignored ones. The ignored tables skip the range, width and total checks.
+- A file in either format with `diagnostics` under `[plugin]` and an added `[diagnostics]` table also loads. The `[plugin]` value is used, with a warning.
 - Creates its config file when it is missing and never changes an existing one.
 - With diagnostics on, the log names the first 256 selections of each quality instead of only the first.
 - Requires D2RLoader 1.4 or later (PluginSDK v0.5.0, plugin ABI 5). Keep 0.3.5 on D2RLoader 1.3.
-
-Checked live on pd2rX with D2RLoader 1.4.2. An earlier 0.3.6 build gave the
-configured affix counts on 20 magic, 25 rare and 3 crafted items. The final
-build repeated 10 rare rings. D2RLoader 1.4.1 and multiplayer were not checked.
 
 ## Instant Mercenary Auras 1.1.1 - 2026-12-20
 
