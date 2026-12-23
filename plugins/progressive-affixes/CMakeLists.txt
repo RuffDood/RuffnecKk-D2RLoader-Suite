@@ -2,16 +2,28 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
     project(RuffnecKkProgressiveAffixes LANGUAGES CXX RC)
     include(CTest)
-    add_subdirectory(../../third_party/PluginSDK "${CMAKE_BINARY_DIR}/_deps/PluginSDK")
+    add_subdirectory(../../third_party/PluginSDK-v5 "${CMAKE_BINARY_DIR}/_deps/PluginSDK-v5")
     add_subdirectory(../../common "${CMAKE_BINARY_DIR}/_deps/common")
 endif()
+
+# The default config is compiled in as a string and written with EnsureConfig, not embedded with
+# d2rlplugin_embed_config: D2RLoader 1.4.2 appends the declared defaults that an existing file lacks.
+set(progressive_affixes_config "${CMAKE_CURRENT_SOURCE_DIR}/config/ruffneckk-progressive-affixes.toml")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${progressive_affixes_config}")
+file(READ "${progressive_affixes_config}" PROGRESSIVE_AFFIXES_DEFAULT_CONFIG)
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/default_config.hpp.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/default_config.hpp"
+    @ONLY
+)
 
 add_library(ruffneckk_progressive_affixes SHARED
     src/plugin.cpp
     src/plugin.rc
 )
 
-target_link_libraries(ruffneckk_progressive_affixes PRIVATE RuffnecKk::Common)
+target_include_directories(ruffneckk_progressive_affixes PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
+target_link_libraries(ruffneckk_progressive_affixes PRIVATE RuffnecKk::CommonV5)
 target_compile_features(ruffneckk_progressive_affixes PRIVATE cxx_std_20)
 if(MSVC)
     target_compile_options(ruffneckk_progressive_affixes PRIVATE /EHsc)
@@ -19,11 +31,6 @@ endif()
 set_target_properties(ruffneckk_progressive_affixes PROPERTIES
     OUTPUT_NAME "d2rl-ruffneckk-progressive-affixes"
     PREFIX ""
-)
-
-d2rlplugin_embed_config(
-    TARGET ruffneckk_progressive_affixes
-    FILE "${CMAKE_CURRENT_SOURCE_DIR}/config/ruffneckk-progressive-affixes.toml"
 )
 
 if(BUILD_TESTING)

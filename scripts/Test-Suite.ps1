@@ -22,6 +22,7 @@ $sdkV5Commit = '8d6bf3633554800f0f870d9ae84fc1935ce223a3'
 $expectedSdkV5Components = @(
     'ruffneckk-mass-identify'
     'ruffneckk-instant-mercenary-auras'
+    'ruffneckk-progressive-affixes'
 )
 $sdkV060Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'
 $expectedSdkV060Components = @(
@@ -567,7 +568,14 @@ foreach ($entry in $pluginEntries) {
         if ($tomlFiles.Count -ne 1 -or $tomlFiles[0].Name -ne "$pluginId.toml") {
             $errors.Add("$slug must contain exactly config/$pluginId.toml when it uses TOML.")
         }
-        if ($cmakeText -notmatch 'd2rlplugin_embed_config') {
+        # D2RLoader 1.4.2 appends embedded default settings that a config file lacks, which breaks a plugin
+        # with two config formats. Such a plugin writes its default with EnsureConfig instead.
+        if ($pluginId -eq 'ruffneckk-progressive-affixes') {
+            if ($cmakeText -match 'd2rlplugin_embed_config\s*\(' -or $sourceText -notmatch 'EnsureConfig\(') {
+                $errors.Add("$slug must write its default config with EnsureConfig and embed none.")
+            }
+        }
+        elseif ($cmakeText -notmatch 'd2rlplugin_embed_config') {
             $errors.Add("$slug does not embed its TOML through the SDK helper.")
         }
         if ($manifestConfigs.Count -eq 1) {

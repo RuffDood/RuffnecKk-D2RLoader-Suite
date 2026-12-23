@@ -60,6 +60,10 @@ struct Config {
     std::vector<MagicCategory> magic;
     std::vector<WeightedCategory> rare;
     std::vector<WeightedCategory> crafted;
+    // Simple-format tables dropped because the same file also has advanced category tables.
+    std::vector<std::string> ignoredSimpleTables;
+    // [diagnostics] enabled dropped because the same file also has the legacy [plugin] diagnostics key.
+    bool ignoredDiagnosticsTable{};
 };
 
 inline std::string Trim(std::string value) {
@@ -355,6 +359,7 @@ public:
             }
         }
         if (!pending.empty()) throw std::invalid_argument("unterminated multiline array");
+        ResolveDiagnostics();
         PrepareSimpleConfig();
         Validate();
         return std::move(config_);
@@ -377,12 +382,6 @@ private:
         CraftedStep,
     };
 
-    enum class Format {
-        None,
-        Simple,
-        Advanced,
-    };
-
     struct SimpleMagicSettings {
         std::optional<std::int32_t> weaponsAndArmor;
         std::optional<std::int32_t> jewelsRingsAndAmulets;
@@ -391,10 +390,11 @@ private:
 
     Config config_;
     Section section_{Section::None};
-    Format format_{Format::None};
+    bool advancedSeen_{};
     bool pluginSeen_{};
     bool diagnosticsTableSeen_{};
-    bool diagnosticsSettingSeen_{};
+    std::optional<bool> legacyDiagnostics_;
+    std::optional<bool> tableDiagnostics_;
     std::unordered_set<std::string> seen_;
     std::unordered_set<std::string> simpleTables_;
     SimpleMagicSettings simpleMagic_;
@@ -420,13 +420,6 @@ private:
         ParseAssignment(key, value);
     }
 
-    void UseFormat(Format format) {
-        if (format_ != Format::None && format_ != format) {
-            throw std::invalid_argument("simple and advanced configuration formats cannot be mixed");
-        }
-        format_ = format;
-    }
-
     void StartTable(const std::string& name) {
         if (name == "plugin") {
             if (pluginSeen_) throw std::invalid_argument("unknown or duplicate table: " + name);
@@ -444,7 +437,6 @@ private:
             return;
         }
 
-        UseFormat(Format::Simple);
         if (!simpleTables_.insert(name).second) throw std::invalid_argument("duplicate table: " + name);
         if (name == "magic") section_ = Section::SimpleMagic;
         else if (name == "rare_jewels") section_ = Section::SimpleRareJewels;
@@ -454,7 +446,7 @@ private:
     }
 
     void StartArrayTable(const std::string& name) {
-        UseFormat(Format::Advanced);
+        advancedSeen_ = true;
         if (name == "magic.categories") {
             if (config_.magic.size() >= MaxCategories) throw std::invalid_argument("too many magic categories");
             config_.magic.emplace_back();
@@ -536,14 +528,7 @@ private:
         switch (section_) {
         case Section::Plugin:
             if (key == "enabled") config_.enabled = ParseBoolean(value);
-            else if (key == "diagnostics") {
-                if (diagnosticsSettingSeen_) {
-                    throw std::invalid_argument(
-                        "duplicate diagnostics setting");
-                }
-                diagnosticsSettingSeen_ = true;
-                config_.diagnostics = ParseBoolean(value);
-            }
+            else if (key == "diagnostics") legacyDiagnostics_ = ParseBoolean(value);
             else throw std::invalid_argument("unknown plugin setting: " + key);
             break;
         case Section::Diagnostics:
@@ -551,11 +536,7 @@ private:
                 throw std::invalid_argument(
                     "unknown diagnostics setting: " + key);
             }
-            if (diagnosticsSettingSeen_) {
-                throw std::invalid_argument("duplicate diagnostics setting");
-            }
-            diagnosticsSettingSeen_ = true;
-            config_.diagnostics = ParseBoolean(value);
+            tableDiagnostics_ = ParseBoolean(value);
             break;
         case Section::SimpleMagic:
             if (key == "weapons_and_armor") simpleMagic_.weaponsAndArmor = ParseInteger(value);
@@ -680,8 +661,24 @@ private:
         };
     }
 
+    void ResolveDiagnostics() {
+        // D2RLoader 1.4.2 also appends [diagnostics] to a file that has only the legacy [plugin] diagnostics key.
+        // The key the user wrote wins.
+        config_.ignoredDiagnosticsTable = legacyDiagnostics_ && tableDiagnostics_;
+        config_.diagnostics = legacyDiagnostics_.value_or(tableDiagnostics_.value_or(false));
+    }
+
     void PrepareSimpleConfig() {
-        if (format_ != Format::Simple) return;
+        if (simpleTables_.empty()) return;
+        // D2RLoader 1.4.2 appends the simple-format default settings it finds missing to a config file, an
+        // advanced one included. The advanced tables win; the values above were still parsed, so a malformed
+        // one is still refused.
+        if (advancedSeen_) {
+            for (const auto* table : {"magic", "rare_jewels", "regular_rare_items", "crafted"}) {
+                if (simpleTables_.contains(table)) config_.ignoredSimpleTables.emplace_back(table);
+            }
+            return;
+        }
         for (const auto* table : {"magic", "rare_jewels", "regular_rare_items", "crafted"}) {
             if (!simpleTables_.contains(table)) throw std::invalid_argument(std::string("missing required table: ") + table);
         }
