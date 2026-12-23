@@ -9,6 +9,7 @@
 #include <shellapi.h>
 
 #include "d3d12_imgui_host.hpp"
+#include "drop_markers_native.hpp"
 #include "external_label_provider.hpp"
 #if defined(RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS) \
     && RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS
@@ -699,6 +700,14 @@ void ApplyNativeAutomapPoiCollectionSettings() noexcept {
         LogDataCatalogLoad(catalogLoad);
     }
     if (catalogLoad.catalog == nullptr) return false;
+
+    // Drop Markers reads the rune rows straight from the item tables, with
+    // the tables' own names as fallback, so it must not wait for the
+    // localization guard below: on pd2rX LocalizationService can stay
+    // unavailable and the guard then never passes (#1170 live check).
+    if (const auto runes = DropMarkersRows(); runes == nullptr || runes->empty()) {
+        (void)LoadDropMarkersRows(catalogLoad.catalog->ActiveExcelDirectories());
+    }
 
     // D2RLoader publishes LocalizationService before D2R has populated its
     // language tables. A catalog built during plugin load therefore resolves
@@ -2966,6 +2975,7 @@ void __cdecl OnGameplayEvent(
         // Build the overlay renderer while the game loads, not
         // on the first automap frame (about 350 ms, mostly the font atlas).
         RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason::GameJoined);
+        BeginDropMarkersGame();
         ResetNativeUiPanelVisibility();
         LastNativeUiDiagnosticSnapshot.store(
             ~std::uint64_t{0}, std::memory_order_release);
@@ -3006,6 +3016,7 @@ void __cdecl OnGameplayEvent(
             std::memory_order_release);
         (void)EnsureUiLanguageReady();
         (void)EnsureLocalizedDataCatalogReady(event->sessionGeneration);
+        SetDropMarkersActive(true);
         GameplayReady.store(true, std::memory_order_release);
         GroundItemTooltip::SetGameplayActive(true);
         MenuExpanded.store(false, std::memory_order_release);
@@ -3029,6 +3040,8 @@ void __cdecl OnGameplayEvent(
                 "MapSense navigation: the initial level refresh could not be queued.");
         }
     } else if (event->kind == D2RL::Lifecycle::GameplayEventKind::GameLeft) {
+        SetDropMarkersActive(false);
+        BeginDropMarkersGame();
         ResetNativeUiPanelVisibility();
         LastNativeUiDiagnosticSnapshot.store(
             ~std::uint64_t{0}, std::memory_order_release);
@@ -3130,7 +3143,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         message,
         sizeof(message),
-            "RuffnecKk MapSense 2.3.1: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-hooks=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; presents=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; buckets=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
+            "RuffnecKk MapSense 2.4.0: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-hooks=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; presents=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; buckets=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
         IsRevealEngineActive() ? "true" : "false",
         IsExternalLabelProviderActive() ? "ready" : "unavailable",
         GameplayReady.load(std::memory_order_acquire) ? "ready" : "inactive",
@@ -3885,6 +3898,7 @@ auto DrawMapSensePanel(bool* open, float menuScale, void*) noexcept
     const auto adaptBefore = Settings.navigation.routing.adaptToModConnections;
     const auto townBefore = Settings.navigation.routing.townShortcuts;
     const auto mode = RevealPreference.load(std::memory_order_acquire);
+    const auto dropRunes = DropMarkersRows();
     const auto bounds = DrawImGuiSettingsPanel(
         Settings, expanded, CurrentSessionGeneration.load(std::memory_order_acquire),
         mode == RevealMode::Map, mode == RevealMode::LabelsOnly, menuScale, OnImGuiSettingsAction
@@ -3892,7 +3906,12 @@ auto DrawMapSensePanel(bool* open, float menuScale, void*) noexcept
     && RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS
         , GpsRouteDiagnosticStatusTexts()
 #endif
+        , dropRunes != nullptr
+            ? std::span<const DropRow>(*dropRunes)
+            : std::span<const DropRow>{}
+        , DropMarkersPillarAvailability()
         );
+    if (bounds.saveRequested) PublishDropMarkersTicks(Settings.drops);
 #if defined(RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS) \
     && RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS
     if (PublishNavigationLinePolicy(NavigationLinePolicyFromSettings())) {
@@ -5887,6 +5906,10 @@ void DrawNativeMissileSnapshots(
 }
 
 void DrawMapSenseOwnedOverlay(void*) noexcept {
+    // Drop Markers pop-ups (#1171) draw whatever the automap, menu or graphics
+    // mode: they need only the shared ImGui frame.
+    DrawDropMarkersPopups(
+        ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
     if (GameplayReady.load(std::memory_order_acquire)
         && FeaturesEnabled.load(std::memory_order_acquire)) GroundItemTooltip::Draw(Context, ThreadService);
     if (!WantsMapSenseOwnedOverlay(nullptr)) return;
@@ -6304,6 +6327,7 @@ auto StartImGuiHost() noexcept -> bool {
         .drawOwnedOverlay = DrawMapSenseOwnedOverlay,
         .wantsOwnedOverlay = [](void* data) noexcept {
             return WantsMapSenseOwnedOverlay(data)
+                || HasDropMarkersPopups()
                 || (GameplayReady.load(std::memory_order_acquire)
                     && GroundItemTooltip::HasFreshTooltip());
         },
@@ -6411,7 +6435,7 @@ constexpr D2RL::PluginInfo PluginInfo{
     .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-mapsense",
     .name = "RuffnecKk MapSense",
-    .version = "2.3.1",
+    .version = "2.4.0",
     .author = "RuffnecKk",
     .description = "Reveals maps, marks monsters, and draws navigation guidance.",
     .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -6540,6 +6564,11 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         context->LogError(
             "MapSense: D2RLoader ThreadService v1 is unavailable.");
         return false;
+    }
+    // Drop Markers is optional: a failed fingerprint logs its reason and
+    // leaves every other MapSense feature running.
+    if (InitializeDropMarkers(context, ThreadService)) {
+        PublishDropMarkersTicks(Settings.drops);
     }
     if (!InitializeNavigationRefreshTimer()) {
         context->LogError(
@@ -6726,7 +6755,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     std::snprintf(
         loadedMessage,
         sizeof(loadedMessage),
-        "RuffnecKk MapSense 2.3.1 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
+        "RuffnecKk MapSense 2.4.0 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
         poiRuntimeAvailable ? "pending-localization" : "unavailable",
         externalLabelsAvailable ? "active" : "unavailable",
         markerAvailable ? "active" : "unavailable",
@@ -6771,6 +6800,7 @@ D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
     ShutdownExternalLabelProvider();
     ShutdownRevealReplayTimer();
     ShutdownNavigationRefreshTimer();
+    ShutdownDropMarkers();
     ShutdownNativeAutomapMarker();
     ShutdownNativeAutomapPoi();
     ShutdownNavigationResolver();

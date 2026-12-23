@@ -1,6 +1,6 @@
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
-    project(RuffnecKkMapSense VERSION 2.3.1 LANGUAGES C CXX RC)
+    project(RuffnecKkMapSense VERSION 2.4.0 LANGUAGES C CXX RC)
     include(CTest)
     option(RUFFNECKK_SUITE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
     add_subdirectory(../../third_party/PluginSDK "${CMAKE_BINARY_DIR}/_deps/PluginSDK")
@@ -95,6 +95,7 @@ add_library(ruffneckk_mapsense SHARED
     src/seed_selector/native_dropdown_art.cpp
     src/seed_selector/seed_selector_hooks.asm
     src/d3d12_imgui_host.cpp
+    src/drop_markers_native.cpp
     src/d3d12_gpu_diagnostics.cpp
     src/external_atlas_cache.cpp
     src/external_atlas_geometry.cpp

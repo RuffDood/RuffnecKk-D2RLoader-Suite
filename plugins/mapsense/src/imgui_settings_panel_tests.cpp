@@ -6,6 +6,9 @@
 
 #include <array>
 #include <iostream>
+#include <string>
+#include <string_view>
+#include <vector>
 
 using namespace RuffnecKk::MapSense;
 namespace {
@@ -38,6 +41,304 @@ void CheckCollapsedSections() {
     for (const auto section : Sections) {
         CHECK(Panel()->StateStorage.GetInt(Panel()->GetID(UiText(section)), 0) == 0);
     }
+}
+
+// The Drop Markers list (#1173) drawn and clicked with no screen: the probe
+// reports where each control was drawn, and the mouse events go there.
+struct DropHarness final {
+    DropsOptions drops{.enabled = true};
+    std::vector<DropRow> rows{};
+    DropMenuState state{};
+    DropMenuProbe probe{};
+    DropPillarAvailability availability{DropPillarAvailability::Available};
+    bool saved{};
+
+    void Frame() {
+        probe = {};
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({20.0F, 20.0F});
+        ImGui::SetNextWindowSize({1000.0F, 600.0F});
+        ImGui::Begin("DropMenuTest");
+        saved = DrawDropMarkersSection(drops, rows, availability, state, &probe);
+        ImGui::End();
+        ImGui::Render();
+    }
+
+    [[nodiscard]] auto Cell(std::string_view rowId, int column) const
+            -> const DropMenuCell* {
+        for (const auto& cell : probe.cells) {
+            if (cell.rowId == rowId && cell.column == column) return &cell;
+        }
+        return nullptr;
+    }
+
+    // A full click: hover, press, release. Returns whether the release frame
+    // asked for a save.
+    auto ClickAt(float x, float y) -> bool {
+        auto& io = ImGui::GetIO();
+        io.AddMousePosEvent(x, y);
+        Frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, true);
+        Frame();
+        io.AddMouseButtonEvent(ImGuiMouseButton_Left, false);
+        Frame();
+        const auto result = saved;
+        Frame();
+        return result;
+    }
+
+    auto Click(std::string_view rowId, int column) -> bool {
+        const auto* const cell = Cell(rowId, column);
+        CHECK(cell != nullptr);
+        return cell != nullptr && ClickAt(cell->x, cell->y);
+    }
+
+    void Search(const char* text) {
+        auto& io = ImGui::GetIO();
+        (void)ClickAt(probe.searchX, probe.searchY);
+        io.AddKeyEvent(ImGuiMod_Ctrl, true);
+        io.AddKeyEvent(ImGuiKey_A, true);
+        Frame();
+        io.AddKeyEvent(ImGuiKey_A, false);
+        io.AddKeyEvent(ImGuiMod_Ctrl, false);
+        io.AddInputCharactersUTF8(text);
+        Frame();
+        Frame();
+    }
+};
+
+void CheckDropMarkersList() {
+    DropHarness menu;
+    const std::string weapons = "name\tcode\ttype\tnamestr\r\nHand Axe\thax\taxe\thax\r\n";
+    const std::string armor = "name\tcode\ttype\tnamestr\r\nCap\tcap\thelm\tcap\r\n";
+    const std::string misc =
+        "name\tcode\ttype\tnamestr\r\nRing\trin\tring\trin\r\nAmulet\tamu\tamul\tamu\r\n"
+        "Key\tkey\tkey\tkey\r\nBer Rune\tr30\trune\tr30\r\n";
+    const std::string uniques =
+        "index\tenabled\tcode\r\nStone of Jordan\t1\trin\r\nNagelring\t1\trin\r\n";
+    const std::string setItems =
+        "index\tset\titem\r\nAngelic Wings\tAngelic Raiment\tamu\r\n";
+    auto parsed = ParseDropCatalogue(DropTables{
+        weapons, armor, misc, {}, uniques, setItems, {}});
+    CHECK(parsed.has_value());
+    if (!parsed) return;
+    menu.rows = std::move(*parsed);
+    // Order: Ber (rune), then Ring, Amulet, Key, then the unique and set rows.
+    menu.Frame();
+    menu.Frame();
+    for (const auto* id : {"r30", "rin", "amu", "key", "u/rin", "s/amu"}) {
+        for (int column = 0; column < 5; ++column) {
+            CHECK(menu.Cell(id, column) != nullptr);
+        }
+    }
+    for (int column = 1; column < 5; ++column) CHECK(menu.Cell("", column) != nullptr);
+    CHECK(menu.Cell("u/rin", 0) != nullptr);
+
+    // Ticking the Pop-up Text of a base row ticks every item behind it.
+    CHECK(menu.Click("u/rin", 3));
+    CHECK(menu.drops.popup.size() == 2U);
+    CHECK(menu.drops.popup.at("u:Stone of Jordan") && menu.drops.popup.at("u:Nagelring"));
+    CHECK(menu.drops.chatLine.empty() && menu.drops.pillar.empty());
+    // One specific item unticked: the base row reads partly ticked, and the
+    // next click on it ticks the whole row again.
+    SetDropTicked(menu.drops, DropColumn::Popup, "u:Nagelring", false);
+    const auto* const uniqueRing = [&]() -> const DropRow* {
+        for (const auto& row : menu.rows) {
+            if (row.kind == DropRowKind::UniqueBase) return &row;
+        }
+        return nullptr;
+    }();
+    CHECK(uniqueRing != nullptr);
+    if (uniqueRing == nullptr) return;
+    CHECK(RowTick(menu.drops, *uniqueRing, DropColumn::Popup) == DropTick::Partial);
+    menu.Frame();
+    CHECK(menu.Click("u/rin", 3));
+    CHECK(RowTick(menu.drops, *uniqueRing, DropColumn::Popup) == DropTick::All);
+    CHECK(menu.Click("u/rin", 3));
+    CHECK(RowTick(menu.drops, *uniqueRing, DropColumn::Popup) == DropTick::None);
+
+    // All on a row ticks every signal; with only some on it reads partly ticked.
+    CHECK(menu.Click("key", 1));
+    CHECK(IsDropTicked(menu.drops, DropColumn::ChatLine, "key")
+          && IsDropTicked(menu.drops, DropColumn::Popup, "key")
+          && IsDropTicked(menu.drops, DropColumn::Pillar, "key"));
+    CHECK(menu.Click("key", 2));
+    CHECK(!IsDropTicked(menu.drops, DropColumn::ChatLine, "key"));
+    CHECK(RowAllTick(menu.drops, menu.rows[3]) == DropTick::Partial);
+    menu.Frame();
+    CHECK(menu.Click("key", 1));
+    CHECK(RowAllTick(menu.drops, menu.rows[3]) == DropTick::All);
+
+    // The Light Beams column greyed out: a click ticks nothing and the All
+    // tick leaves it alone.
+    DropHarness legacy;
+    legacy.rows = menu.rows;
+    legacy.availability = DropPillarAvailability::LegacyGraphics;
+    legacy.Frame();
+    legacy.Frame();
+    CHECK(!legacy.Click("key", 4));
+    CHECK(!IsDropTicked(legacy.drops, DropColumn::Pillar, "key"));
+    CHECK(legacy.Click("key", 1));
+    CHECK(IsDropTicked(legacy.drops, DropColumn::ChatLine, "key"));
+    CHECK(!IsDropTicked(legacy.drops, DropColumn::Pillar, "key"));
+    CHECK(RowAllTick(legacy.drops, legacy.rows[3], DropColumns{true, true, false})
+          == DropTick::All);
+
+    // The search shows the matching rows only.
+    menu.Search("ring");
+    CHECK(std::string_view(menu.state.search) == "ring");
+    CHECK(menu.state.shown.size() == 2U);
+    // The focused box owns the keyboard: the host swallows game hotkeys while
+    // WantTextInput is set, and Enter gives it back.
+    CHECK(ImGui::GetIO().WantTextInput);
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, true);
+    menu.Frame();
+    ImGui::GetIO().AddKeyEvent(ImGuiKey_Enter, false);
+    menu.Frame();
+    menu.Frame();
+    CHECK(!ImGui::GetIO().WantTextInput);
+    CHECK(std::string_view(menu.state.search) == "ring");
+    CHECK(menu.Cell("key", 1) == nullptr);
+    CHECK(menu.Cell("rin", 1) != nullptr && menu.Cell("u/rin", 1) != nullptr);
+    // A column header acts on those rows only.
+    CHECK(menu.Click("", 2));
+    CHECK(IsDropTicked(menu.drops, DropColumn::ChatLine, "rin"));
+    CHECK(IsDropTicked(menu.drops, DropColumn::ChatLine, "u:Stone of Jordan"));
+    CHECK(IsDropTicked(menu.drops, DropColumn::ChatLine, "u:Nagelring"));
+    CHECK(!IsDropTicked(menu.drops, DropColumn::ChatLine, "amu"));
+    CHECK(!IsDropTicked(menu.drops, DropColumn::ChatLine, "s:Angelic Wings"));
+    // Clicked again, the header unticks them.
+    CHECK(menu.Click("", 2));
+    CHECK(!IsDropTicked(menu.drops, DropColumn::ChatLine, "rin"));
+    CHECK(!IsDropTicked(menu.drops, DropColumn::ChatLine, "u:Nagelring"));
+    // The All header ticks every signal of the rows shown.
+    CHECK(menu.Click("", 1));
+    CHECK(IsDropTicked(menu.drops, DropColumn::Pillar, "u:Nagelring"));
+    CHECK(IsDropTicked(menu.drops, DropColumn::Popup, "rin"));
+    CHECK(!IsDropTicked(menu.drops, DropColumn::Pillar, "s:Angelic Wings"));
+
+    // No match: no rows, and the list says so.
+    menu.Search("zzzz");
+    CHECK(menu.state.shown.empty());
+    CHECK(menu.Cell("key", 1) == nullptr);
+
+}
+
+// "Name items before identification" (#1174): the switch unfolds the unique and
+// set base rows into their items, never changes a tick, and the announcements
+// follow it. Driven through the drawn controls, with no screen.
+void CheckNameItemsSwitch() {
+    // The previous list's search box may still be the active item.
+    ImGui::GetIO().AddMousePosEvent(-1000.0F, -1000.0F);
+    ImGui::NewFrame();
+    ImGui::ClearActiveID();
+    ImGui::EndFrame();
+    DropHarness menu;
+    const std::string weapons = "name\tcode\ttype\tnamestr\r\nHand Axe\thax\taxe\thax\r\n";
+    const std::string armor = "name\tcode\ttype\tnamestr\r\nCap\tcap\thelm\tcap\r\n";
+    const std::string misc =
+        "name\tcode\ttype\tnamestr\r\nRing\trin\tring\trin\r\nAmulet\tamu\tamul\tamu\r\n"
+        "Key\tkey\tkey\tkey\r\nBer Rune\tr30\trune\tr30\r\n";
+    const std::string uniques =
+        "index\tenabled\tcode\r\nStone of Jordan\t1\trin\r\nNagelring\t1\trin\r\n";
+    const std::string setItems =
+        "index\tset\titem\r\nAngelic Wings\tAngelic Raiment\tamu\r\n";
+    auto parsed = ParseDropCatalogue(DropTables{
+        weapons, armor, misc, {}, uniques, setItems, {}});
+    CHECK(parsed.has_value());
+    if (!parsed) return;
+    menu.rows = std::move(*parsed);
+    menu.Frame();
+    menu.Frame();
+
+    // The master switch hides the list and keeps every tick.
+    CHECK(!DropsOptions{}.enabled);
+    CHECK(menu.ClickAt(menu.probe.enabledX, menu.probe.enabledY));
+    CHECK(!menu.drops.enabled);
+    menu.Frame();
+    CHECK(menu.probe.cells.empty() && menu.probe.enabledX > 0.0F);
+    CHECK(menu.ClickAt(menu.probe.enabledX, menu.probe.enabledY));
+    CHECK(menu.drops.enabled);
+    menu.Frame();
+
+    // Off by default: base rows, no specific rows.
+    CHECK(!menu.drops.nameItems);
+    CHECK(menu.Cell("u/rin", 2) != nullptr && menu.Cell("s/amu", 2) != nullptr);
+    CHECK(menu.Cell("u:Stone of Jordan", 2) == nullptr);
+    CHECK(menu.probe.switchX > 0.0F);
+
+    // On: every unique and set base unfolds into its items; other rows stay.
+    CHECK(menu.ClickAt(menu.probe.switchX, menu.probe.switchY));
+    CHECK(menu.drops.nameItems);
+    menu.Frame();
+    CHECK(menu.Cell("u/rin", 2) == nullptr && menu.Cell("s/amu", 2) == nullptr);
+    for (const auto* id : {"u:Stone of Jordan", "u:Nagelring", "s:Angelic Wings"}) {
+        for (int column = 0; column < 5; ++column) {
+            CHECK(menu.Cell(id, column) != nullptr);
+        }
+    }
+    CHECK(menu.Cell("rin", 2) != nullptr && menu.Cell("key", 2) != nullptr
+          && menu.Cell("r30", 2) != nullptr);
+
+    // Tick only the Stone of Jordan's chat line, with the switch on.
+    CHECK(menu.Click("u:Stone of Jordan", 2));
+    CHECK(menu.drops.chatLine.size() == 1U);
+    CHECK(menu.drops.chatLine.at("u:Stone of Jordan"));
+    CHECK(menu.drops.popup.empty() && menu.drops.pillar.empty());
+    const auto ticksOn = menu.drops;
+
+    // Off: the base row unfolds back and reads partly ticked; no tick moved.
+    CHECK(menu.ClickAt(menu.probe.switchX, menu.probe.switchY));
+    CHECK(!menu.drops.nameItems);
+    menu.Frame();
+    CHECK(menu.Cell("u/rin", 2) != nullptr);
+    CHECK(menu.Cell("u:Stone of Jordan", 2) == nullptr);
+    CHECK(menu.drops.chatLine == ticksOn.chatLine);
+    CHECK(menu.drops.popup == ticksOn.popup && menu.drops.pillar == ticksOn.pillar);
+    const DropRow* uniqueRing = nullptr;
+    for (const auto& row : menu.rows) {
+        if (row.kind == DropRowKind::UniqueBase) uniqueRing = &row;
+    }
+    CHECK(uniqueRing != nullptr);
+    if (uniqueRing == nullptr) return;
+    CHECK(RowTick(menu.drops, *uniqueRing, DropColumn::ChatLine) == DropTick::Partial);
+
+    // Only the Stone of Jordan fires, with the switch either way; the line
+    // names the base off and the item on.
+    for (const auto nameItems : {false, true}) {
+        std::vector<std::string> fired;
+        std::string line;
+        for (const auto& row : menu.rows) {
+            if (row.kind != DropRowKind::UniqueBase
+                && row.kind != DropRowKind::SetBase) {
+                continue;
+            }
+            for (const auto& item : row.items) {
+                if (IsDropChatLineEnabled(menu.drops, item.key)
+                    || IsDropPopupEnabled(menu.drops, item.key)) {
+                    fired.push_back(item.key);
+                    line = FormatDropLine(
+                        "{item} dropped",
+                        DropAnnouncementName(row.kind, row.name, item.name,
+                                             nameItems, "Unique {base}",
+                                             "Set {base}"));
+                }
+            }
+        }
+        CHECK(fired == std::vector<std::string>{"u:Stone of Jordan"});
+        CHECK(line == (nameItems ? "Stone of Jordan dropped" : "Unique Ring dropped"));
+    }
+
+    // The switch is saved with the other Drop Markers settings.
+    menu.drops.nameItems = true;
+    Config config;
+    config.drops = menu.drops;
+    const auto text = SerializeConfig(config);
+    CHECK(text.find("name_items_before_identification = true") != std::string::npos);
+    const auto reloaded = ParseConfig(text);
+    CHECK(reloaded.drops.nameItems);
+    CHECK(reloaded.drops.chatLine == menu.drops.chatLine);
+    CHECK(SerializeConfig(reloaded) == text);
 }
 } // namespace
 
@@ -117,6 +418,8 @@ int main() {
     expanded = true;
     (void)Frame(config, expanded, 3U);
     CheckCollapsedSections();
+    CheckDropMarkersList();
+    CheckNameItemsSwitch();
     ImGui::DestroyContext();
     return Failures == 0 ? 0 : 1;
 }

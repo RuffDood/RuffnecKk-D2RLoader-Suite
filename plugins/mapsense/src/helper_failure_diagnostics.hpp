@@ -37,14 +37,20 @@ struct HelperFailureDetails {
     std::string_view command;
     std::string_view workingDirectory;
     std::string_view output;
+    // Act a prewarm was preparing, -1 for any other operation. act and level
+    // above are the triggering request's; a prewarm line names this act and
+    // level 0 (the whole act) instead.
+    int prewarmAct{-1};
 };
 
 inline auto FormatHelperFailure(const HelperFailureDetails& value) -> std::string {
+    const bool prewarm = value.prewarmAct >= 0;
     std::ostringstream out;
     out << "MapSense helper failure: stage=" << value.stage
         << " operation=" << value.operation << " seed=" << value.seed
-        << " difficulty=" << value.difficulty << " act=" << value.act
-        << " level=" << value.level << " win32=" << value.windowsError
+        << " difficulty=" << value.difficulty
+        << " act=" << (prewarm ? value.prewarmAct : value.act)
+        << " level=" << (prewarm ? 0 : value.level) << " win32=" << value.windowsError
         << " exit=";
     if (value.exitCodeKnown) out << "0x" << std::hex << value.exitCode << std::dec;
     else out << "unavailable";

@@ -1,0 +1,60 @@
+#pragma once
+
+// Drop Markers (#1170): client-only observation of ground items and the chat
+// line for a ticked rune. The policy and data live in drop_markers.hpp.
+//
+// Detection reads the client's own unit hash table on D2RLoader's UI thread. It
+// installs no hook, calls no drop routine and sends no packet, so another
+// player's client and the host never see it; MapSense stays optional for them.
+
+#include "drop_markers.hpp"
+#include "mapsense_config.hpp"
+
+#include <D2RLPlugin/api.h>
+
+#include <filesystem>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace RuffnecKk::MapSense {
+
+// Verifies the native surfaces and the chat path, then creates the pump timer.
+// A failed fingerprint leaves the feature off with one logged reason.
+auto InitializeDropMarkers(
+    const D2RL::PluginContext* context,
+    const D2RL::ThreadService* threads) noexcept -> bool;
+void ShutdownDropMarkers() noexcept;
+
+// Reads weapons, armor and misc from the first active directory that holds
+// each, and publishes the rune list. Returns the number of runes.
+auto LoadDropMarkersRows(
+    std::span<const std::filesystem::path> excelDirectories) noexcept
+    -> std::size_t;
+
+// The rune list the tab shows; empty until the tables were read.
+[[nodiscard]] auto DropMarkersRows() noexcept
+    -> std::shared_ptr<const std::vector<DropRuneRow>>;
+
+// Whether the Pillar column works now (#1172): the add-overlay routines are
+// verified and the game draws HD graphics. Safe from the render thread.
+[[nodiscard]] auto DropMarkersPillarAvailability() noexcept
+    -> DropPillarAvailability;
+
+// Publishes the Chat line, Pop-up and Pillar ticks to the UI-thread scan.
+void PublishDropMarkersTicks(const DropsOptions& drops) noexcept;
+
+// A new game starts: the record of seen items is cleared.
+void BeginDropMarkersGame() noexcept;
+// The local player is in a game (true) or the game was left (false).
+void SetDropMarkersActive(bool active) noexcept;
+
+// True while a pop-up line is pending or fading; the renderer then submits a
+// frame even with the menu closed.
+[[nodiscard]] auto HasDropMarkersPopups() noexcept -> bool;
+// Draws the pop-up lines (#1171) on the foreground draw list: rune-coloured
+// text with a drop shadow, centred, stacking down from ~18% of the height.
+// Also shows chat lines whose chat path is unavailable.
+void DrawDropMarkersPopups(float displayWidth, float displayHeight) noexcept;
+
+} // namespace RuffnecKk::MapSense

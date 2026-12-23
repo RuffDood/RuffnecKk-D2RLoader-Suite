@@ -441,7 +441,7 @@ void RememberFailedRequestLocked(const RequestKey& key) noexcept {
 }
 
 void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperation operation,
-        const char* stage, DWORD windowsError, bool hasExitCode, DWORD exitCode,
+        std::int32_t operationAct, const char* stage, DWORD windowsError, bool hasExitCode, DWORD exitCode,
         bool timedOut, std::wstring_view command, std::wstring_view workingDirectory,
         std::string_view output) noexcept {
     if (Context == nullptr) return;
@@ -463,7 +463,9 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
             .seed=request.seed, .difficulty=request.difficulty, .act=request.act,
             .level=request.currentLevelId, .windowsError=windowsError,
             .exitCodeKnown=hasExitCode, .exitCode=exitCode, .timedOut=timedOut,
-            .command=commandUtf8, .workingDirectory=directoryUtf8, .output=output});
+            .command=commandUtf8, .workingDirectory=directoryUtf8, .output=output,
+            .prewarmAct=operation == ExternalLabelProviderOperation::PrewarmGeometry
+                ? operationAct : -1});
         Context->LogWarn(message.c_str());
     } catch (...) {
         Context->LogWarn("MapSense: helper failed; detailed failure formatting was unavailable.");
@@ -488,7 +490,7 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     HANDLE readRaw{};
     HANDLE writeRaw{};
     if (!CreatePipe(&readRaw, &writeRaw, &security, 0U)) {
-        LogHelperCommandFailure(request, operation, "create-pipe", GetLastError(),
+        LogHelperCommandFailure(request, operation, operationAct, "create-pipe", GetLastError(),
             false, 0, false, arguments, {}, {});
         return result;
     }
@@ -496,7 +498,7 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     UniqueHandle writePipe(writeRaw);
     if (!SetHandleInformation(
             readPipe.Get(), HANDLE_FLAG_INHERIT, 0U)) {
-        LogHelperCommandFailure(request, operation, "pipe-inheritance", GetLastError(),
+        LogHelperCommandFailure(request, operation, operationAct, "pipe-inheritance", GetLastError(),
             false, 0, false, arguments, {}, {});
         return result;
     }
@@ -510,7 +512,7 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
             ? workingDirectoryOverride->wstring()
             : HelperPath.parent_path().wstring();
     } catch (...) {
-        LogHelperCommandFailure(request, operation, "command-allocation", 0,
+        LogHelperCommandFailure(request, operation, operationAct, "command-allocation", 0,
             false, 0, false, arguments, {}, {});
         return result;
     }
@@ -565,7 +567,7 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     if (attributesInitialized) DeleteProcThreadAttributeList(attributes);
     if (!created) {
         const auto error = createError;
-        LogHelperCommandFailure(request, operation, "create-process", error,
+        LogHelperCommandFailure(request, operation, operationAct, "create-process", error,
             false, 0, false, command, workingDirectory, output);
         return result;
     }
@@ -624,7 +626,7 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
     }
     result.succeeded = success;
     if (!result.succeeded && !result.cancelled) {
-        LogHelperCommandFailure(request, operation, failureStage, failureWindowsError,
+        LogHelperCommandFailure(request, operation, operationAct, failureStage, failureWindowsError,
             hasExitCode, exitCode, result.timedOut, command, workingDirectory, output);
     }
     return result;
@@ -768,7 +770,7 @@ void LogHelperCommandFailure(const Request& request, ExternalLabelProviderOperat
         }
         break;
     }
-    LogHelperCommandFailure(request, operation, served.stage, served.windowsError, false, 0,
+    LogHelperCommandFailure(request, operation, act, served.stage, served.windowsError, false, 0,
         result.timedOut, L"serve", {}, RouteServe::HelperFailureOutput(served));
     return true;
 }

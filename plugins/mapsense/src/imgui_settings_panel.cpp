@@ -2,9 +2,11 @@
 #include "ui_localization.hpp"
 
 #include <imgui.h>
+#include <imgui_internal.h>
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -893,6 +895,245 @@ struct ImmunityColorControl final {
 
 } // namespace
 
+// The reason the Pillar column is greyed out, or null while it works.
+[[nodiscard]] auto DropPillarOffReason(
+        DropPillarAvailability availability) noexcept -> const char* {
+    switch (availability) {
+    case DropPillarAvailability::Available: return nullptr;
+    case DropPillarAvailability::RoutineUnverified:
+        return UiText(UiTextId::DropPillarRoutineUnverified);
+    case DropPillarAvailability::LegacyGraphics:
+        return UiText(UiTextId::DropPillarLegacyGraphics);
+    }
+    return nullptr;
+}
+
+// The Drop Markers list (#1170 to #1173). A tick is saved at once (the caller
+// queues the save). The Light Beams column is greyed out, with its reason under
+// the table and in its tooltip, while it cannot work.
+auto DrawDropMarkersSection(
+        DropsOptions& drops,
+        std::span<const DropRow> catalogue,
+        DropPillarAvailability pillarAvailability,
+        DropMenuState& state,
+        DropMenuProbe* probe) noexcept -> bool {
+    if (catalogue.empty()) {
+        ImGui::TextUnformatted(UiText(UiTextId::DropNoRunes));
+        return false;
+    }
+    try {
+        auto saveRequested = false;
+        if (ImGui::Checkbox(UiText(UiTextId::DropEnabled), &drops.enabled)) {
+            saveRequested = true;
+        }
+        if (probe != nullptr) {
+            const auto low = ImGui::GetItemRectMin();
+            probe->enabledX = low.x + ImGui::GetFrameHeight() * 0.5F;
+            probe->enabledY = (low.y + ImGui::GetItemRectMax().y) * 0.5F;
+        }
+        if (!drops.enabled) return saveRequested;
+        // The switch (#1174): it only changes which rows the list shows and how
+        // announcements name an item, never a tick.
+        if (ImGui::Checkbox(UiText(UiTextId::DropNameItems), &drops.nameItems)) {
+            saveRequested = true;
+        }
+        if (probe != nullptr) {
+            const auto low = ImGui::GetItemRectMin();
+            probe->switchX = low.x + ImGui::GetFrameHeight() * 0.5F;
+            probe->switchY = (low.y + ImGui::GetItemRectMax().y) * 0.5F;
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", UiText(UiTextId::DropNameItemsTooltip));
+        }
+        if (drops.nameItems && (!state.expandedValid
+                                || state.expandedFrom != catalogue.data()
+                                || state.expandedFromCount != catalogue.size())) {
+            state.expanded = ExpandDropRows(catalogue);
+            state.expandedFrom = catalogue.data();
+            state.expandedFromCount = catalogue.size();
+            state.expandedValid = true;
+        }
+        const std::span<const DropRow> rows = drops.nameItems
+            ? std::span<const DropRow>(state.expanded) : catalogue;
+        const auto* const pillarOff = DropPillarOffReason(pillarAvailability);
+        const DropColumns columns{true, true, pillarOff == nullptr};
+        const auto record = [&](const std::string& rowId, int column) {
+            if (probe == nullptr) return;
+            const auto low = ImGui::GetItemRectMin();
+            const auto high = ImGui::GetItemRectMax();
+            probe->cells.push_back({rowId, column,
+                (low.x + high.x) * 0.5F, (low.y + high.y) * 0.5F});
+        };
+
+        ImGui::SetNextItemWidth(-FLT_MIN);
+        (void)ImGui::InputTextWithHint(
+            "##DropSearch", UiText(UiTextId::DropSearchHint),
+            state.search, sizeof(state.search));
+        if (probe != nullptr) {
+            const auto low = ImGui::GetItemRectMin();
+            const auto high = ImGui::GetItemRectMax();
+            probe->searchX = (low.x + high.x) * 0.5F;
+            probe->searchY = (low.y + high.y) * 0.5F;
+        }
+        const std::string_view needle(state.search);
+        if (!state.shownValid || state.shownNeedle != needle
+            || state.shownRows != rows.data()
+            || state.shownRowCount != rows.size()) {
+            state.shown = FilterDropRows(rows, needle);
+            state.shownNeedle.assign(needle);
+            state.shownRows = rows.data();
+            state.shownRowCount = rows.size();
+            state.shownValid = true;
+        }
+
+        const std::string uniquePattern = UiText(UiTextId::DropUniqueBase);
+        const std::string setPattern = UiText(UiTextId::DropSetBase);
+        constexpr auto Flags = ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg
+            | ImGuiTableFlags_SizingStretchProp;
+        if (ImGui::BeginTable(
+                "##DropMarkersRunes",
+                5,
+                Flags,
+                ImVec2{0.0F, ImGui::GetTextLineHeightWithSpacing() * 14.0F})) {
+            ImGui::TableSetupScrollFreeze(0, 1);
+            const char* const headings[5]{
+                UiText(UiTextId::DropItem), UiText(UiTextId::DropAll),
+                UiText(UiTextId::DropChatLine), UiText(UiTextId::DropPopup),
+                UiText(UiTextId::DropPillar)};
+            ImGui::TableSetupColumn(headings[0]);
+            // The header holds a box and its name, so each fixed column is as
+            // wide as both.
+            const auto& style = ImGui::GetStyle();
+            for (int column = 1; column < 5; ++column) {
+                ImGui::TableSetupColumn(
+                    headings[column], ImGuiTableColumnFlags_WidthFixed,
+                    ImGui::CalcTextSize(headings[column]).x
+                        + ImGui::GetFrameHeight() + style.ItemInnerSpacing.x
+                        + style.CellPadding.x * 2.0F);
+            }
+            // The header row: each box ticks or unticks its column for the rows
+            // the search shows.
+            ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
+            for (int column = 0; column < 5; ++column) {
+                if (!ImGui::TableSetColumnIndex(column)) continue;
+                if (column == 0) {
+                    ImGui::TextUnformatted(headings[0]);
+                    continue;
+                }
+                const auto beamColumn = column == 4;
+                const auto tick = column == 1
+                    ? AllColumnTick(drops, rows, state.shown, columns)
+                    : ColumnTick(drops, rows, state.shown,
+                                 static_cast<DropColumn>(column - 2));
+                auto value = tick == DropTick::All;
+                ImGui::PushID(column);
+                if (beamColumn && pillarOff != nullptr) ImGui::BeginDisabled();
+                if (tick == DropTick::Partial) {
+                    ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, true);
+                }
+                if (ImGui::Checkbox("##Header", &value)) {
+                    const auto target = DropTickTarget(tick);
+                    if (column == 1) {
+                        SetAllColumn(drops, rows, state.shown, target, columns);
+                    } else {
+                        SetColumnTick(drops, rows, state.shown,
+                                      static_cast<DropColumn>(column - 2),
+                                      target);
+                    }
+                    saveRequested = true;
+                }
+                if (tick == DropTick::Partial) ImGui::PopItemFlag();
+                record({}, column);
+                ImGui::SameLine();
+                ImGui::TextUnformatted(headings[column]);
+                if (beamColumn && pillarOff != nullptr) ImGui::EndDisabled();
+                if (beamColumn
+                    && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                    ImGui::SetTooltip("%s", pillarOff != nullptr
+                        ? pillarOff : UiText(UiTextId::DropPillarTooltip));
+                }
+                ImGui::PopID();
+            }
+
+            ImGuiListClipper clipper;
+            clipper.Begin(static_cast<int>(state.shown.size()));
+            while (clipper.Step()) {
+                for (int line = clipper.DisplayStart; line < clipper.DisplayEnd;
+                     ++line) {
+                    const auto& row = rows[state.shown[static_cast<std::size_t>(line)]];
+                    const auto rowId = DropRowId(row);
+                    ImGui::TableNextRow();
+                    ImGui::PushID(rowId.c_str());
+                    ImGui::TableNextColumn();
+                    const auto colour = DropRowColour(row.kind);
+                    ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(
+                        colour.red, colour.green, colour.blue, 255));
+                    const auto label = DropRowLabel(row, uniquePattern, setPattern);
+                    ImGui::TextUnformatted(label.c_str());
+                    ImGui::PopStyleColor();
+                    record(rowId, 0);
+                    if (row.items.size() > 1U && ImGui::IsItemHovered()) {
+                        std::string names;
+                        const auto shownItems = (std::min)(row.items.size(), std::size_t{16});
+                        for (std::size_t item = 0; item < shownItems; ++item) {
+                            if (item != 0U) names += '\n';
+                            names += row.items[item].name;
+                            if (!row.items[item].detail.empty()) {
+                                names += " (" + row.items[item].detail + ")";
+                            }
+                        }
+                        if (shownItems < row.items.size()) names += "\n...";
+                        ImGui::SetTooltip("%s", names.c_str());
+                    }
+                    for (int column = 1; column < 5; ++column) {
+                        ImGui::TableNextColumn();
+                        const auto beamColumn = column == 4;
+                        const auto tick = column == 1
+                            ? RowAllTick(drops, row, columns)
+                            : RowTick(drops, row,
+                                      static_cast<DropColumn>(column - 2));
+                        auto value = tick == DropTick::All;
+                        ImGui::PushID(column);
+                        if (beamColumn && pillarOff != nullptr) ImGui::BeginDisabled();
+                        if (tick == DropTick::Partial) {
+                            ImGui::PushItemFlag(ImGuiItemFlags_MixedValue, true);
+                        }
+                        if (ImGui::Checkbox("##Tick", &value)) {
+                            const auto target = DropTickTarget(tick);
+                            if (column == 1) {
+                                SetRowAll(drops, row, target, columns);
+                            } else {
+                                SetRowTick(drops, row,
+                                           static_cast<DropColumn>(column - 2),
+                                           target);
+                            }
+                            saveRequested = true;
+                        }
+                        if (tick == DropTick::Partial) ImGui::PopItemFlag();
+                        record(rowId, column);
+                        if (beamColumn && pillarOff != nullptr) ImGui::EndDisabled();
+                        if (beamColumn
+                            && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+                            ImGui::SetTooltip("%s", pillarOff != nullptr
+                                ? pillarOff : UiText(UiTextId::DropPillarTooltip));
+                        }
+                        ImGui::PopID();
+                    }
+                    ImGui::PopID();
+                }
+            }
+            ImGui::EndTable();
+        }
+        if (state.shown.empty()) {
+            ImGui::TextDisabled("%s", UiText(UiTextId::DropNoMatches));
+        }
+        if (pillarOff != nullptr) ImGui::TextDisabled("%s", pillarOff);
+        return saveRequested;
+    } catch (...) {
+        return false;
+    }
+}
+
 auto DrawImGuiSettingsPanel(
         Config& config,
         bool& expanded,
@@ -905,6 +1146,8 @@ auto DrawImGuiSettingsPanel(
     && RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS
         , std::array<const char*, NavigationLineKindCount> gpsRouteStatuses
 #endif
+        , std::span<const DropRuneRow> dropRunes
+        , DropPillarAvailability dropPillarAvailability
         ) noexcept
         -> ImGuiSettingsBounds {
     const auto dpiScale = std::clamp(menuScale, 1.0F, 2.0F);
@@ -1270,6 +1513,12 @@ auto DrawImGuiSettingsPanel(
                     , nullptr
 #endif
                     );
+            }
+            if (section(UiTextId::DropMarkers)) {
+                static DropMenuState dropMenuState;
+                saveRequested |= DrawDropMarkersSection(
+                    config.drops, dropRunes, dropPillarAvailability,
+                    dropMenuState);
             }
             positionState.resetSections = false;
         }

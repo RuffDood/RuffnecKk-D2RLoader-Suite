@@ -35,6 +35,10 @@ constexpr std::array AutomapHookProfiles{
         Celestial182AutomapOriginalSlotRva, Celestial182CallbackWitness},
 };
 
+// Relays between the entry jump and the callback: one up to D2RLoader 1.4.1, two on 1.4.2
+// (beside the game image, then in the loader's hook table).
+constexpr int MaxRelayJumps = 2;
+
 AutomapHookRoute Attached{};
 void* AttachedCallback{};
 std::atomic<ReturningAutomapPass> ReturningOriginal{};
@@ -78,7 +82,7 @@ auto Matches(std::uintptr_t address, std::span<const std::uint8_t> expected) noe
 }
 
 // Accept only the two ordinary x64 jump encodings used by the witnessed hook
-// path. Follow at most one relay; arbitrary executable pointers are insufficient.
+// path. Callers bound the chain (MaxRelayJumps); arbitrary executable pointers are insufficient.
 auto JumpDestination(std::uintptr_t address, std::uintptr_t& destination) noexcept -> bool {
     std::array<std::uint8_t, 6> bytes{};
     if (!Region(address, bytes.size(), true) || !Read(address, bytes.data(), bytes.size()))
@@ -199,10 +203,10 @@ auto QualifyAutomapHookRoute(const D2RL::PluginContext* context,
     std::uintptr_t slot{};
     if (owner == AutomapOwner::Pd2rLootFilter) {
         bool admitted = resolveModule() && Pd2rLootFilterSlot(target, module, slot);
-        if (!admitted) {
-            if (!JumpDestination(target, target) || !resolveModule())
+        for (int relay = 0; !admitted && relay < MaxRelayJumps; ++relay) {
+            if (!JumpDestination(target, target))
                 return reject("MapSense ESRDIAG1: automap-route stage=relay-or-module-unresolved.");
-            admitted = Pd2rLootFilterSlot(target, module, slot);
+            admitted = resolveModule() && Pd2rLootFilterSlot(target, module, slot);
         }
         if (!admitted)
             return reject("MapSense ESRDIAG1: automap-route stage=callback-bytes-or-location-not-admitted.");
@@ -215,23 +219,28 @@ auto QualifyAutomapHookRoute(const D2RL::PluginContext* context,
             return nullptr;
         };
         const auto* profile = resolveModule() ? findProfile() : nullptr;
-        if (profile == nullptr) {
-            if (!JumpDestination(target, target) || !resolveModule())
+        for (int relay = 0; profile == nullptr && relay < MaxRelayJumps; ++relay) {
+            if (!JumpDestination(target, target))
                 return reject("MapSense ESRDIAG1: automap-route stage=relay-or-module-unresolved.");
-            profile = findProfile();
+            profile = resolveModule() ? findProfile() : nullptr;
         }
         if (profile == nullptr || !Region(target, profile->witness.size(), true)
             || !Matches(target, profile->witness))
             return reject("MapSense ESRDIAG1: automap-route stage=callback-bytes-or-location-not-admitted.");
         slot = reinterpret_cast<std::uintptr_t>(module) + profile->slotRva;
     }
+    // D2RLoader 1.4.2 hands out a jump to the trampoline instead of the trampoline itself.
+    const auto reachesNative = [&](std::uintptr_t address) noexcept {
+        return NativeTrampoline(address, entry, expected)
+            || (JumpDestination(address, address) && NativeTrampoline(address, entry, expected));
+    };
     MEMORY_BASIC_INFORMATION slotInfo{};
     void* original{};
     if (VirtualQuery(reinterpret_cast<void*>(slot), &slotInfo, sizeof(slotInfo)) != sizeof(slotInfo)
         || slotInfo.AllocationBase != module
         || slot % alignof(void*) != 0 || !Region(slot, sizeof(void*), false, true)
         || !Read(slot, &original, sizeof(original))
-        || !NativeTrampoline(reinterpret_cast<std::uintptr_t>(original), entry, expected))
+        || !reachesNative(reinterpret_cast<std::uintptr_t>(original)))
         return reject("MapSense ESRDIAG1: automap-route stage=original-slot-or-trampoline-not-admitted.");
     route = {reinterpret_cast<void**>(slot), original, module, owner};
     return true;

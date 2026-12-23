@@ -57,3 +57,5 @@ loading both filters together, persistence and multiplayer are not qualified.
 ## Reimagined Bundle 16 compatibility
 
 Version 2.2.8 admits the exact Reimagined 3.1.1 Bundle 16 Maps provider while retaining all earlier supported profiles and fail-closed checks. Also supports Pyre Loot Filter revision 5 without replacing the native hook; retains the ESR and Act V fixes from 2.2.7. Private merged-installation startup evidence does not qualify these newly versioned Hub artifacts for gameplay, persistence or multiplayer.
+
+Version 2.4.0 adds Drop Markers: a chat line, a pop-up and a light beam for the runes, misc items, uniques and set items you choose. Turn on Enable Drop Markers in the menu, or set `[drops] enabled = true`; it is off by default. A settings file from an earlier pd2rX build (schema 22) keeps it on. This version also works beside PD2R's loot filter on D2RLoader 1.4.2.
