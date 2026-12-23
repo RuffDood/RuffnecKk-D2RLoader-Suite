@@ -23,6 +23,10 @@ $expectedSdkV5Components = @(
     'ruffneckk-mass-identify'
     'ruffneckk-instant-mercenary-auras'
 )
+$sdkV060Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'
+$expectedSdkV060Components = @(
+    'ruffneckk-mapsense'
+)
 
 if ($hasReleaseAllowlist) {
     $AllowlistPath = [IO.Path]::GetFullPath($AllowlistPath)
@@ -239,8 +243,9 @@ else {
     # Public source-only checks use the same governed SDK exceptions as the
     # native ownership catalog; release checks retain their explicit allowlist.
     $sdkOverrides = @($sourcePolicyDocument.target.pluginSdkOverrides.PSObject.Properties)
-    $expectedSdkV4Components = @($sdkOverrides | Where-Object { [string]$_.Value -ne $sdkV5Commit } | ForEach-Object { $_.Name })
+    $expectedSdkV4Components = @($sdkOverrides | Where-Object { [string]$_.Value -notin $sdkV5Commit, $sdkV060Commit } | ForEach-Object { $_.Name })
     $expectedSdkV5Components = @($sdkOverrides | Where-Object { [string]$_.Value -eq $sdkV5Commit } | ForEach-Object { $_.Name })
+    $expectedSdkV060Components = @($sdkOverrides | Where-Object { [string]$_.Value -eq $sdkV060Commit } | ForEach-Object { $_.Name })
     if ($pluginIds.Count -eq 0 -or @($pluginIds | Sort-Object -Unique).Count -ne $pluginIds.Count) {
         throw 'The public source-policy catalog is empty or contains duplicate plugin IDs.'
     }
@@ -327,6 +332,15 @@ foreach ($entry in $pluginEntries) {
     }
     elseif ($cmakeText -match [regex]::Escape('RuffnecKk::CommonV5')) {
         $errors.Add("$slug links PluginSDK v5 without a governed override.")
+    }
+
+    if ($pluginId -in $expectedSdkV060Components) {
+        if ($cmakeText -notmatch [regex]::Escape('RuffnecKk::CommonV060')) {
+            $errors.Add("$slug is pinned to PluginSDK v0.6.0 but does not link RuffnecKk::CommonV060.")
+        }
+    }
+    elseif ($cmakeText -match [regex]::Escape('RuffnecKk::CommonV060')) {
+        $errors.Add("$slug links PluginSDK v0.6.0 without a governed override.")
     }
 
     $sourceFiles = @(Get-ChildItem -LiteralPath $pluginDirectory -File -Recurse -Include '*.cpp','*.c','*.h','*.hpp','*.rc' |
@@ -499,7 +513,7 @@ foreach ($entry in $pluginEntries) {
     if ($sourceText -notmatch '\.author\s*=\s*"RuffnecKk"') {
         $errors.Add("$slug does not expose author RuffnecKk.")
     }
-    $sdkVersionPattern = if ($pluginId -in $expectedSdkV5Components) {
+    $sdkVersionPattern = if ($pluginId -in $expectedSdkV5Components -or $pluginId -in $expectedSdkV060Components) {
         '\.abiVersion\s*=\s*D2RL_PLUGIN_ABI_VERSION'
     } else {
         '\.apiVersion\s*=\s*D2RL_PLUGIN_API_VERSION'

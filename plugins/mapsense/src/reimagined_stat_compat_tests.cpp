@@ -68,7 +68,7 @@ int wmain(int argc, wchar_t** argv) {
         NativeUnitStatRva, mainBase + NativeUnitStatRva};
     std::memcpy(core + 0x200, descriptor.data(), sizeof(descriptor));
     D2RL::PluginContext context{.contextSize = D2RL::PluginContextSize,
-        .apiVersion = D2RL_PLUGIN_API_VERSION, .exeBase = mainBase};
+        .abiVersion = D2RL_PLUGIN_ABI_VERSION, .exeBase = mainBase};
     const std::array stateOffsets{profile.originalStatSlotRva, profile.redirectSlotAddressRva,
         profile.redirectPreviousValueRva, profile.contextSlotRva, profile.nativeStatRvaSlotRva};
     std::array<std::uintptr_t, 5> before{};

@@ -547,7 +547,7 @@ auto IsNativeAutomapMissileCollectorActive() noexcept -> bool {
 auto InitializeNativeAutomapMissile(
         const D2RL::PluginContext* context) noexcept -> bool {
     if (!D2RL::HasContext(context)
-        || context->apiVersion != D2RL_PLUGIN_API_VERSION
+        || context->abiVersion != D2RL_PLUGIN_ABI_VERSION
         || context->exeBase == 0U) {
         return false;
     }

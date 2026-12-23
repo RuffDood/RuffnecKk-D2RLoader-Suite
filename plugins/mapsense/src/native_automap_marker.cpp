@@ -1471,7 +1471,7 @@ auto InitializeNativeAutomapMarker(
         const D2RL::PluginContext* context,
         bool navigationProjectionDiagnosticsEnabled) noexcept -> bool {
     if (!D2RL::HasContext(context)
-        || context->apiVersion != D2RL_PLUGIN_API_VERSION
+        || context->abiVersion != D2RL_PLUGIN_ABI_VERSION
         || context->exeBase == 0) {
         return false;
     }

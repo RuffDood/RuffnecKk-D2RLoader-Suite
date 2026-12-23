@@ -237,7 +237,7 @@ void __cdecl ValidateOnUi(const D2RL::PluginContext*, void*) noexcept {
 }
 
 void RequestValidation(const D2RL::PluginContext* context,
-                       const D2RL::ThreadServiceV1* threadService) noexcept {
+                       const D2RL::ThreadService* threadService) noexcept {
     if (!context || !threadService || !threadService->runOnUiThread
         || ValidationQueued.exchange(true, std::memory_order_acq_rel)) return;
     if (threadService->runOnUiThread(context, ValidateOnUi, nullptr)
@@ -305,7 +305,7 @@ bool HasFreshTooltip() noexcept {
 }
 
 void Draw(const D2RL::PluginContext* context,
-          const D2RL::ThreadServiceV1* threadService) noexcept {
+          const D2RL::ThreadService* threadService) noexcept {
     POINT screen{};
     if (!HasFreshTooltip(screen)) return;
     const auto window = GetD3D12ImGuiHostStatus().gameWindow;

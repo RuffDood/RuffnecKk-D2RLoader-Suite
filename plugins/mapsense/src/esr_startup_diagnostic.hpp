@@ -42,10 +42,9 @@ void DiagnosticReport(const D2RL::PluginContext* context, const char* name,
         name, expectedHex.data(), observedHex.data(), readable ? "yes" : "no",
         static_cast<unsigned long>(addressValid ? readError : ERROR_INVALID_ADDRESS));
     context->LogWarn(message);
-    const D2RL::DiagnosticsServiceV1* diagnostics{};
-    if (context->QueryService(D2RL::ServiceId::Diagnostics,
-            D2RL::DiagnosticsServiceV1Version, &diagnostics) != D2RL::ServiceQueryResult::Success
-        || !D2RL::HasDiagnosticsServiceV1Field(diagnostics, D2RL::DiagnosticsServiceV1RequiredSize)
+    const D2RL::DiagnosticsService* diagnostics{};
+    if (context->QueryService(&diagnostics) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasDiagnosticsServiceField(diagnostics, D2RL::DiagnosticsServiceRequiredSize)
         || diagnostics->queryHookStatus == nullptr) {
         context->LogWarn("MapSense ESRDIAG1: hook ownership service unavailable; owner remains unknown.");
         return;

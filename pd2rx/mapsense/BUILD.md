@@ -1,37 +1,30 @@
-# MapSense (Drop Markers, Light Beams, Pop-up Text, Pyre 1.4.0+rev.0 profile, PD2R loot-filter bridge, stash panel clip)
+# MapSense 2.3.1 (Drop Markers, Light Beams, Pop-up Text, Pyre 1.4.0+rev.0 profile, PD2R loot-filter bridge, stash panel clip; D2RLoader 1.4.2)
 
 Replaces the MapSense 2.3.0 Hub download that pd2rX pins today. pd2rX installs all four files below.
 
-- Ticket: BRODIABLO/Diablo#1173, merged as Diablo PR #1271 (merge commit `de17ea6237a108211c297a6599f721b109841a4c`).
-  The build also carries #1161 (Pyre 1.4.0+rev.0 profile), #1170 (Drop Markers) and the Light Beams and Pop-up Text columns.
-- PD2R loot-filter bridge (BRODIABLO/Diablo#1162): MapSense attaches to the original-call slot of PD2R's `loot-filter.dll`
-  (plugin id `loot-filter`) instead of refusing its marker hook when the loot filter owns the automap hook.
-- DLL source: `plugin-dev/mapsense/experiments/1170-rune-chat/` in `BRODIABLO/Diablo` at
-  `de17ea6237a108211c297a6599f721b109841a4c`. It is a full MapSense plugin tree on Suite base `17952ee0b2c2e290fa579d6dfab6b54791de45bb`
-  (`SUITE-BASE.txt`). On top of it, `src/automap_hook_bridge.cpp`, `src/automap_hook_bridge.hpp`,
-  `src/pd2r_loot_filter_automap_witness.hpp` and `src/pd2r_loot_filter_bridge_tests.cpp` are this repository's
-  `plugins/mapsense/src/` files at the commit that adds the bridge (the two bridge files were identical in both trees
-  before it), and `CMakeLists.txt` gains the same `mapsense_pd2r_loot_filter_bridge_tests` target.
-- Stash panel clip (BRODIABLO/Diablo#1162): `src/native_ui_state.hpp` and `src/mapsense_tests.cpp` are this repository's
-  files at the commit that adds the stash state (UI state 24, set by `BankExpansionLayout`, pd2rX's Compendium included)
-  to the left-panel mask. With the inventory also open, MapSense draws no labels while the stash is open.
-- DLL build: exported tree at `<export>/plugins/mapsense` with `common`, `third_party` and `tools` beside it; Visual Studio 2022
-  generator, x64, MSVC 19.44; imgui, MinHook, nlohmann_json and toml++ taken from FetchContent checkouts
-  (`FETCHCONTENT_SOURCE_DIR_*`), `RUFFNECKK_SUITE_WARNINGS_AS_ERRORS=OFF`:
+- Ticket: BRODIABLO/Diablo#1436, Diablo PR #1483 at head `f2ca8d43f0984b8030d11b5605196e74d47721f6`.
+- DLL source: **the DLL is built from the Diablo tree, not from this repository's `plugins/mapsense`.** The source folder is
+  `plugin-dev/mapsense/experiments/loader-142-20261222/mapsense/` in `BRODIABLO/Diablo` at
+  `f2ca8d43f0984b8030d11b5605196e74d47721f6`. **This repository's own MapSense source has no Drop Markers.** It gets the
+  same D2RLoader 1.4.2 fixes, but building it does not give this DLL.
+- Base of that tree: the source of the previous pinned DLL (`6b501a24...`), which is `experiments/1170-rune-chat` at Diablo
+  `de17ea6237a108211c297a6599f721b109841a4c` plus the PD2R loot-filter bridge (`fcd110c`) and the stash panel clip
+  (`e605df2`) from this repository. Later `1170-rune-chat` work is in neither DLL.
+- D2RLoader 1.4.2 fixes: the map-seed picker works again, the unused gold pickup code check is removed, drop names use
+  LocalizationService version 2 and are reduced to plain text, and the build uses PluginSDK 0.6.0
+  (`9345b9508b2448189fc41c97d7c31cbce07a0311`).
+- DLL build, from the Diablo repository root. The script takes `common`, `tools` and the SDK changes from this repository
+  at `e605df2158fd699687ead451ce1a6226786654c3`; Visual Studio 2022 generator, x64:
 
 ```
-cmake -S <export>/plugins/mapsense -B <build> -G "Visual Studio 17 2022" -A x64
-cmake --build <build> --config Release --target ruffneckk_mapsense
+powershell -ExecutionPolicy Bypass -File plugin-dev\mapsense\build.ps1 -Source plugin-dev\mapsense\experiments\loader-142-20261222\mapsense -Tests
 ```
 
-  Build folder: `plugin-dev/mapsense/builds/1162-compendium-stash-clip/` (`d2rl-ruffneckk-mapsense.dll`),
-  clean configure with `BUILD_TESTING=ON`. `ctest`: 25/26, including the new stash checks; the PD2R loot-filter bridge (against pd2rX's `loot-filter.dll`,
-  sha256 `b0208fe69084a9c4754620413737b2f0e85d76b65d0c72af05575b7c5aba838b`) and Celestial 1.8.2 bridge tests pass.
-  `ruffneckk.mapsense.policy` fails at `input.is_open()` (a missing input file), the same on the tree without the bridge.
-- Live check: Diablo run `plugin-dev/compatibility-check/testing/runs/20261216-1173-items-r3` and `-r4` (previous DLL); the
-  bridge build's live check is part of BRODIABLO/Diablo#1162 (pd2rX PR 136). The stash clip's live check is Diablo run
-  `20261221-1162-compendium-stash-clip`: with the automap on, opening the stash hides MapSense labels and closing it
-  brings them back.
+  `ctest`: 26/26. A build from another folder gives another hash, because MSVC hashes source paths. This file is the
+  checked build, copied byte for byte.
+- Live check: D2RLoader 1.4.2 with pd2rX, Diablo run `plugin-dev/mapsense/testing/runs/20261222-1436-final`. The chosen map
+  seed held over two new games, labels showed in German (`deDE`), gold pickup worked, and startup found 130 of 130 game
+  code sites. D2RLoader 1.4.1 was not checked with this DLL.
 - Mapgen helper: the 2.3.0 helper, unchanged. The `mapgen/` source of this build is identical (line endings aside) to Suite
   `c0aba69977a9e848141004ab6ba604aeb5fd4fca`, and the exe is the one inside `RuffnecKk-mapsense-v2.3.0.zip`
   (zip sha256 `a9945c923312f466f812928cc3958e64f7ce2a7c60b88c8a54b27a3fd3908e2c`), built with Zig from `plugins/mapsense/mapgen`.
@@ -42,7 +35,7 @@ cmake --build <build> --config Release --target ruffneckk_mapsense
 
 | File | sha256 |
 | --- | --- |
-| `d2rl-ruffneckk-mapsense.dll` | `6b501a24a36f78e4f4fd65aff5a9e0ee2efc014458c8816b1a04e38b2b5c86cd` |
+| `d2rl-ruffneckk-mapsense.dll` | `77965675381c60a2cda8b43b19e8850d43d67982e36a822e97ef00ccd30581d6` |
 | `RuffnecKkMapSenseMapgen.exe` | `045d3edf6b8c3bf0da65c93815f711bb7ca2db973836bbaa949ee50e630bc0b4` |
 | `ruffneckk-mapsense.toml` | `bdb3794aa38853b23815730dc389b77b8085f91e36232d4520c2aa200db7293d` |
 | `MapSense-Map-Seed-Selector-MIT.txt` | `0293309f6b5d3626ec313c7edbffa7853461eda399efd27f751f08ef01be6cda` |

@@ -243,7 +243,7 @@ struct MapSenseDataCatalogLoadResult final {
 
 // Immutable after Load returns. All lookups are allocation-free const reads and
 // are safe from any thread while the shared catalog remains alive. Load queries
-// LocalizationServiceV1 and copies all names; call it during session setup,
+// LocalizationService and copies all names; call it during session setup,
 // never from a Present callback.
 class MapSenseDataCatalog final {
 public:

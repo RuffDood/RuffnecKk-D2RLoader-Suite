@@ -35,6 +35,14 @@ inline auto ObserveD2RL(void* userData, std::uintptr_t mainImageBase,
     if (context == nullptr || expected.empty() || expected.size() > UINT32_MAX
         || targetAddress < mainImageBase) return false;
 
+#if defined(D2RL_PLUGIN_ABI_VERSION)
+    // PluginSDK v0.5.0 (ABI 5) and later: the pointer type selects the service and its version.
+    const D2RL::DiagnosticsService* diagnostics{};
+    if (context->QueryService(&diagnostics) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasDiagnosticsServiceField(
+            diagnostics, D2RL::DiagnosticsServiceRequiredSize)
+        || diagnostics->queryHookStatus == nullptr) return false;
+#else
     const D2RL::DiagnosticsServiceV1* diagnostics{};
     if (context->QueryService(
             D2RL::ServiceId::Diagnostics,
@@ -43,6 +51,7 @@ inline auto ObserveD2RL(void* userData, std::uintptr_t mainImageBase,
         || !D2RL::HasDiagnosticsServiceV1Field(
             diagnostics, D2RL::DiagnosticsServiceV1RequiredSize)
         || diagnostics->queryHookStatus == nullptr) return false;
+#endif
 
     const auto rva = targetAddress - mainImageBase;
     D2RL::Diagnostics::HookQuery query{
