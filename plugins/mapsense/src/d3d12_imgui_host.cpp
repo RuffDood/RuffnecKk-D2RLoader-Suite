@@ -6,8 +6,8 @@
 #include "localized_fonts.hpp"
 
 // The D3D12 interception and ImGui submission path is an adapted derivative
-// of locbones/D2RHUD-2.4 at b9373f8508282948ceb3e2b56f892d9eba475744,
-// used, modified, and redistributed with permission obtained 2026-08-16.
+// of locbones/D2RHUD-2.4 at b9373f8508282948ceb3e2b56f892d9eba475744.
+// Credit: locbones.
 
 #include <MinHook.h>
 #include <commctrl.h>
@@ -130,9 +130,9 @@ static_assert(
 [[nodiscard]] auto SignalGpuFenceLocked(
     std::uint64_t value, const char* operation) noexcept -> bool;
 
-// Exact transparent PrimeMH artwork by Joffreybesos, embedded with permission
-// obtained by Vincent Barriere on 2026-08-30. Keeping the original compressed
-// PNG bytes in the DLL preserves the authorized pixels and avoids fragile
+// Exact transparent PrimeMH artwork by Joffreybesos
+// (https://github.com/joffreybesos/PrimeMH). Keeping the original compressed
+// PNG bytes in the DLL preserves the original pixels and avoids fragile
 // companion files.
 // Source: joffreybesos/PrimeMH@master src/gui/images/chest.png
 // SHA-256: BA429FA42223DE03E4B347E0AE5F28CE188C4CBB140687C0A526A180BF869BDC
