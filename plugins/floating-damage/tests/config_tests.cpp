@@ -6,8 +6,10 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -15,9 +17,9 @@ bool Same(float left, float right) {
     return std::fabs(left - right) < 0.0001f;
 }
 
-bool SameColor(const ImVec4& left, const ImVec4& right) {
-    return Same(left.x, right.x) && Same(left.y, right.y)
-        && Same(left.z, right.z) && Same(left.w, right.w);
+bool SameColor(const FloatingDamage::Color& left, const FloatingDamage::Color& right) {
+    return Same(left.red, right.red) && Same(left.green, right.green)
+        && Same(left.blue, right.blue) && Same(left.alpha, right.alpha);
 }
 
 bool Expect(bool condition, const char* message) {
@@ -26,17 +28,88 @@ bool Expect(bool condition, const char* message) {
     return false;
 }
 
+// Fails the test through an empty text when "from" is not there.
+std::string Replaced(std::string text, std::string_view from, std::string_view to) {
+    const auto at = text.find(from);
+    if (at == std::string::npos) {
+        std::cerr << "missing in the shipped TOML: " << from << '\n';
+        return {};
+    }
+    return text.replace(at, from.size(), to);
+}
+
+// D2RLoader adds this line at the end of an older file (seen in game).
+const std::string BleedLine = "bleed = [0.92, 0.22, 0.10, 1.0]\n";
+
+// The file that 1.5.6 shipped, made from today's.
+std::string Shipped156(const std::string& shipped) {
+    auto text = Replaced(shipped,
+        "# Logs the first life loss shown, and totals when D2R closes.",
+        "# Logs bounded renderer, projection, and first-hit details for troubleshooting.");
+    text = Replaced(text,
+        "# Save this file while D2R runs and the change applies at once.",
+        "# Changes take effect after restarting D2R unless you use the plugin console commands.");
+    text = Replaced(text,
+        "# true uses the physical, fire, lightning, cold, poison, magic, and bleed colors\n"
+        "# below. A physical critical uses the critical color. Bleed is open wounds.\n"
+        "# false uses the normal/critical colors for every number.\n"
+        "color_by_damage_type = true\n",
+        "# false uses the normal/critical colors for every hit. true uses the physical,\n"
+        "# fire, lightning, cold, poison, and magic colors below.\n"
+        "color_by_damage_type = false\n");
+    text = Replaced(text,
+        "# true also shows each added hit as a small + number that rises beside the\n"
+        "# combined one. false shows only the combined number.\n"
+        "# Time: 0.01 to 60 seconds. Size: 0.001 to 16.\n"
+        "# Travel and height offset: -4096 to 4096.\n"
+        "show_tick_popups = false\n",
+        "# Shows each added hit as a smaller travelling number beside the combined total.\n"
+        "# Time: 0.01 to 60 seconds. Size: 0.001 to 16.\n"
+        "# Travel and height offset: -4096 to 4096.\n"
+        "show_tick_popups = true\n");
+    text = Replaced(text,
+        "# Safety limit for hit numbers, and apart from them for the running totals of\n"
+        "# poison, bleed and other rapid damage. Valid range: 1 to 4096.\n",
+        "# Safety limit for active and queued numbers. Valid range: 1 to 4096.\n");
+    text = Replaced(text,
+        "# Combines hits that follow each other on the same monster into one number.\n"
+        "# Poison, bleed, burning and hits in a very fast stream, such as ground fire,\n"
+        "# always add up in a running total beside the monster instead.\n",
+        "# Combines rapid hits against the same monster into one running total.\n");
+    return Replaced(text, BleedLine, "");
+}
+
+bool NumberColors(const FloatingDamage::Config& config) {
+    using FloatingDamage::Element;
+    using FloatingDamage::Kind;
+    const auto is = [&](Kind kind, Element element, const FloatingDamage::Color& color) {
+        return SameColor(FloatingDamage::NumberColor(config, kind, element), color);
+    };
+    if (!config.colorByDamageType)
+        return is(Kind::Normal, Element::Bleed, config.normalColor)
+            && is(Kind::Normal, Element::Fire, config.normalColor)
+            && is(Kind::Critical, Element::Fire, config.criticalColor)
+            && is(Kind::Critical, Element::Physical, config.criticalColor);
+    return is(Kind::Normal, Element::Physical, config.physicalColor)
+        && is(Kind::Critical, Element::Physical, config.criticalColor)
+        && is(Kind::Normal, Element::Fire, config.fireColor)
+        && is(Kind::Critical, Element::Fire, config.fireColor)
+        && is(Kind::Critical, Element::Magic, config.magicColor)
+        && is(Kind::Normal, Element::Poison, config.poisonColor)
+        && is(Kind::Normal, Element::Bleed, config.bleedColor);
+}
+
 bool RejectWithoutMutation(std::string_view text) {
     FloatingDamage::Config output{};
     output.maxNumbersOnScreen = 777;
     output.fontIndex = 9;
-    output.normalColor = ImVec4(0.1f, 0.2f, 0.3f, 0.4f);
+    output.normalColor = {0.1f, 0.2f, 0.3f, 0.4f};
     std::string error;
     if (FloatingDamage::ParseConfigToml(text, output, error)) return false;
     return !error.empty()
         && output.maxNumbersOnScreen == 777
         && output.fontIndex == 9
-        && SameColor(output.normalColor, ImVec4(0.1f, 0.2f, 0.3f, 0.4f));
+        && SameColor(output.normalColor, FloatingDamage::Color{0.1f, 0.2f, 0.3f, 0.4f});
 }
 
 bool AcceptLegacyHotkeyWithoutApplying(std::string_view text) {
@@ -53,49 +126,11 @@ bool AcceptLegacyHotkeyWithoutApplying(std::string_view text) {
         && output.fontIndex == defaults.fontIndex;
 }
 
-bool CheckExocetAtlas(const char* path) {
-    std::ifstream input(path, std::ios::binary);
-    // ImGui borrows the same stable bytes again after an atlas rebuild.
-    std::string bytes{std::istreambuf_iterator<char>(input),
-        std::istreambuf_iterator<char>()};
-    if (!Expect(input.is_open() && !input.bad() && bytes.size() > 4,
-            "Could not read the Exocet test asset.")) return false;
-    if (!Expect(bytes.compare(0, 4, "OTTO") == 0,
-            "Expected the actual OpenType CFF Exocet asset.")) return false;
-    bool ok = true;
-    for (int rebuild = 0; rebuild < 2; ++rebuild) {
-        ImFontAtlas atlas;
-        ImFontConfig settings{};
-        settings.FontDataOwnedByAtlas = false;
-        settings.OversampleH = 1;
-        settings.OversampleV = 1;
-        settings.PixelSnapH = true;
-        ImFont* font = atlas.AddFontFromMemoryTTF(bytes.data(),
-            static_cast<int>(bytes.size()), 32.0f, &settings,
-            atlas.GetGlyphRangesDefault());
-        if (!Expect(font != nullptr && atlas.Build(),
-                "Exocet atlas creation or rebuild failed.")) return false;
-        for (ImWchar digit = '0'; digit <= '9'; ++digit) {
-            const ImFontGlyph* glyph = font->FindGlyphNoFallback(digit);
-            ok &= Expect(glyph != nullptr && glyph->Visible
-                && glyph->AdvanceX > 0.0f && glyph->X1 > glyph->X0
-                && glyph->Y1 > glyph->Y0,
-                "Exocet damage digit did not rasterize.");
-        }
-        unsigned char* pixels = nullptr;
-        int width = 0, height = 0;
-        atlas.GetTexDataAsAlpha8(&pixels, &width, &height);
-        ok &= Expect(pixels != nullptr && width > 0 && height > 0,
-            "Exocet atlas pixels are missing.");
-    }
-    return ok;
-}
-
 } // namespace
 
 int main(int argc, char** argv) {
-    if (argc != 2 && argc != 3) {
-        std::cerr << "Expected the shipped TOML path and optional Exocet asset path.\n";
+    if (argc != 2) {
+        std::cerr << "Expected the shipped TOML path.\n";
         return 2;
     }
     std::ifstream input(argv[1], std::ios::binary);
@@ -128,7 +163,92 @@ int main(int argc, char** argv) {
         ok &= Expect(FloatingDamage::ParseConfigToml(text, selected, error)
             && selected.fontIndex == index, "explicit font selection changed");
     }
-    ok &= Expect(!config.colorByDamageType, "color_by_damage_type mismatch");
+    ok &= Expect(config.colorByDamageType && sparse.colorByDamageType,
+        "color_by_damage_type must default to true, also when the file omits it");
+    ok &= Expect(NumberColors(config), "a damage type has the wrong color");
+    // A file from before 2.0: its own choice stays, and bleed gets the default.
+    FloatingDamage::Config before{};
+    ok &= Expect(FloatingDamage::ParseConfigToml(Shipped156(shipped), before, error)
+        && !before.colorByDamageType && before.showTickPopups
+        && NumberColors(before)
+        && SameColor(before.bleedColor, config.bleedColor),
+        "a 1.5.6 TOML must load, keep its two choices and get the bleed default");
+
+    // Only pd2rX turns the plugin's own DPS counter off by default.
+    ok &= Expect(config.showDpsCounter, "shipped show_dps_counter must stay on");
+    for (const char* mod : {"pd2rX", "PD2RX", "pd2rx"}) {
+        ok &= Expect(!FloatingDamage::DefaultShowDpsCounterForMod(mod),
+            "pd2rX must default the DPS counter off");
+        FloatingDamage::Config pd2rx{};
+        const std::string text = FloatingDamage::DefaultConfigTomlForMod(
+            RuffnecKk::FloatingDamage::DefaultConfigToml, mod);
+        ok &= Expect(FloatingDamage::ParseConfigToml(text, pd2rx, error)
+            && !pd2rx.showDpsCounter && pd2rx.enabled
+            && pd2rx.fontIndex == config.fontIndex,
+            "pd2rX default TOML must differ only by show_dps_counter = false");
+        ok &= Expect(text.find("show_dps_counter = true") == std::string::npos
+            && text.find("show_dps_counter = false") != std::string::npos,
+            "pd2rX default TOML must turn the DPS counter off");
+        // A loader-written (never-edited) shipped TOML is replaced on pd2rX.
+        ok &= Expect(FloatingDamage::ShouldApplyModDefault(
+                shipped, RuffnecKk::FloatingDamage::DefaultConfigToml, mod),
+            "pd2rX must replace an untouched shipped TOML");
+        // So is an untouched file of 1.5.6, with its older comments.
+        const std::string older = Shipped156(shipped);
+        ok &= Expect(FloatingDamage::ShouldApplyModDefault(
+                older, RuffnecKk::FloatingDamage::DefaultConfigToml, mod)
+            && FloatingDamage::ShouldApplyModDefault(
+                older + BleedLine, RuffnecKk::FloatingDamage::DefaultConfigToml, mod)
+            && !FloatingDamage::ShouldApplyModDefault(
+                older + "#", RuffnecKk::FloatingDamage::DefaultConfigToml, mod)
+            && !FloatingDamage::ShouldApplyModDefault(
+                "", RuffnecKk::FloatingDamage::DefaultConfigToml, mod),
+            "pd2rX must replace an untouched 1.5.6 TOML only");
+        for (const auto& [from, to] : {
+                std::pair{"color_by_damage_type = false", "color_by_damage_type = true"},
+                std::pair{"show_tick_popups = true", "show_tick_popups = false"},
+                std::pair{"text_size = 38.0", "text_size = 60.0"},
+                std::pair{"normal = [0.92,", "normal = [0.91,"},
+                std::pair{"# Font index", "# My font index"}}) {
+            ok &= Expect(!FloatingDamage::ShouldApplyModDefault(
+                    Replaced(older, from, to),
+                    RuffnecKk::FloatingDamage::DefaultConfigToml, mod)
+                && !FloatingDamage::ShouldApplyModDefault(
+                    Replaced(older, from, to) + BleedLine,
+                    RuffnecKk::FloatingDamage::DefaultConfigToml, mod),
+                "pd2rX must keep an edited 1.5.6 TOML");
+        }
+        // The pd2rX file, also after the player sets the value back to true,
+        // is never replaced again.
+        std::string turnedOn = text;
+        turnedOn.replace(turnedOn.find("show_dps_counter = false"),
+            std::strlen("show_dps_counter = false"), "show_dps_counter = true");
+        ok &= Expect(!FloatingDamage::ShouldApplyModDefault(
+                text, RuffnecKk::FloatingDamage::DefaultConfigToml, mod)
+            && !FloatingDamage::ShouldApplyModDefault(
+                turnedOn, RuffnecKk::FloatingDamage::DefaultConfigToml, mod),
+            "pd2rX must keep a player's choice");
+        FloatingDamage::Config reenabled{};
+        ok &= Expect(FloatingDamage::ParseConfigToml(turnedOn, reenabled, error)
+            && reenabled.showDpsCounter,
+            "a player can turn the DPS counter back on");
+        auto edited = shipped;
+        edited.replace(edited.find("font_index = 13"),
+            std::strlen("font_index = 13"), "font_index = 12");
+        ok &= Expect(!FloatingDamage::ShouldApplyModDefault(
+                edited, RuffnecKk::FloatingDamage::DefaultConfigToml, mod),
+            "pd2rX must keep an edited TOML");
+    }
+    for (const char* mod : {"", "Reimagined", "pd2", "pd2rX2", "BKVince"}) {
+        ok &= Expect(FloatingDamage::DefaultShowDpsCounterForMod(mod),
+            "other mods must keep the DPS counter on");
+        ok &= Expect(FloatingDamage::DefaultConfigTomlForMod(
+                RuffnecKk::FloatingDamage::DefaultConfigToml, mod) == shipped,
+            "other mods must get the shipped TOML byte-exact");
+        ok &= Expect(!FloatingDamage::ShouldApplyModDefault(
+                shipped, RuffnecKk::FloatingDamage::DefaultConfigToml, mod),
+            "other mods must never rewrite the configuration");
+    }
 
     auto legacyShipped = shipped;
     const auto appearanceTable = legacyShipped.find("[appearance]");
@@ -184,7 +304,7 @@ int main(int argc, char** argv) {
     ok &= Expect(Same(config.extendDisplayOnHitSeconds, 0.52f)
         && Same(config.hitPulseSize, 1.24f)
         && Same(config.hitPulseTimeSeconds, 0.13f), "pulse mismatch");
-    ok &= Expect(config.showTickPopups
+    ok &= Expect(!config.showTickPopups
         && Same(config.tickPopupTimeSeconds, 0.70f)
         && Same(config.tickPopupSize, 0.60f)
         && Same(config.tickPopupTravel, 64.0f)
@@ -201,16 +321,17 @@ int main(int argc, char** argv) {
         && Same(config.dpsSampleTimeSeconds, 5.0f), "DPS mismatch");
     ok &= Expect(config.previewNumberCount == 8
         && Same(config.previewSpread, 32.0f), "preview mismatch");
-    ok &= Expect(SameColor(config.normalColor, ImVec4(0.92f, 0.92f, 0.88f, 1.0f))
-        && SameColor(config.criticalColor, ImVec4(1.0f, 0.84f, 0.27f, 1.0f))
-        && SameColor(config.physicalColor, ImVec4(0.92f, 0.92f, 0.88f, 1.0f))
-        && SameColor(config.fireColor, ImVec4(1.0f, 0.45f, 0.12f, 1.0f))
-        && SameColor(config.lightningColor, ImVec4(1.0f, 0.95f, 0.35f, 1.0f))
-        && SameColor(config.coldColor, ImVec4(0.45f, 0.78f, 1.0f, 1.0f))
-        && SameColor(config.poisonColor, ImVec4(0.35f, 0.90f, 0.30f, 1.0f))
-        && SameColor(config.magicColor, ImVec4(0.72f, 0.45f, 1.0f, 1.0f))
-        && SameColor(config.outlineColor, ImVec4(0.16f, 0.11f, 0.03f, 1.0f))
-        && SameColor(config.shadowColor, ImVec4(0.16f, 0.11f, 0.02f, 1.0f)),
+    ok &= Expect(SameColor(config.normalColor, FloatingDamage::Color{0.92f, 0.92f, 0.88f, 1.0f})
+        && SameColor(config.criticalColor, FloatingDamage::Color{1.0f, 0.84f, 0.27f, 1.0f})
+        && SameColor(config.physicalColor, FloatingDamage::Color{0.92f, 0.92f, 0.88f, 1.0f})
+        && SameColor(config.fireColor, FloatingDamage::Color{1.0f, 0.45f, 0.12f, 1.0f})
+        && SameColor(config.lightningColor, FloatingDamage::Color{1.0f, 0.95f, 0.35f, 1.0f})
+        && SameColor(config.coldColor, FloatingDamage::Color{0.45f, 0.78f, 1.0f, 1.0f})
+        && SameColor(config.poisonColor, FloatingDamage::Color{0.35f, 0.90f, 0.30f, 1.0f})
+        && SameColor(config.magicColor, FloatingDamage::Color{0.72f, 0.45f, 1.0f, 1.0f})
+        && SameColor(config.bleedColor, FloatingDamage::Color{0.92f, 0.22f, 0.10f, 1.0f})
+        && SameColor(config.outlineColor, FloatingDamage::Color{0.16f, 0.11f, 0.03f, 1.0f})
+        && SameColor(config.shadowColor, FloatingDamage::Color{0.16f, 0.11f, 0.02f, 1.0f}),
         "color mismatch");
 
     ok &= Expect(RejectWithoutMutation("[unknown]\nx = 1\n"), "unknown table accepted");
@@ -235,6 +356,30 @@ int main(int argc, char** argv) {
     ok &= Expect(RejectWithoutMutation("enabled = true\n"), "setting before table accepted");
     ok &= Expect(RejectWithoutMutation("[general\nenabled = true\n"), "malformed table accepted");
 
-    if (argc == 3) ok &= CheckExocetAtlas(argv[2]);
+    // A save while the game runs. The loader also reports the plugin's own.
+    using FloatingDamage::ConfigText;
+    std::optional<std::string> last;
+    FloatingDamage::Config inUse{};
+    const auto read = [&](std::string_view text) {
+        return FloatingDamage::ReadConfigText(text, last, inUse, error);
+    };
+    ok &= Expect(read(shipped) == ConfigText::Applied
+        && read(shipped) == ConfigText::Unchanged,
+        "the same text was applied twice");
+    constexpr std::string_view Edited = "[appearance]\ntext_size = 60.0\n";
+    ok &= Expect(read(Edited) == ConfigText::Applied
+        && Same(inUse.textSize, 60.0f), "a saved edit was not applied");
+    constexpr std::string_view Broken = "[appearance]\ntext_size = big\n";
+    error.clear();
+    ok &= Expect(read(Broken) == ConfigText::Invalid
+        && !error.empty() && Same(inUse.textSize, 60.0f),
+        "an invalid edit changed the settings in use");
+    ok &= Expect(read(Broken) == ConfigText::Unchanged,
+        "an invalid edit was reported twice");
+    ok &= Expect(read(Edited) == ConfigText::Applied,
+        "the corrected text was not applied");
+    ok &= Expect(read("") == ConfigText::Applied
+        && Same(inUse.textSize, 38.0f), "empty text did not give the defaults");
+
     return ok ? 0 : 1;
 }

@@ -12,7 +12,8 @@
       "ruffneckk-mass-identify": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
       "ruffneckk-instant-mercenary-auras": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
       "ruffneckk-progressive-affixes": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
-      "ruffneckk-mapsense": "9345b9508b2448189fc41c97d7c31cbce07a0311"
+      "ruffneckk-mapsense": "9345b9508b2448189fc41c97d7c31cbce07a0311",
+      "ruffneckk-floating-damage": "9345b9508b2448189fc41c97d7c31cbce07a0311"
     },
     "loaderArchiveSha256": "923B4933476A8649B7D7C4B50286C0E7FC64CE013B561A446C152A41868C4EDB",
     "d2rCoreSha256": "013B047612BFF0EB564891037508FD43D03AFDFB20BFEB9B5BC683B36559FFC6"
@@ -698,44 +699,9 @@
     {
       "id": "ruffneckk-floating-damage",
       "source": "plugins/floating-damage/src/plugin.cpp",
-      "fixedWrites": [
-        {
-          "rva": "0x0B9B90",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x44D093",
-          "size": 5,
-          "kind": "sdk-patch-call-rel32"
-        },
-        {
-          "rva": "0x448D4C",
-          "size": 5,
-          "kind": "sdk-patch-call-rel32"
-        }
-      ],
-      "dynamicAllocations": [
-        {
-          "kind": "rel32-relay-page",
-          "allocation": "one system page near 0x44D093",
-          "usedBytes": 31
-        },
-        {
-          "kind": "rel32-relay-page",
-          "allocation": "one system page near 0x448D4C",
-          "usedBytes": 21
-        },
-        {
-          "kind": "resolved-system-vtable-hooks",
-          "allocation": "MinHook-owned detours outside D2R.exe",
-          "targets": [
-            "ID3D12CommandQueue::ExecuteCommandLists",
-            "IDXGISwapChain::Present",
-            "IDXGISwapChain::ResizeBuffers"
-          ]
-        }
-      ]
+      "fixedWrites": [],
+      "noFixedWritesReason": "Draws, places numbers and reads combat through the PluginSDK; it calls and patches no game code.",
+      "dynamicAllocations": []
     },
     {
       "id": "ruffneckk-burn-damage-fix",
@@ -1594,15 +1560,6 @@
       "consumerPluginIds": [
         "ruffneckk-repair-costs-cap",
         "ruffneckk-prevent-merc-death-in-town"
-      ],
-      "consumerContract": "call-current-live-entry",
-      "requiresVanillaEntry": false
-    },
-    {
-      "entryRva": "0x2F7D10",
-      "ownerPluginId": "poison-energy-shield",
-      "consumerPluginIds": [
-        "ruffneckk-floating-damage"
       ],
       "consumerContract": "call-current-live-entry",
       "requiresVanillaEntry": false

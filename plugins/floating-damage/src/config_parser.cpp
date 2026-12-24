@@ -1,6 +1,6 @@
 #include "config_parser.hpp"
 
-#include "d3d12_renderer.hpp"
+#include "text_painter.hpp"
 
 #include <algorithm>
 #include <array>
@@ -98,7 +98,7 @@ bool ParseFloat(
     return true;
 }
 
-bool ParseColor(std::string_view value, ImVec4& output) {
+bool ParseColor(std::string_view value, Color& output) {
     std::string text = Trim(value);
     if (text.size() < 2 || text.front() != '[' || text.back() != ']')
         return false;
@@ -122,8 +122,7 @@ bool ParseColor(std::string_view value, ImVec4& output) {
         }
         cursor = end + 1;
     }
-    output = ImVec4(
-        components[0], components[1], components[2], components[3]);
+    output = {components[0], components[1], components[2], components[3]};
     return true;
 }
 
@@ -155,7 +154,7 @@ bool ApplySetting(
         if (key == "max_numbers_on_screen")
             return integer(1, 4096, config.maxNumbersOnScreen);
         if (key == "font_index")
-            return integer(0, D3D12::kFloatingDamageFontCount - 1,
+            return integer(0, FontCount - 1,
                 config.fontIndex);
         if (key == "color_by_damage_type")
             return boolean(config.colorByDamageType);
@@ -255,6 +254,7 @@ bool ApplySetting(
         if (key == "cold") return ParseColor(value, config.coldColor);
         if (key == "poison") return ParseColor(value, config.poisonColor);
         if (key == "magic") return ParseColor(value, config.magicColor);
+        if (key == "bleed") return ParseColor(value, config.bleedColor);
         if (key == "outline") return ParseColor(value, config.outlineColor);
         if (key == "shadow") return ParseColor(value, config.shadowColor);
     }
@@ -338,6 +338,97 @@ bool ParseConfigToml(
     output = std::move(parsed);
     error.clear();
     return true;
+}
+
+ConfigText ReadConfigText(
+        std::string_view text,
+        std::optional<std::string>& lastText,
+        Config& inUse,
+        std::string& error) {
+    if (lastText && *lastText == text) return ConfigText::Unchanged;
+    lastText = std::string(text);
+    return ParseConfigToml(text, inUse, error)
+        ? ConfigText::Applied
+        : ConfigText::Invalid;
+}
+
+bool DefaultShowDpsCounterForMod(std::string_view activeMod) noexcept {
+    constexpr std::string_view Pd2rX = "pd2rx";
+    if (activeMod.size() != Pd2rX.size()) return true;
+    for (std::size_t index = 0; index < Pd2rX.size(); ++index) {
+        const char lowered = static_cast<char>(std::tolower(
+            static_cast<unsigned char>(activeMod[index])));
+        if (lowered != Pd2rX[index]) return true;
+    }
+    return false;
+}
+
+std::string DefaultConfigTomlForMod(
+        std::string_view defaultToml,
+        std::string_view activeMod) {
+    std::string text(defaultToml);
+    if (DefaultShowDpsCounterForMod(activeMod)) return text;
+    // The comment also marks the file as the pd2rX default: a player who sets
+    // the value back to true keeps a file that differs from the shipped one.
+    constexpr std::string_view On = "show_dps_counter = true";
+    constexpr std::string_view Off =
+        "# pd2rX default: Synpoox's DPS Counter is the DPS readout. Set true to show this one too.\n"
+        "show_dps_counter = false";
+    const std::size_t position = text.find(On);
+    if (position != std::string::npos) text.replace(position, On.size(), Off);
+    return text;
+}
+
+bool ShouldApplyModDefault(
+        std::string_view currentToml,
+        std::string_view defaultToml,
+        std::string_view activeMod) noexcept {
+    if (DefaultShowDpsCounterForMod(activeMod)) return false;
+    if (currentToml == defaultToml) return true;
+    // The shipped file before 2.0, in the same places. A player who never
+    // edited that file has no choice to keep.
+    constexpr std::string_view NewSetting = "bleed = [0.92, 0.22, 0.10, 1.0]\n";
+    struct Text { std::string_view before, now; };
+    constexpr Text Changed[] = {
+        {"# Changes take effect after restarting D2R unless you use the plugin console commands.",
+         "# Save this file while D2R runs and the change applies at once."},
+        {"# Logs bounded renderer, projection, and first-hit details for troubleshooting.",
+         "# Logs the first life loss shown, and totals when D2R closes."},
+        {"# false uses the normal/critical colors for every hit. true uses the physical,\n"
+         "# fire, lightning, cold, poison, and magic colors below.\n"
+         "color_by_damage_type = false\n",
+         "# true uses the physical, fire, lightning, cold, poison, magic, and bleed colors\n"
+         "# below. A physical critical uses the critical color. Bleed is open wounds.\n"
+         "# false uses the normal/critical colors for every number.\n"
+         "color_by_damage_type = true\n"},
+        {"# Safety limit for active and queued numbers. Valid range: 1 to 4096.\n",
+         "# Safety limit for hit numbers, and apart from them for the running totals of\n"
+         "# poison, bleed and other rapid damage. Valid range: 1 to 4096.\n"},
+        {"# Combines rapid hits against the same monster into one running total.\n",
+         "# Combines hits that follow each other on the same monster into one number.\n"
+         "# Poison, bleed, burning and hits in a very fast stream, such as ground fire,\n"
+         "# always add up in a running total beside the monster instead.\n"},
+        {"# Shows each added hit as a smaller travelling number beside the combined total.\n"
+         "# Time: 0.01 to 60 seconds. Size: 0.001 to 16.\n"
+         "# Travel and height offset: -4096 to 4096.\n"
+         "show_tick_popups = true\n",
+         "# true also shows each added hit as a small + number that rises beside the\n"
+         "# combined one. false shows only the combined number.\n"
+         "# Time: 0.01 to 60 seconds. Size: 0.001 to 16.\n"
+         "# Travel and height offset: -4096 to 4096.\n"
+         "show_tick_popups = false\n"},
+        {"", NewSetting},
+    };
+    std::string older(defaultToml);
+    for (const auto& [before, now] : Changed) {
+        const auto at = older.find(now);
+        if (at == std::string::npos) return false;
+        older.replace(at, now.size(), before);
+    }
+    // D2RLoader adds a missing setting at the end of its table before the
+    // plugin starts. [colors] is the last table.
+    return currentToml == older
+        || currentToml == older.append(NewSetting);
 }
 
 } // namespace FloatingDamage

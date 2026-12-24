@@ -1,32 +1,26 @@
 #include "floating_damage.hpp"
+#include "dps_window.hpp"
+#include "running_total.hpp"
 
 // The original player-facing feature design is credited to Fr4nsson's D2R
 // Damage Numbers project (MIT). This implementation's queuing, combining,
-// animation, layout, DPS aggregation, preview, and ImGui drawing are direct
+// animation, layout, DPS aggregation and preview are direct
 // derivatives of D2RHUD-2.4, used, modified, and redistributed with locbones'
 // permission obtained 2026-08-16.
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
-#include <cctype>
-#include <cfloat>
-#include <deque>
 #include <mutex>
 #include <random>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include "d3d12_renderer.hpp"
+#include "text_painter.hpp"
 
 namespace FloatingDamage {
 namespace {
 
-constexpr int kFontPresetCount = D3D12::kFloatingDamageFontCount;
 constexpr float kReferenceDisplayHeight = 2160.0f;
 constexpr float kMinimumSupportedDisplayHeight = 720.0f;
 
@@ -42,12 +36,6 @@ static_assert(CalculateResolutionScale(1080.0f) == 0.5f);
 static_assert(CalculateResolutionScale(1440.0f) > 0.666f && CalculateResolutionScale(1440.0f) < 0.667f);
 static_assert(CalculateResolutionScale(2160.0f) == 1.0f);
 
-const char* kFontPresetLabels[] = {
-    "Segoe UI", "Arial", "Calibri", "Georgia", "Verdana", "Tahoma",
-    "Trebuchet MS", "Consolas", "Times New Roman", "Courier New",
-    "Comic Sans MS", "Impact", "Kodia (active mod asset)",
-    "Exocet (active mod asset, default)",
-};
 struct TickPopup {
     std::string text;
     float age = 0.0f;
@@ -65,9 +53,9 @@ struct DamageEvent {
     bool targetAnchored = false;
     Kind kind = Kind::Normal;
     Element element = Element::Physical;
-    float durationSeconds = 0.0f;
     float projectionWaitSeconds = 0.0f;
     bool dpsRecorded = false;
+    bool inTotal = false;
     uint32_t targetUnitType = UINT32_MAX;
     uint32_t targetUnitId = UINT32_MAX;
 };
@@ -104,18 +92,17 @@ struct DamageNumber {
     uint32_t targetUnitId = UINT32_MAX;
 };
 
-struct DpsSample {
-    int amount = 0;
-    float ageSeconds = 0.0f;
-};
-
+// UI thread only: frames, console commands and config changes all run there.
+// The game thread reads the atomics below instead.
 Config g_config;
+std::atomic_bool g_diagnosticsEnabled = false;
+std::atomic_bool g_showDpsCounter = true;
 std::atomic_bool g_enabled = true;
 std::atomic_bool g_gameplayActive = false;
 std::vector<DamageNumber> g_numbers;
+RunningTotals g_totals;
 std::vector<DamageEvent> g_pendingEvents;
-std::deque<DpsSample> g_dpsSamples;
-long long g_rollingDamage = 0;
+DpsWindow g_dps;
 // Avoid random_device during Windows loader initialization. A stable seed keeps
 // the visual spread deterministic and cannot affect gameplay.
 std::mt19937 g_rng{ 0xD2F10A7u };
@@ -146,11 +133,6 @@ int RandomInt(int minValue, int maxValue)
     return dist(g_rng);
 }
 
-ImU32 ToImColor(const ImVec4& color, float alpha)
-{
-    return ImGui::ColorConvertFloat4ToU32(ImVec4(color.x, color.y, color.z, color.w * alpha));
-}
-
 bool IsProminent(Kind kind)
 {
     return kind != Kind::Normal;
@@ -159,40 +141,6 @@ bool IsProminent(Kind kind)
 float GetProminenceScale(Kind kind)
 {
     return kind == Kind::Critical ? 1.06f : 1.0f;
-}
-
-ImVec4 GetDamageColor(Kind kind)
-{
-    return kind == Kind::Critical ? g_config.criticalColor : g_config.normalColor;
-}
-
-ImVec4 GetElementColor(Element element)
-{
-    switch (element)
-    {
-    case Element::Fire: return g_config.fireColor;
-    case Element::Lightning: return g_config.lightningColor;
-    case Element::Cold: return g_config.coldColor;
-    case Element::Poison: return g_config.poisonColor;
-    case Element::Magic: return g_config.magicColor;
-    case Element::Physical:
-    default: return g_config.physicalColor;
-    }
-}
-
-ImVec4 ResolveEventColor(const DamageEvent& event)
-{
-    if (g_config.colorByDamageType)
-        return GetElementColor(event.element);
-    return GetDamageColor(event.kind);
-}
-
-ImVec4 ResolveNumberColor(Kind kind, Element element)
-{
-    DamageEvent event{};
-    event.kind = kind;
-    event.element = element;
-    return ResolveEventColor(event);
 }
 
 std::string FormatWholeWithThousands(int amount)
@@ -330,7 +278,7 @@ struct SpreadPlacement {
 SpreadPlacement CalculateSpreadPlacement(const DamageEvent& event)
 {
     SpreadPlacement placement{};
-    if (!g_config.spreadNumbersHorizontally || IsHitCombiningEligible(event))
+    if (!g_config.spreadNumbersHorizontally)
         return placement;
 
     const int columnCount = GetNumberOfColumns();
@@ -344,7 +292,8 @@ SpreadPlacement CalculateSpreadPlacement(const DamageEvent& event)
     {
         if (number.age >= number.lifetime)
             continue;
-        if (number.age > reuseSeconds)
+        // A number that still adds up hits keeps its column.
+        if (number.combineIdleSeconds > reuseSeconds)
             continue;
         if (!IsSpreadRelatedNumber(number, event))
             continue;
@@ -481,7 +430,9 @@ void SpawnNumberFromEvent(const DamageEvent& event)
     number.drawY = number.y;
     number.vx = RandomFloat(-g_config.sidewaysSpread, g_config.sidewaysSpread);
     number.vy = -g_config.upwardDriftSpeed * (IsProminent(event.kind) ? 1.05f : 1.0f);
-    number.lifetime = std::max(0.10f, event.durationSeconds);
+    number.lifetime = std::max(0.10f, IsProminent(event.kind)
+        ? g_config.criticalDisplayTimeSeconds
+        : g_config.displayTimeSeconds);
     number.kind = event.kind;
     number.element = event.element;
     number.isProminent = IsProminent(event.kind);
@@ -505,37 +456,9 @@ void TrimActiveNumbers()
     g_numbers.erase(g_numbers.begin(), g_numbers.begin() + (g_numbers.size() - maxActive));
 }
 
-void RecordDpsEvent(const DamageEvent& event)
+float DpsSeconds()
 {
-    if (event.amount <= 0)
-        return;
-
-    g_dpsSamples.push_back({ event.amount, 0.0f });
-    g_rollingDamage += event.amount;
-}
-
-void UpdateDps(float dt)
-{
-    const float window = ClampFloat(g_config.dpsSampleTimeSeconds, 0.25f, 60.0f);
-    const float elapsed = std::max(0.0f, dt);
-
-    for (auto& sample : g_dpsSamples)
-        sample.ageSeconds += elapsed;
-
-    while (!g_dpsSamples.empty() && g_dpsSamples.front().ageSeconds > window)
-    {
-        g_rollingDamage -= g_dpsSamples.front().amount;
-        g_dpsSamples.pop_front();
-    }
-
-    if (g_rollingDamage < 0)
-        g_rollingDamage = 0;
-}
-
-long long CurrentDps()
-{
-    const float window = ClampFloat(g_config.dpsSampleTimeSeconds, 0.25f, 60.0f);
-    return static_cast<long long>(static_cast<double>(g_rollingDamage) / static_cast<double>(window) + 0.5);
+    return ClampFloat(g_config.dpsSampleTimeSeconds, 0.25f, 60.0f);
 }
 
 float CalculateFade(float age, float lifetime)
@@ -584,79 +507,41 @@ float CalculateHitPulseScale(const DamageNumber& number)
     return 1.0f + ((std::max(1.0f, g_config.hitPulseSize) - 1.0f) * eased);
 }
 
-ImFont* GetRenderFont()
+Color Faded(Color color, float fade)
 {
-    const int index = std::clamp(g_config.fontIndex, 0, kFontPresetCount - 1);
-    if (ImFont* font = D3D12::GetFloatingDamageFont(index))
-        return font;
-    if (ImFont* fallback = D3D12::GetFloatingDamageFont(0))
-        return fallback;
-
-    ImGuiIO& io = ImGui::GetIO();
-    if (io.Fonts->Fonts.Size > 3)
-        return io.Fonts->Fonts[3];
-    return ImGui::GetFont();
+    color.alpha = ClampFloat(color.alpha * fade, 0.0f, 1.0f);
+    return color;
 }
 
 void DrawStyledText(
-    ImDrawList* drawList,
-    ImFont* font,
+    const TextPainter& painter,
     float fontSize,
-    ImVec2 pos,
-    const char* text,
-    ImVec4 color,
+    float centerX,
+    float centerY,
+    const std::string& text,
+    const Color& color,
     float fade,
     float resolutionScale)
 {
-    if (!text || !text[0])
-        return;
-
-    const int outlineThickness = g_config.textOutlineWidth > 0
-        ? std::max(1, static_cast<int>(std::lround(static_cast<float>(g_config.textOutlineWidth) * resolutionScale)))
-        : 0;
-    const ImU32 mainColor = ToImColor(color, fade);
-    const ImU32 outlineCol = ToImColor(g_config.outlineColor, fade);
-    const ImU32 shadowCol = ToImColor(g_config.shadowColor, fade);
-
-    const ImVec2 textSize = font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text);
-    pos.x -= textSize.x * 0.5f;
-    pos.y -= textSize.y * 0.5f;
-
-    if (g_config.shadowLeftRightOffset != 0.0f || g_config.shadowUpDownOffset != 0.0f)
-    {
-        drawList->AddText(
-            font,
-            fontSize,
-            ImVec2(
-                pos.x + (g_config.shadowLeftRightOffset * resolutionScale),
-                pos.y + (g_config.shadowUpDownOffset * resolutionScale)),
-            shadowCol,
-            text
-        );
-    }
-
-    if (outlineThickness > 0)
-    {
-        for (int y = -outlineThickness; y <= outlineThickness; ++y)
-        {
-            for (int x = -outlineThickness; x <= outlineThickness; ++x)
-            {
-                if (x == 0 && y == 0)
-                    continue;
-                if ((x * x) + (y * y) > outlineThickness * outlineThickness + outlineThickness)
-                    continue;
-
-                drawList->AddText(font, fontSize, ImVec2(pos.x + x, pos.y + y), outlineCol, text);
-            }
-        }
-    }
-
-    drawList->AddText(font, fontSize, pos, mainColor, text);
+    const bool hasShadow = g_config.shadowLeftRightOffset != 0.0f
+        || g_config.shadowUpDownOffset != 0.0f;
+    const TextLook look{
+        .color = Faded(color, fade),
+        .outline = Faded(g_config.outlineColor, fade),
+        .shadow = Faded(g_config.shadowColor, hasShadow ? fade : 0.0f),
+        .shadowOffset = {
+            g_config.shadowLeftRightOffset * resolutionScale,
+            g_config.shadowUpDownOffset * resolutionScale,
+        },
+        .outlineWidth = g_config.textOutlineWidth > 0
+            ? std::max(1.0f, std::round(static_cast<float>(g_config.textOutlineWidth) * resolutionScale))
+            : 0.0f,
+    };
+    painter.DrawCentered(text, fontSize, centerX, centerY, look);
 }
 
 void RenderTickPopup(
-    ImDrawList* drawList,
-    ImFont* font,
+    const TextPainter& painter,
     const DamageNumber& number,
     const TickPopup& tick,
     float baseFontSize,
@@ -679,83 +564,102 @@ void RenderTickPopup(
     const float fontSize = std::max(10.0f * resolutionScale, baseFontSize * number.prominenceScale * tickScale);
 
     DrawStyledText(
-        drawList,
-        font,
+        painter,
         fontSize,
-        ImVec2(drawX, drawY),
-        tick.text.c_str(),
-        ResolveNumberColor(number.kind, number.element),
+        drawX,
+        drawY,
+        tick.text,
+        NumberColor(g_config, number.kind, number.element),
         CalculateFade(tick.age, duration),
         resolutionScale
     );
 }
 
-void RenderDpsNumber(ImDrawList* drawList, ImFont* font, const ImVec2& displaySize, float resolutionScale)
+// Beside the monster, below the numbers above its head. It moves only with the
+// monster, and its left edge stays in place while it grows.
+void RenderTotal(const TextPainter& painter, const RunningTotal& total, float resolutionScale)
+{
+    if (!total.visible)
+        return;
+
+    constexpr float Size = 0.85f;
+    constexpr float Beside = 0.3f;
+    constexpr float Below = 0.35f;
+    // All digits as long as there is room: it is read as a count.
+    const int shown = static_cast<int>(std::min<std::int64_t>(total.shown, INT32_MAX));
+    const std::string text = shown < 100'000
+        ? FormatWholeWithThousands(shown) : FormatDamageAmount(shown);
+    const float fontSize = std::max(12.0f, g_config.textSize * Size) * resolutionScale;
+    DrawStyledText(
+        painter,
+        fontSize,
+        total.x + total.height * Beside + painter.Width(text, fontSize) * 0.5f,
+        total.y + total.height * Below,
+        text,
+        NumberColor(g_config, Kind::Normal, total.element),
+        total.Fade(),
+        resolutionScale);
+}
+
+void RenderDpsNumber(const TextPainter& painter, float displayWidth, float displayHeight, float resolutionScale)
 {
     if (!g_config.showDpsCounter)
         return;
 
-    const long long dps = CurrentDps();
-    const std::string text = "DPS " + FormatDpsAmount(dps);
+    const std::string text = "DPS " + FormatDpsAmount(g_dps.PerSecond(DpsSeconds()));
     const float fontSize = ClampFloat(g_config.textSize - 6.0f, 20.0f, 40.0f) * resolutionScale;
 
     const float xPercent = ClampFloat(g_config.horizontalPositionPercent, 0.0f, 100.0f);
     const float yPercent = ClampFloat(g_config.verticalPositionPercent, 0.0f, 100.0f);
-    const float anchorX = displaySize.x * xPercent / 100.0f;
-    const float anchorY = displaySize.y * yPercent / 100.0f;
+    const float anchorX = displayWidth * xPercent / 100.0f;
+    const float anchorY = displayHeight * yPercent / 100.0f;
 
-    const ImVec2 textSize = font->CalcTextSizeA(
-        fontSize, FLT_MAX, 0.0f, text.c_str());
-    const ImVec2 blockSize{textSize};
-    ImVec2 blockCenter{anchorX, anchorY};
+    const float blockWidth = painter.Width(text, fontSize);
+    const float blockHeight = fontSize;
+    float centerX = anchorX;
+    float centerY = anchorY;
 
     if (xPercent <= 10.0f)
-        blockCenter.x += blockSize.x * 0.5f + (10.0f * resolutionScale);
+        centerX += blockWidth * 0.5f + (10.0f * resolutionScale);
     else if (xPercent >= 90.0f)
-        blockCenter.x -= blockSize.x * 0.5f + (10.0f * resolutionScale);
+        centerX -= blockWidth * 0.5f + (10.0f * resolutionScale);
 
     if (yPercent <= 10.0f)
-        blockCenter.y += blockSize.y * 0.5f + (6.0f * resolutionScale);
+        centerY += blockHeight * 0.5f + (6.0f * resolutionScale);
     else if (yPercent >= 90.0f)
-        blockCenter.y -= blockSize.y * 0.5f + (6.0f * resolutionScale);
+        centerY -= blockHeight * 0.5f + (6.0f * resolutionScale);
 
     const float horizontalMargin = 10.0f * resolutionScale;
     const float verticalMargin = 6.0f * resolutionScale;
-    if (blockSize.x + (horizontalMargin * 2.0f) <= displaySize.x)
+    if (blockWidth + (horizontalMargin * 2.0f) <= displayWidth)
     {
-        blockCenter.x = ClampFloat(
-            blockCenter.x,
-            horizontalMargin + (blockSize.x * 0.5f),
-            displaySize.x - horizontalMargin - (blockSize.x * 0.5f));
+        centerX = ClampFloat(
+            centerX,
+            horizontalMargin + (blockWidth * 0.5f),
+            displayWidth - horizontalMargin - (blockWidth * 0.5f));
     }
     else
     {
-        blockCenter.x = displaySize.x * 0.5f;
+        centerX = displayWidth * 0.5f;
     }
-    if (blockSize.y + (verticalMargin * 2.0f) <= displaySize.y)
+    if (blockHeight + (verticalMargin * 2.0f) <= displayHeight)
     {
-        blockCenter.y = ClampFloat(
-            blockCenter.y,
-            verticalMargin + (blockSize.y * 0.5f),
-            displaySize.y - verticalMargin - (blockSize.y * 0.5f));
+        centerY = ClampFloat(
+            centerY,
+            verticalMargin + (blockHeight * 0.5f),
+            displayHeight - verticalMargin - (blockHeight * 0.5f));
     }
     else
     {
-        blockCenter.y = displaySize.y * 0.5f;
+        centerY = displayHeight * 0.5f;
     }
-
-    const float blockTop = blockCenter.y - (blockSize.y * 0.5f);
-    const ImVec2 textCenter{
-        blockCenter.x,
-        blockTop + (textSize.y * 0.5f),
-    };
 
     DrawStyledText(
-        drawList,
-        font,
+        painter,
         fontSize,
-        textCenter,
-        text.c_str(),
+        centerX,
+        centerY,
+        text,
         g_config.normalColor,
         1.0f,
         resolutionScale);
@@ -774,22 +678,40 @@ Kind RandomPreviewKind()
 
 Element RandomPreviewElement()
 {
-    switch (RandomInt(0, 5))
+    switch (RandomInt(0, 6))
     {
     case 0: return Element::Fire;
     case 1: return Element::Lightning;
     case 2: return Element::Cold;
     case 3: return Element::Poison;
     case 4: return Element::Magic;
+    case 5: return Element::Bleed;
     default: return Element::Physical;
     }
 }
 
 } // namespace
 
-Config& GetConfig()
+const Config& GetConfig() noexcept
 {
     return g_config;
+}
+
+void SetConfig(const Config& config) noexcept
+{
+    g_config = config;
+    g_diagnosticsEnabled.store(config.diagnosticsEnabled, std::memory_order_relaxed);
+    g_showDpsCounter.store(config.showDpsCounter, std::memory_order_relaxed);
+}
+
+bool DiagnosticsEnabled() noexcept
+{
+    return g_diagnosticsEnabled.load(std::memory_order_relaxed);
+}
+
+bool ShowsDpsCounter() noexcept
+{
+    return g_showDpsCounter.load(std::memory_order_relaxed);
 }
 
 bool IsEnabled() noexcept
@@ -799,7 +721,6 @@ bool IsEnabled() noexcept
 
 void SetEnabled(bool enabled)
 {
-    g_config.enabled = enabled;
     g_enabled.store(enabled, std::memory_order_release);
     if (!enabled)
         g_clearDisplayRequested.store(true, std::memory_order_release);
@@ -841,14 +762,7 @@ void SetTargetScreenPositionProvider(TargetScreenPositionProvider provider) noex
     g_targetScreenPositionProvider.store(provider, std::memory_order_release);
 }
 
-void ResetToDefaults()
-{
-    const bool wasEnabled = IsEnabled();
-    g_config = Config{};
-    g_config.enabled = wasEnabled;
-}
-
-void QueueGameDamage(int amount, uint32_t unitType, uint32_t unitId, Kind kind, Element element)
+void QueueGameDamage(int amount, uint32_t unitType, uint32_t unitId, Kind kind, Element element, bool inTotal)
 {
     if (!IsGameplayActive() || !IsEnabled() || amount <= 0)
         return;
@@ -858,9 +772,9 @@ void QueueGameDamage(int amount, uint32_t unitType, uint32_t unitId, Kind kind, 
     event.targetAnchored = true;
     event.kind = kind;
     event.element = element;
-    event.durationSeconds = IsProminent(kind) ? g_config.criticalDisplayTimeSeconds : g_config.displayTimeSeconds;
     event.targetUnitType = unitType;
     event.targetUnitId = unitId;
+    event.inTotal = inTotal;
     {
         std::lock_guard<std::mutex> lock(g_queueMutex);
         if (!IsGameplayActive() || !IsEnabled())
@@ -869,26 +783,12 @@ void QueueGameDamage(int amount, uint32_t unitType, uint32_t unitId, Kind kind, 
     }
 }
 
-void QueueDamage(int amount, float screenX, float screenY, uint32_t unitType, uint32_t unitId, Kind kind, Element element)
+void CountDamage(int amount)
 {
-    if (!IsGameplayActive() || !IsEnabled() || amount <= 0)
+    if (!IsGameplayActive() || !IsEnabled())
         return;
 
-    DamageEvent event{};
-    event.amount = amount;
-    event.screenX = screenX;
-    event.screenY = screenY;
-    event.kind = kind;
-    event.element = element;
-    event.durationSeconds = IsProminent(kind) ? g_config.criticalDisplayTimeSeconds : g_config.displayTimeSeconds;
-    event.targetUnitType = unitType;
-    event.targetUnitId = unitId;
-    {
-        std::lock_guard<std::mutex> lock(g_queueMutex);
-        if (!IsGameplayActive() || !IsEnabled())
-            return;
-        g_pendingEvents.push_back(event);
-    }
+    g_dps.Add(amount);
 }
 
 void QueuePreviewAt(float screenX, float screenY, Kind kind)
@@ -902,7 +802,6 @@ void QueuePreviewAt(float screenX, float screenY, Kind kind)
     event.screenY = screenY;
     event.kind = kind;
     event.element = g_config.colorByDamageType ? RandomPreviewElement() : Element::Physical;
-    event.durationSeconds = IsProminent(kind) ? g_config.criticalDisplayTimeSeconds : g_config.displayTimeSeconds;
     {
         std::lock_guard<std::mutex> lock(g_queueMutex);
         if (!IsGameplayActive() || !IsEnabled())
@@ -924,25 +823,20 @@ void QueuePreviewBurstAt(float screenX, float screenY)
     }
 }
 
-void SpawnPreviewBurstAtScreenCenter(const ImVec2& displaySize)
+DpsReading CurrentDps()
 {
-    QueuePreviewBurstAt(displaySize.x * 0.5f, displaySize.y * 0.5f);
+    return {g_dps.PerSecond(DpsSeconds()), g_dps.Life(), DpsSeconds()};
 }
 
 size_t ActiveCount()
 {
-    return g_numbers.size();
+    return g_numbers.size() + g_totals.Count();
 }
 
 size_t PendingCount()
 {
     std::lock_guard<std::mutex> lock(g_queueMutex);
     return g_pendingEvents.size();
-}
-
-bool HasDisplayActivity()
-{
-    return ActiveCount() > 0 || PendingCount() > 0;
 }
 
 void Update(float dt)
@@ -955,8 +849,8 @@ void Update(float dt)
         std::lock_guard<std::mutex> lock(g_queueMutex);
         g_pendingEvents.clear();
         g_numbers.clear();
-        g_dpsSamples.clear();
-        g_rollingDamage = 0;
+        g_totals.Clear();
+        g_dps.Clear();
     }
 
     if (!IsGameplayActive())
@@ -965,14 +859,11 @@ void Update(float dt)
     std::vector<DamageEvent> pending;
     {
         std::lock_guard<std::mutex> lock(g_queueMutex);
-        if (g_pendingEvents.empty() && g_numbers.empty() && g_dpsSamples.empty())
+        if (g_pendingEvents.empty() && g_numbers.empty() && g_totals.Count() == 0 && g_dps.Empty())
             return;
         pending.swap(g_pendingEvents);
     }
 
-    float displayWidth = 0.0f;
-    float displayHeight = 0.0f;
-    D3D12::GetDisplaySize(displayWidth, displayHeight);
     const auto targetProvider = g_targetScreenPositionProvider.load(std::memory_order_acquire);
 
     if (!pending.empty())
@@ -982,18 +873,29 @@ void Update(float dt)
         {
             if (!event.dpsRecorded)
             {
-                RecordDpsEvent(event);
+                g_dps.Add(event.amount);
                 event.dpsRecorded = true;
+            }
+            // Also while the monster is off the screen: the total stays exact.
+            if (event.inTotal)
+            {
+                g_totals.Add(
+                    event.targetUnitType,
+                    event.targetUnitId,
+                    event.element,
+                    event.amount);
+                continue;
             }
             if (event.targetAnchored)
             {
-                if (!targetProvider || !targetProvider(
-                        event.targetUnitType,
-                        event.targetUnitId,
-                        displayWidth,
-                        displayHeight,
-                        &event.screenX,
-                        &event.screenY))
+                TargetPlace place{};
+                if (targetProvider && targetProvider(
+                        event.targetUnitType, event.targetUnitId, place))
+                {
+                    event.screenX = place.x;
+                    event.screenY = place.y;
+                }
+                else
                 {
                     event.projectionWaitSeconds += std::max(dt, 1.0f / 240.0f);
                     if (event.projectionWaitSeconds <= 0.15f)
@@ -1015,7 +917,22 @@ void Update(float dt)
         TrimActiveNumbers();
     }
 
-    UpdateDps(dt);
+    g_dps.Advance(dt, DpsSeconds());
+
+    g_totals.Advance(dt);
+    g_totals.Trim(static_cast<size_t>(std::max(1, g_config.maxNumbersOnScreen)));
+    for (auto& total : g_totals)
+    {
+        TargetPlace place{};
+        total.visible = targetProvider && targetProvider(total.unitType, total.unitId, place);
+        if (!total.visible)
+            continue;
+        total.x = place.x;
+        total.y = place.y;
+        total.height = place.height;
+        if (place.held)
+            total.Show();
+    }
 
     for (auto& number : g_numbers)
     {
@@ -1043,19 +960,13 @@ void Update(float dt)
         const bool wasTargetVisible = number.targetVisible;
         if (number.targetAnchored)
         {
-            float projectedX{};
-            float projectedY{};
+            TargetPlace place{};
             number.targetVisible = targetProvider && targetProvider(
-                number.targetUnitType,
-                number.targetUnitId,
-                displayWidth,
-                displayHeight,
-                &projectedX,
-                &projectedY);
+                number.targetUnitType, number.targetUnitId, place);
             if (number.targetVisible)
             {
-                number.anchorX = projectedX;
-                number.anchorY = projectedY;
+                number.anchorX = place.x;
+                number.anchorY = place.y;
             }
         }
 
@@ -1089,32 +1000,24 @@ void Update(float dt)
     TrimActiveNumbers();
 }
 
-void Render(ImDrawList* drawList, const ImVec2& displaySize)
+void Render(const TextPainter& painter, float displayWidth, float displayHeight)
 {
-    if (!IsGameplayActive() || !drawList)
+    if (!IsGameplayActive() || !IsEnabled())
         return;
 
-    ImFont* font = GetRenderFont();
-    if (!font)
-        return;
+    const float resolutionScale = GetResolutionScale(displayHeight);
 
-    const float resolutionScale = GetResolutionScale(displaySize.y);
+    // First, so that hit numbers are drawn over them.
+    for (const auto& total : g_totals)
+        RenderTotal(painter, total, resolutionScale);
 
-    const bool enabled = IsEnabled();
-    const bool showNumbers = enabled;
-    const bool showDps = enabled && g_config.showDpsCounter;
-    if (!showNumbers && !showDps)
-        return;
-
-    if (showNumbers)
-    {
     for (const auto& number : g_numbers)
     {
         if (number.targetAnchored && !number.targetVisible)
             continue;
         const float baseFontSize = (number.isProminent ? g_config.criticalHitSize : g_config.textSize) * resolutionScale;
         for (const auto& tick : number.tickPopups)
-            RenderTickPopup(drawList, font, number, tick, baseFontSize, resolutionScale);
+            RenderTickPopup(painter, number, tick, baseFontSize, resolutionScale);
     }
 
     for (const auto& number : g_numbers)
@@ -1130,343 +1033,18 @@ void Render(ImDrawList* drawList, const ImVec2& displaySize)
         const float fade = CalculateFade(number.age, number.lifetime);
 
         DrawStyledText(
-            drawList,
-            font,
+            painter,
             fontSize,
-            ImVec2(number.drawX, number.drawY),
-            number.text.c_str(),
-            ResolveNumberColor(number.kind, number.element),
+            number.drawX,
+            number.drawY,
+            number.text,
+            NumberColor(g_config, number.kind, number.element),
             fade,
             resolutionScale
         );
-        }
     }
 
-    if (showDps)
-    RenderDpsNumber(drawList, font, displaySize, resolutionScale);
-}
-
-void DrawSettingsPanel(float menuScale)
-{
-    Config& cfg = g_config;
-    const float fieldWidth = 160.0f * menuScale;
-
-    auto showTooltipOnHover = [menuScale](const char* title, const char* text)
-        {
-            if (!ImGui::IsItemHovered() || !text || !text[0])
-                return;
-
-            ImVec2 mousePos = ImGui::GetIO().MousePos;
-            ImGui::SetNextWindowPos(ImVec2(mousePos.x + 70.0f * menuScale, mousePos.y), ImGuiCond_Always);
-            ImGui::BeginTooltip();
-            const float tooltipWidth = 420.0f * menuScale;
-            ImGui::PushTextWrapPos(ImGui::GetCursorPos().x + tooltipWidth);
-            if (title && title[0])
-            {
-                ImGui::TextColored(ImVec4(0.75294f, 0.50196f, 0.94902f, 1.0f), "%s", title);
-                ImGui::Spacing();
-            }
-            ImGui::TextUnformatted(text);
-            ImGui::PopTextWrapPos();
-            ImGui::EndTooltip();
-        };
-
-    auto settingCheckbox = [&](const char* label, bool* value, const char* tooltip, const char* tooltipTitle = nullptr)
-        {
-            ImGui::Checkbox(label, value);
-            showTooltipOnHover(tooltipTitle ? tooltipTitle : label, tooltip);
-        };
-
-    auto settingSliderFloat = [&](const char* label, float* value, float minValue, float maxValue, const char* format, const char* tooltip, const char* tooltipTitle = nullptr)
-        {
-            ImGui::SliderFloat(label, value, minValue, maxValue, format);
-            showTooltipOnHover(tooltipTitle ? tooltipTitle : label, tooltip);
-        };
-
-    auto settingSliderInt = [&](const char* label, int* value, int minValue, int maxValue, const char* format, ImGuiSliderFlags flags, const char* tooltip, const char* tooltipTitle = nullptr)
-        {
-            ImGui::SliderInt(label, value, minValue, maxValue, format, flags);
-            showTooltipOnHover(tooltipTitle ? tooltipTitle : label, tooltip);
-        };
-
-    auto settingSliderIntSimple = [&](const char* label, int* value, int minValue, int maxValue, const char* tooltip, const char* tooltipTitle = nullptr)
-        {
-            ImGui::SliderInt(label, value, minValue, maxValue);
-            showTooltipOnHover(tooltipTitle ? tooltipTitle : label, tooltip);
-        };
-
-    auto settingColor = [&](const char* label, float color[4], const char* tooltip, const char* tooltipTitle = nullptr)
-        {
-            ImGui::ColorEdit4(label, color);
-            showTooltipOnHover(tooltipTitle ? tooltipTitle : label, tooltip);
-        };
-
-    static std::unordered_map<std::string, bool> s_sectionExpanded;
-    auto drawSectionHeader = [&](const char* label) -> bool
-        {
-            bool& expanded = s_sectionExpanded[label];
-            ImGuiTreeNodeFlags flags = expanded ? ImGuiTreeNodeFlags_DefaultOpen : ImGuiTreeNodeFlags_None;
-            const bool open = ImGui::CollapsingHeader(label, flags);
-            if (ImGui::IsItemToggledOpen())
-                expanded = open;
-            return open;
-        };
-
-    if (ImGui::Button("Reset to Defaults", ImVec2(fieldWidth * 1.5f, 0.0f)))
-        ResetToDefaults();
-    showTooltipOnHover(
-        "Reset to Defaults",
-        "Restores every Floating Damage setting to its built-in default.\n\nDoes not change whether Floating Damage is currently enabled for this session.");
-    ImGui::Separator();
-
-    const bool appearanceOpen = drawSectionHeader("Appearance");
-    showTooltipOnHover("Appearance", "Controls text size, colors, and outline styling for floating damage numbers.");
-    if (appearanceOpen)
-    {
-        int fontIndex = std::clamp(cfg.fontIndex, 0, kFontPresetCount - 1);
-        ImGui::Combo("Font", &fontIndex, kFontPresetLabels, kFontPresetCount);
-        cfg.fontIndex = fontIndex;
-        showTooltipOnHover(
-            "Font",
-            "Choose the typeface used for floating damage numbers.\n\nThe default is Exocet at index 13. Kodia is available at index 12. Both use the active mod's font assets and fall back to Segoe UI when unavailable.");
-
-        settingCheckbox(
-            "Color by Damage Type",
-            &cfg.colorByDamageType,
-            "When enabled, each damage type uses its own color (fire, cold, poison, etc.).\n\nWhen disabled, all normal hits share one color and critical hits use the critical color.",
-            "Color by Damage Type");
-        settingSliderFloat(
-            "Text Size", &cfg.textSize, 12.0f, 72.0f, "%.0f",
-            "Base text size for normal damage numbers.\n\nIncrease for high-resolution displays or reduce for a subtler look.",
-            "Text Size");
-        settingSliderFloat(
-            "Critical Hit Size", &cfg.criticalHitSize, 12.0f, 96.0f, "%.0f",
-            "Text size used for critical damage numbers.\n\nUsually set slightly larger than Text Size so crits stand out.",
-            "Critical Hit Size");
-        settingSliderIntSimple(
-            "Text Outline Width", &cfg.textOutlineWidth, 0, 4,
-            "Width of the outline drawn around each number.\n\nHelps numbers stay readable over bright or busy backgrounds. Set to 0 to disable.",
-            "Text Outline Width");
-        settingSliderFloat(
-            "Shadow Left/Right", &cfg.shadowLeftRightOffset, -8.0f, 8.0f, "%.0f",
-            "Horizontal offset of the drop shadow behind each number.\n\nPositive values shift the shadow to the right.",
-            "Shadow Left/Right Offset");
-        settingSliderFloat(
-            "Shadow Up/Down", &cfg.shadowUpDownOffset, -8.0f, 8.0f, "%.0f",
-            "Vertical offset of the drop shadow behind each number.\n\nPositive values shift the shadow downward.",
-            "Shadow Up/Down Offset");
-        if (!cfg.colorByDamageType)
-        {
-            settingColor(
-                "Normal Hit Color", &cfg.normalColor.x,
-                "Text color for regular damage hits when Color by Damage Type is disabled.",
-                "Normal Hit Color");
-            settingColor(
-                "Critical Hit Color", &cfg.criticalColor.x,
-                "Text color for critical damage hits when Color by Damage Type is disabled.",
-                "Critical Hit Color");
-        }
-        else
-        {
-            const bool elementColorsOpen = drawSectionHeader("Element Colors");
-            showTooltipOnHover(
-                "Element Colors",
-                "Per-element colors used when Color By Element is enabled.\n\nEach damage type is detected automatically from the hit.");
-            if (elementColorsOpen)
-            {
-                settingColor("Physical", &cfg.physicalColor.x, "Color for physical damage numbers.");
-                settingColor("Fire", &cfg.fireColor.x, "Color for fire damage numbers.");
-                settingColor("Lightning", &cfg.lightningColor.x, "Color for lightning damage numbers.");
-                settingColor("Cold", &cfg.coldColor.x, "Color for cold damage numbers.");
-                settingColor("Poison", &cfg.poisonColor.x, "Color for poison damage numbers, including DoT ticks.");
-                settingColor("Magic", &cfg.magicColor.x, "Color for magic damage numbers.");
-            }
-        }
-        settingColor(
-            "Outline Color", &cfg.outlineColor.x,
-            "Color of the outline stroke drawn around each number.");
-        settingColor(
-            "Shadow Color", &cfg.shadowColor.x,
-            "Color of the drop shadow drawn behind each number.");
-    }
-
-    const bool animationOpen = drawSectionHeader("Animation");
-    showTooltipOnHover("Animation", "Controls how numbers spawn, pop in, float upward, and fade out over time.");
-    if (animationOpen)
-    {
-        settingSliderFloat(
-            "Display Time (sec)", &cfg.displayTimeSeconds, 0.2f, 3.0f, "%.2f",
-            "How long normal damage numbers remain on screen before disappearing.\n\nHigher values keep numbers visible longer.",
-            "Display Time");
-        settingSliderFloat(
-            "Critical Display Time (sec)", &cfg.criticalDisplayTimeSeconds, 0.2f, 3.0f, "%.2f",
-            "How long critical damage numbers remain on screen.\n\nCan be longer than normal display time to emphasize big hits.",
-            "Critical Display Time");
-        settingSliderFloat(
-            "Fade-Out Start", &cfg.fadeOutStart, 0.05f, 0.95f, "%.2f",
-            "Point in the number's lifetime (0 to 1) where fade-out begins.\n\nLower values start fading sooner; values near 1 keep numbers fully visible until the end.",
-            "Fade-Out Start");
-        settingSliderFloat(
-            "Spawn Size", &cfg.spawnSize, 0.0f, 1.0f, "%.2f",
-            "Initial scale when a number spawns.\n\nValues below 1.0 make numbers grow in from smaller than final size.",
-            "Spawn Size");
-        settingSliderFloat(
-            "Pop Bounce Size", &cfg.popBounceSize, 1.0f, 3.0f, "%.2f",
-            "Peak scale during the pop-in animation before settling to normal size.\n\nValues above 1.0 create a brief bounce effect.",
-            "Pop Bounce Size");
-        settingSliderFloat(
-            "Pop-In Time (sec)", &cfg.popInTimeSeconds, 0.01f, 0.5f, "%.2f",
-            "Duration of the initial grow phase from start scale to overshoot.",
-            "Pop-In Time");
-        settingSliderFloat(
-            "Settle Time (sec)", &cfg.settleTimeSeconds, 0.01f, 0.5f, "%.2f",
-            "Duration to settle from the overshoot peak back to normal size.",
-            "Settle Time");
-        settingSliderFloat(
-            "Upward Drift Speed", &cfg.upwardDriftSpeed, 0.0f, 200.0f, "%.0f",
-            "Upward drift speed applied to numbers after they spawn.\n\nHigher values make numbers rise faster.",
-            "Upward Drift Speed");
-        settingSliderFloat(
-            "Sideways Spread", &cfg.sidewaysSpread, 0.0f, 80.0f, "%.0f",
-            "Maximum random left/right drift applied to each number.\n\nAdds spread so overlapping hits are easier to read.",
-            "Sideways Spread");
-        settingSliderFloat(
-            "Spawn Height Offset", &cfg.spawnHeightOffset, -120.0f, 120.0f, "%.0f",
-            "Vertical offset from the target where numbers first appear.\n\nNegative values spawn higher above the target.",
-            "Spawn Height Offset");
-        settingSliderIntSimple(
-            "Max Numbers On Screen", &cfg.maxNumbersOnScreen, 20, 400,
-            "Maximum number of floating values allowed on screen at once.\n\nOldest numbers are removed when this limit is exceeded.",
-            "Max Numbers On Screen");
-    }
-
-    const bool combineRapidHitsOpen = drawSectionHeader("Combine Rapid Hits");
-    showTooltipOnHover("Combine Rapid Hits", "Combines rapid hits on the same target into a single updating number.\n\nUseful for poison DoT, fast attacks, and other tick-based damage.");
-    if (combineRapidHitsOpen)
-    {
-        settingCheckbox(
-            "Enable Hit Combining",
-            &cfg.enableHitCombining,
-            "Merges eligible rapid hits on the same target into one number that updates in place.\n\nDisable to show every individual hit separately.",
-            "Enable Hit Combining");
-        settingSliderInt(
-            "Max Combined Hit Value", &cfg.maxCombinedHitSize, 1, 999999, "%d", ImGuiSliderFlags_Logarithmic,
-            "Only damage at or below this amount can be combined.\n\nVery large hits can be excluded so they always display individually.",
-            "Max Combined Hit Value");
-        settingSliderIntSimple(
-            "Combine Window (ms)", &cfg.combineWindowMs, 50, 2000,
-            "Time window for combining hits on the same target.\n\nHits outside this window spawn a new number instead of updating the existing one.",
-            "Combine Window");
-        settingSliderFloat(
-            "Extend Display on Hit (sec)", &cfg.extendDisplayOnHitSeconds, 0.05f, 2.0f, "%.2f",
-            "How much visible time is added when a combined number absorbs another hit.\n\nKeeps active numbers on screen while damage continues.",
-            "Extend Display on Hit");
-        settingSliderFloat(
-            "Hit Pulse Size", &cfg.hitPulseSize, 1.0f, 2.0f, "%.2f",
-            "Brief scale increase when a combined number absorbs another hit.\n\nProvides visual feedback that damage is still ticking.",
-            "Hit Pulse Size");
-        settingSliderFloat(
-            "Hit Pulse Time (sec)", &cfg.hitPulseTimeSeconds, 0.01f, 0.5f, "%.2f",
-            "How long the hit pulse animation lasts.",
-            "Hit Pulse Time");
-        settingCheckbox(
-            "Show Tick Popups",
-            &cfg.showTickPopups,
-            "Shows small pop-ups when individual ticks merge into a combined total.\n\nHelps visualize rapid DoT ticks without cluttering the screen.",
-            "Show Tick Popups");
-        settingSliderFloat(
-            "Tick Popup Time (sec)", &cfg.tickPopupTimeSeconds, 0.05f, 2.0f, "%.2f",
-            "How long each tick popup stays visible.",
-            "Tick Popup Time");
-        settingSliderFloat(
-            "Tick Popup Size", &cfg.tickPopupSize, 0.2f, 1.5f, "%.2f",
-            "Relative size of the tick popup text compared to the main number.",
-            "Tick Popup Size");
-        settingSliderFloat(
-            "Tick Popup Travel", &cfg.tickPopupTravel, 0.0f, 160.0f, "%.0f",
-            "How far tick popup text travels during its animation.",
-            "Tick Popup Travel");
-        settingSliderFloat(
-            "Tick Popup Height Offset", &cfg.tickPopupHeightOffset, -80.0f, 40.0f, "%.0f",
-            "Vertical offset applied to tick popup text relative to the combined number.",
-            "Tick Popup Height Offset");
-    }
-
-    const bool spreadOverlappingNumbersOpen = drawSectionHeader("Spread Overlapping Numbers");
-    showTooltipOnHover("Spread Overlapping Numbers", "Spreads simultaneous numbers on the same target across horizontal columns.\n\nReduces overlap when many hits land at once.");
-    if (spreadOverlappingNumbersOpen)
-    {
-        settingCheckbox(
-            "Spread Numbers Horizontally",
-            &cfg.spreadNumbersHorizontally,
-            "Enables horizontal column placement for numbers hitting the same target.\n\nDisable to keep all numbers centered on the target.",
-            "Spread Numbers Horizontally");
-        settingSliderIntSimple(
-            "Number of Columns", &cfg.numberOfColumns, 1, 9,
-            "Number of horizontal columns available for spreading.\n\nMore columns allow more simultaneous numbers before overlap.",
-            "Number of Columns");
-        settingSliderFloat(
-            "Column Spacing", &cfg.columnSpacing, 10.0f, 120.0f, "%.0f",
-            "Horizontal spacing between columns.",
-            "Column Spacing");
-        settingSliderFloat(
-            "Stack Height Step", &cfg.stackHeightStep, 0.0f, 80.0f, "%.0f",
-            "Additional vertical offset applied as numbers stack in the same column.",
-            "Stack Height Step");
-        settingSliderFloat(
-            "Column Reuse Time (sec)", &cfg.columnReuseTimeSeconds, 0.05f, 2.0f, "%.2f",
-            "How long a column remembers recent use before it can be reused for the same target.",
-            "Column Reuse Time");
-        settingSliderFloat(
-            "Max Stack Height", &cfg.maxStackHeight, 0.0f, 200.0f, "%.0f",
-            "Maximum upward offset applied by column placement.",
-            "Max Stack Height");
-    }
-
-    const bool dpsMeterOpen = drawSectionHeader("DPS Meter");
-    showTooltipOnHover("DPS Meter", "Shows a rolling damage-per-second readout on screen.\n\nUseful for comparing builds or checking sustained output.");
-    if (dpsMeterOpen)
-    {
-        settingCheckbox(
-            "Show DPS Counter",
-            &cfg.showDpsCounter,
-            "Displays a rolling DPS counter on screen.\n\nCalculated from damage dealt within the sample window.",
-            "Show DPS Counter");
-        settingSliderFloat(
-            "Horizontal Position (%)", &cfg.horizontalPositionPercent, 0.0f, 100.0f, "%.1f",
-            "Horizontal screen position of the DPS readout, as a percentage of screen width.\n\n0 = left edge, 100 = right edge.",
-            "Horizontal Position");
-        settingSliderFloat(
-            "Vertical Position (%)", &cfg.verticalPositionPercent, 0.0f, 100.0f, "%.1f",
-            "Vertical screen position of the DPS readout, as a percentage of screen height.\n\n0 = top edge, 100 = bottom edge.",
-            "Vertical Position");
-        settingSliderFloat(
-            "DPS Sample Time (sec)", &cfg.dpsSampleTimeSeconds, 0.5f, 30.0f, "%.1f",
-            "Time period used to calculate DPS.\n\nShorter windows react faster; longer windows show smoother sustained output.",
-            "DPS Sample Time");
-    }
-
-    const bool previewOpen = drawSectionHeader("Preview");
-    showTooltipOnHover("Preview", "Preview floating damage settings using synthetic numbers.\n\nUseful for tuning appearance and animation without combat.");
-    if (previewOpen)
-    {
-        settingSliderIntSimple(
-            "Preview Number Count", &cfg.previewNumberCount, 1, 32,
-            "Number of test numbers spawned by the preview button.",
-            "Preview Number Count");
-        settingSliderFloat(
-            "Preview Spread", &cfg.previewSpread, 0.0f, 160.0f, "%.0f",
-            "Random spread radius for preview spawns.",
-            "Preview Spread");
-        if (ImGui::Button("Preview at Screen Center", ImVec2(fieldWidth * 1.5f, 0.0f)))
-        {
-            const ImGuiIO& io = ImGui::GetIO();
-            SpawnPreviewBurstAtScreenCenter(io.DisplaySize);
-            Update(io.DeltaTime);
-            Render(ImGui::GetBackgroundDrawList(), io.DisplaySize);
-        }
-        showTooltipOnHover("Preview at Screen Center", "Spawns a burst of synthetic damage numbers at the center of the screen.");
-    }
+    RenderDpsNumber(painter, displayWidth, displayHeight, resolutionScale);
 }
 
 } // namespace FloatingDamage

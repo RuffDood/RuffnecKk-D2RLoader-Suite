@@ -1,12 +1,13 @@
 # Floating Damage
 # Shows visual-only combat numbers and an optional rolling DPS counter.
-# Changes take effect after restarting D2R unless you use the plugin console commands.
+# Save this file while D2R runs and the change applies at once.
 
 [general]
 # Master switch. Set to false and restart D2R to load no renderer or combat hook.
 enabled = true
 
-# Safety limit for active and queued numbers. Valid range: 1 to 4096.
+# Safety limit for hit numbers, and apart from them for the running totals of
+# poison, bleed and other rapid damage. Valid range: 1 to 4096.
 max_numbers_on_screen = 160
 
 # Font index (13 Exocet is the default):
@@ -19,9 +20,10 @@ max_numbers_on_screen = 160
 # If either mod font is unavailable, its index safely falls back to index 0.
 font_index = 13
 
-# false uses the normal/critical colors for every hit. true uses the physical,
-# fire, lightning, cold, poison, and magic colors below.
-color_by_damage_type = false
+# true uses the physical, fire, lightning, cold, poison, magic, and bleed colors
+# below. A physical critical uses the critical color. Bleed is open wounds.
+# false uses the normal/critical colors for every number.
+color_by_damage_type = true
 
 [appearance]
 # Text sizes use 2160p reference pixels and scale automatically with display
@@ -61,7 +63,9 @@ sideways_spread = 0.0
 spawn_height_offset = 0.0
 
 [combining]
-# Combines rapid hits against the same monster into one running total.
+# Combines hits that follow each other on the same monster into one number.
+# Poison, bleed, burning and hits in a very fast stream, such as ground fire,
+# always add up in a running total beside the monster instead.
 # The maximum total accepts any whole number from 1 to 2,147,483,647.
 enable_hit_combining = true
 max_combined_hit_size = 999999
@@ -76,10 +80,11 @@ extend_display_on_hit_seconds = 0.52
 hit_pulse_size = 1.24
 hit_pulse_time_seconds = 0.13
 
-# Shows each added hit as a smaller travelling number beside the combined total.
+# true also shows each added hit as a small + number that rises beside the
+# combined one. false shows only the combined number.
 # Time: 0.01 to 60 seconds. Size: 0.001 to 16.
 # Travel and height offset: -4096 to 4096.
-show_tick_popups = true
+show_tick_popups = false
 tick_popup_time_seconds = 0.70
 tick_popup_size = 0.60
 tick_popup_travel = 64.0
@@ -114,7 +119,7 @@ preview_number_count = 8
 preview_spread = 32.0
 
 [diagnostics]
-# Logs bounded renderer, projection, and first-hit details for troubleshooting.
+# Logs the first life loss shown, and totals when D2R closes.
 # Errors, warnings, startup messages, and the status command remain available
 # when this is false. Leave disabled for normal play.
 enabled = false
@@ -129,5 +134,6 @@ lightning = [1.0, 0.95, 0.35, 1.0]
 cold = [0.45, 0.78, 1.0, 1.0]
 poison = [0.35, 0.90, 0.30, 1.0]
 magic = [0.72, 0.45, 1.0, 1.0]
+bleed = [0.92, 0.22, 0.10, 1.0]
 outline = [0.16, 0.11, 0.03, 1.0]
 shadow = [0.16, 0.11, 0.02, 1.0]
