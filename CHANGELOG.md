@@ -1,5 +1,33 @@
 # Changelog
 
+## Floating Damage 2.0.0+v142.1 - Unreleased
+
+- D2RLoader now draws the numbers and the DPS counter, and tells the plugin where each monster is on the screen. Floating Damage no longer hooks DirectX or reads game code. The numbers look the same.
+- Works next to MapSense under any file name, and no longer shares MapSense's drawing.
+- Removed: the draw interface that other plugins could use.
+- New: a saved edit of the settings file applies in game at once, without a command. If the edit has a mistake, the settings in use stay and the log names the line. `floating-damage reload` still works.
+- `floating-damage on` and `off` now save only that one setting. The rest of the file, comments included, stays as it was.
+- A font that fails to load for a moment is tried again. `floating-damage reload` also tries again.
+- Text is at most 512 px high, the loader's limit.
+- Loads on D2RLoader 1.4.2. That loader writes a hit's life itself, so the code that 1.5.6 checked is gone and it refused to start.
+- Direct hits, poison, burning and other life drains now come from the loader's combat listeners. Floating Damage no longer hooks or reads the game's combat code, so it works next to Death Recap and next to plugins that hook the game's state check.
+- A tick of several effects takes the color of the one that removes the most life. Before, burning always came first.
+- When it refuses to start, the log names the reason.
+- On pd2rX, its own DPS counter starts off.
+- New: Crushing Blow shows the life it removes. With hit combining on, the blow and a normal physical hit share one number. A critical hit, or one that is mostly elemental, keeps its own number. A blow that another plugin applies without the loader's event shows none.
+- Damage that a monster takes back from hitting you ("attacker takes damage") shows as a number, after the monster's resistance.
+- New: guests in a TCP/IP game see damage numbers, their own and everyone else's. Host and guests need 2.0. Without it on one side the game works as usual and that player sees no numbers. The DPS counter shows the damage of the whole party.
+- New: poison, open wounds, burning and other life drains show as one running total beside the monster, instead of a small number for every tick. It has the color of the element that removed the most life, stays for a second at its exact value, and never mixes with the hit numbers.
+- New: hits that come very fast, such as the ground fire of Meteor and Blaze, join that total from 12 hits a second of one element on one monster. Criticals and Crushing Blow keep their own numbers.
+- Changed: the `[combining]` settings, `show_tick_popups` and `tick_popup_*` included, now apply to hits only. `max_numbers_on_screen` counts hit numbers and running totals apart.
+- Changed: `show_tick_popups` is now `false` by default: quick hits still add up in one number, without a small `+` number for each. Set it to `true` to get them back. A file that you edited keeps its value.
+- New: open wounds has its own color, `bleed`, a red-orange.
+- Changed: `color_by_damage_type` is now `true` by default. A file that you edited keeps its value. A file without this setting gets the new default. On pd2rX, a file that nobody edited is replaced by the new one.
+- With colors by type, a physical critical keeps the critical color.
+- Two numbers of one monster, such as a physical and a fire hit, no longer cover each other: the second takes the next column.
+- Limits: burning on a monster, and reflected cold, fire and lightning damage were not measured in game.
+- Requires D2RLoader 1.4.2 or later. Keep 1.5.6 on D2RLoader 1.3.
+
 ## Progressive Affixes 0.3.6 - 2026-12-22
 
 - Loads on D2RLoader 1.4.2 with an advanced-format config. That loader adds missing default settings to config files, and 0.3.5 refused the mix, so items rolled D2R's own affix counts.

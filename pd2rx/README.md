@@ -12,7 +12,7 @@ converting line endings or ignoring binaries, so the committed bytes equal the r
 | Folder | Component | Version |
 | --- | --- | --- |
 | `cast-triggers/` | Cast Triggers (D2RLoader 1.4.1 and 1.4.2) | 1.3.0 |
-| `floating-damage/` | Floating Damage (StatService, pd2rX default) | 1.5.6+v141.1 |
+| `floating-damage/` | Floating Damage | 2.0.0+v142.1 |
 | `ethereal-item-rules/` | Ethereal Item Rules | 1.0.3 |
 | `progressive-affixes/` | Progressive Affixes (D2RLoader 1.4.2), public build that pd2rX does not pin | 0.3.6 |
 | `mapsense/` | MapSense, built from `plugins/mapsense`, with Drop Markers on in its config (DLL, Mapgen helper, config, notice) | 2.4.0 |

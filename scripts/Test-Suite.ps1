@@ -27,6 +27,7 @@ $expectedSdkV5Components = @(
 $sdkV060Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'
 $expectedSdkV060Components = @(
     'ruffneckk-mapsense'
+    'ruffneckk-floating-damage'
 )
 
 if ($hasReleaseAllowlist) {
@@ -375,15 +376,9 @@ foreach ($entry in $pluginEntries) {
         $sourceText,
         '(?<![A-Za-z0-9_])GetProcAddress\s*\('))
     if ($slug -eq 'floating-damage') {
-        $approvedD3D12Lookup =
-            $sourceText -match 'GetProcAddress\s*\(\s*d3d12Module\s*,\s*"D3D12CreateDevice"\s*\)'
-        $approvedMapSenseLookup =
-            $sourceText -match 'GetProcAddress\s*\(\s*mapSense\s*,\s*"RuffnecKkMapSenseGetOverlayHostApi"\s*\)'
-        if (($getProcAddressMatches.Count -ne 2) -or
-            (-not $approvedD3D12Lookup) -or
-            (-not $approvedMapSenseLookup)) {
+        if ($getProcAddressMatches.Count -ne 0) {
             $errors.Add(
-                'floating-damage may resolve only D3D12CreateDevice and the optional versioned MapSense overlay-host API.')
+                'floating-damage draws through the PluginSDK and may resolve no export itself.')
         }
     }
     elseif ($slug -eq 'isc12') {
@@ -543,7 +538,9 @@ foreach ($entry in $pluginEntries) {
         $runtimeSourceText -match 'validating the native foundation' -or
         $runtimeSourceText -match 'native fingerprint accepted' -or
         $runtimeSourceText -match 'complete fail-closed fingerprint'
-    if (-not $hasBuildDiagnostic -or -not $hasFingerprintDiagnostic) {
+    # Floating Damage touches no game code, so it has no fingerprint to check.
+    $hasNativeWork = $slug -ne 'floating-damage'
+    if (-not $hasBuildDiagnostic -or ($hasNativeWork -and -not $hasFingerprintDiagnostic)) {
         $errors.Add("$slug must log the observed build name and gate native work through its fingerprint checks.")
     }
 

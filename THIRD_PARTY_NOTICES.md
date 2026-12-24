@@ -86,28 +86,26 @@ The Suite's direct implementation source is a reduced and adapted derivative of
 
 The derivative is contained in these Suite paths:
 
-- `plugins/floating-damage/src/d3d12_renderer.cpp` and `.hpp`;
 - `plugins/floating-damage/src/floating_damage.cpp` and `.hpp`; and
 - the D2RHUD-facing integration in `plugins/floating-damage/src/plugin.cpp`.
 
-RuffnecKk changes include the PluginSDK v3 lifecycle, governed D2R
-3.2.92777 hook and structure evidence, TOML configuration, fail-closed
-validation, renderer diagnostics, native projection cache, 4K/2K renderer
-reset handling, Kodia font index 12 support, and removal of bundled mod fonts.
+RuffnecKk changes include drawing, placement and combat capture through the
+PluginSDK, TOML configuration, fail-closed validation, Kodia font index 12
+support, and removal of bundled mod fonts. The DirectX 12 renderer of the
+original is no longer part of it.
 The public binary containing this work is
 `d2rl-ruffneckk-floating-damage.dll`.
 
 ## Dear ImGui 1.91.5
 
-Floating Damage and MapSense statically link selected sources from
+MapSense statically links selected sources from
 [Dear ImGui](https://github.com/ocornut/imgui):
 
 - tag: `v1.91.5`;
 - commit: `f401021d5a5d56fe2304056c391e78f81c8d4b8f`;
 - license: MIT, copyright 2014-2024 Omar Cornut;
 - compiled source: core ImGui plus the Win32 and DirectX 12 backends;
-- public artifacts: `d2rl-ruffneckk-floating-damage.dll` and
-  `d2rl-ruffneckk-mapsense.dll`.
+- public artifact: `d2rl-ruffneckk-mapsense.dll`.
 
 The complete upstream license text is retained at
 `third_party/notices/IMGUI-LICENSE.txt` (SHA-256
@@ -115,7 +113,7 @@ The complete upstream license text is retained at
 
 ## MinHook 1.3.4
 
-Floating Damage and MapSense statically link
+MapSense statically links
 [MinHook](https://github.com/TsudaKageyu/minhook):
 
 - tag: `v1.3.4`;
@@ -123,8 +121,7 @@ Floating Damage and MapSense statically link
 - license: two-clause BSD;
 - copyright: 2009-2017 Tsuda Kageyu, with the bundled HDE32/HDE64 portions
   copyright 2008-2009 Vyacheslav Patkov;
-- public artifacts: `d2rl-ruffneckk-floating-damage.dll` and
-  `d2rl-ruffneckk-mapsense.dll`.
+- public artifact: `d2rl-ruffneckk-mapsense.dll`.
 
 The complete upstream license and both HDE notices are retained
 at `third_party/notices/MINHOOK-LICENSE.txt` (SHA-256
