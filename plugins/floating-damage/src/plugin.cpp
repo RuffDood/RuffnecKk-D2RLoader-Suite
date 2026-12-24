@@ -2,8 +2,8 @@
 
 // The player-facing feature design originates from Fr4nsson's D2R Damage
 // Numbers project (MIT). The SDK lifecycle, combat and frame listeners are
-// RuffnecKk adaptations around D2RHUD-derived presentation code. locbones
-// authorized that code's use, modification, and redistribution on 2026-08-16.
+// RuffnecKk adaptations around D2RHUD-derived presentation code.
+// Credit: locbones / D2RHUD-2.4.
 
 #include "config_parser.hpp"
 #include "default_config.hpp"

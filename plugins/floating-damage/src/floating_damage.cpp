@@ -5,8 +5,8 @@
 // The original player-facing feature design is credited to Fr4nsson's D2R
 // Damage Numbers project (MIT). This implementation's queuing, combining,
 // animation, layout, DPS aggregation and preview are direct
-// derivatives of D2RHUD-2.4, used, modified, and redistributed with locbones'
-// permission obtained 2026-08-16.
+// derivatives of D2RHUD-2.4 by locbones
+// (https://github.com/locbones/D2RHUD-2.4).
 
 #include <algorithm>
 #include <atomic>

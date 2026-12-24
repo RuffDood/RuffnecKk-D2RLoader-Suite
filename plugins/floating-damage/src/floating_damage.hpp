@@ -2,8 +2,8 @@
 
 // Original player-facing feature design: Fr4nsson/D2RDamageNumbers (MIT).
 // This implementation is directly derived from locbones/D2RHUD-2.4 at
-// b9373f8508282948ceb3e2b56f892d9eba475744. locbones authorized its use,
-// modification, and redistribution on 2026-08-16.
+// b9373f8508282948ceb3e2b56f892d9eba475744.
+// Credit: locbones.
 
 #include <D2RLPlugin/overlay.h>
 #include <cstddef>
