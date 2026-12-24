@@ -2,8 +2,8 @@
 
 // The D3D12 interception and ImGui submission path is an adapted derivative
 // of locbones/D2RHUD-2.4 at b9373f8508282948ceb3e2b56f892d9eba475744.
-// locbones authorized its use, modification, and redistribution on
-// 2026-08-16. No upstream license is claimed or applied by this notice.
+// Credit: locbones
+// (https://github.com/locbones/D2RHUD-2.4).
 
 #include <windows.h>
 
