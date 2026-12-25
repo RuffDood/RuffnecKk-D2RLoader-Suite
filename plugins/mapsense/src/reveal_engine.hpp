@@ -167,6 +167,18 @@ struct NativeAutomapLayerCatalog final {
     return true;
 }
 
+// A generated atlas with cells is publishable, and so is an exact-level one with neither levels nor
+// cells: that level has labels only (#999) and still needs its layer catalog, or every label of the
+// level is skipped against the catalog of the level before (#1637).
+[[nodiscard]] constexpr auto NativeAutomapGeometryIsPublishable(
+        std::int32_t scopeLevelId,
+        std::size_t levelCount,
+        std::size_t cellCount) noexcept -> bool {
+    return levelCount == 0U && cellCount == 0U
+        ? scopeLevelId > 0
+        : levelCount != 0U && cellCount != 0U;
+}
+
 [[nodiscard]] inline auto NativeAutomapLayerIsReady(
         const NativeAutomapLayerCatalog& catalog,
         std::int32_t layer) noexcept -> bool {

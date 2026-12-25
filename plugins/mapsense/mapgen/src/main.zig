@@ -1057,6 +1057,28 @@ fn permanentPortalTarget(level_id: i32) ?i32 {
     return null;
 }
 
+/// The part of `scope` whose collision the label atlas reads. Collision only places
+/// seam openings and the permanent portals of base-game levels, so a mod's extra level
+/// without a seam is left out: a large endgame map spends most of the request there.
+fn collisionLevels(
+    allocator: std.mem.Allocator,
+    scope: []const i32,
+    levels: []const drlg.LevelLabels,
+) ![]i32 {
+    var ids: std.ArrayListUnmanaged(i32) = .empty;
+    errdefer ids.deinit(allocator);
+    for (scope) |id| {
+        const needed = id <= base_game_last_level_id or seam: {
+            for (levels) |level| for (level.exits) |exit| {
+                if (exit.kind == .seam and (level.meta.level_id == id or exit.dest_level_id == id)) break :seam true;
+            };
+            break :seam false;
+        };
+        if (needed) try ids.append(allocator, id);
+    }
+    return ids.toOwnedSlice(allocator);
+}
+
 fn findPhysicalSeamOpening(
     result: *const drlg.ActFullResult,
     source_index: usize,
@@ -1176,6 +1198,9 @@ fn emitLabelAtlasWithContext(
         difficulty,
     );
     defer result.deinit(allocator);
+    const collision_scope = try collisionLevels(allocator, scope.ids, result.levels);
+    defer allocator.free(collision_scope);
+    ctx.level_scope = collision_scope;
     var physical = try drlg.generateActFull(
         ctx,
         allocator,
@@ -1184,6 +1209,7 @@ fn emitLabelAtlasWithContext(
         difficulty,
         .{ .room_links = true, .raw_collision = true },
     );
+    ctx.level_scope = scope.ids;
     defer physical.deinit(allocator);
     var object_table = try drlg.gen.objects.loadFrom(
         allocator,

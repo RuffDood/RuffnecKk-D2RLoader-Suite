@@ -1226,7 +1226,7 @@ private:
             // language table is not ready. Keep the legacy key shape used by
             // the existing readiness guard.
         } else {
-            result.utf8.assign(localized);
+            result.utf8 = StripColourCodes(localized);
         }
         result.serviceResolved = true;
         return result;
@@ -1500,6 +1500,7 @@ void RecountCatalogLocalizations(MapSenseDataCatalog::Impl& impl) noexcept {
                 return false;
             }
             record.hasWaypoint = waypointOrdinal < 255;
+            record.declaresNoWaypoint = waypointOrdinal == 255;
         }
         if (!record.name.utf8.empty()) {
             record.waypointLabelUtf8.reserve(

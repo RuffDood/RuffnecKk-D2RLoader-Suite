@@ -146,6 +146,15 @@ inline constexpr std::string_view ExternalAtlasNoScopedCellsError =
         && helperError == ExternalAtlasNoScopedCellsError;
 }
 
+// A helper that ran out of time once may answer the next time (#1637). One more try per request, never
+// ahead of a newer request; without it the level keeps no labels until the player leaves it.
+[[nodiscard]] constexpr auto ShouldRetryExternalLabelRequest(
+        bool timedOut,
+        bool alreadyRetried,
+        bool hasPendingRequest) noexcept -> bool {
+    return timedOut && !alreadyRetried && !hasPendingRequest;
+}
+
 enum class ExternalLabelProviderCompletion : std::uint8_t {
     Stale,
     Failed,

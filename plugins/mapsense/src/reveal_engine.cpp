@@ -1544,8 +1544,10 @@ auto BeginNativeAutomapAtlasPublication(
             snapshot->geometry->scopeLevelId,
             current.levelId)
         || snapshot->visibleLevelIds.empty()
-        || snapshot->geometry->levels.empty()
-        || snapshot->geometry->cells.empty()) {
+        || !NativeAutomapGeometryIsPublishable(
+            snapshot->geometry->scopeLevelId,
+            snapshot->geometry->levels.size(),
+            snapshot->geometry->cells.size())) {
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
 

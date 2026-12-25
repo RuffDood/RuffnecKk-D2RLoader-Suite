@@ -1555,8 +1555,14 @@ enum class VisibilityTargetResolution : std::uint8_t {
         std::int32_t levelId,
         RoomMaterializationPolicy materialization,
         CandidateBatch& batch) noexcept -> bool {
-    if (!Detail::AllowsWaypointLabelForLevel(levelId)) {
-        // Publish a complete empty owner for towns. This both avoids needless
+    const auto catalog = ResolverCatalog.load(std::memory_order_acquire);
+    const auto* const levelRecord = catalog != nullptr
+        ? catalog->FindLevel(levelId)
+        : nullptr;
+    if (!Detail::AllowsWaypointLabelForLevel(levelId)
+        || !Detail::LevelRowAllowsWaypoint(levelRecord)) {
+        // Publish a complete empty owner for towns and for levels whose
+        // Levels.txt row has no waypoint (#1637). This both avoids needless
         // preset traversal and clears any town label retained by an earlier
         // build when the catalog is reconstructed after Reveal All.
         batch.hasWaypoint = false;

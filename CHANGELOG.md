@@ -79,6 +79,14 @@ Checked live on pd2rX with D2RLoader 1.4.1, Normal, player floor 2: PlayerX
 loaded and Blood Moor monsters got pd2rX's +70% life. Other mods, persistence
 and multiplayer remain unqualified on this build.
 
+## MapSense 2.4.1 - Unreleased
+
+- Labels are drawn on maps that have no automap cells. MapSense received them but skipped them, because it still compared them with the level before.
+- When the map helper runs out of time for a level's labels, MapSense asks once more instead of leaving the level without labels.
+- A level that has no waypoint in Levels.txt no longer shows a waypoint label or line. pd2rX's endgame maps place a waypoint object where the player arrives.
+- Boss names are drawn without their colour code.
+- The map helper labels every pd2rX map: it uses the level size of the game's difficulty, finds the red portals when a mod adds portal objects, and reads a large map once.
+
 ## MapSense 2.4.0 - Unreleased
 
 - New: Drop Markers. Choose runes, misc items, uniques and set items, and MapSense announces their drops with a chat line, a pop-up and a light beam. It is off by default: turn on Enable Drop Markers in the MapSense menu.
