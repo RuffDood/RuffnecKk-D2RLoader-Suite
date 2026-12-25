@@ -79,6 +79,7 @@ D2RL::ServiceId missing{};  // this service is not offered
 bool haveInfo = true, haveUnit = true, haveGame = true, acceptListener = true;
 const char* missingRow = nullptr;  // this TreasureClassEx row does not exist
 std::uint32_t rowSize = ClassRowSize;
+auto tableResult = dt::Result::Success;  // anything else: the tables cannot be read
 std::uint8_t row[ClassRowSize]{}, native[8]{};
 World::TreasureRollCallback callback = nullptr;
 int removed = 0;
@@ -124,6 +125,9 @@ auto __cdecl NativeUnit(const D2RL::PluginContext* context, D2RL::UnitHandle, D2
 }
 auto __cdecl ByName(const D2RL::PluginContext*, dt::Bank bank, dt::TableId table, const char* name,
                     dt::RowView* view) noexcept -> dt::Result {
+    if (tableResult != dt::Result::Success) {
+        return tableResult;
+    }
     if (bank != dt::Bank::Rotw || table != dt::TableId::TreasureClasses ||
         (missingRow != nullptr && std::strcmp(name, missingRow) == 0)) {
         return dt::Result::NotFound;
@@ -288,6 +292,14 @@ auto main() -> int {
     haveGame = false;
     Check(keptWithOneWarning("could not be read"), "a chest without a host game is left alone and warns once");
     haveGame = true;
+    tableResult = dt::Result::Busy;
+    Check(keptWithOneWarning("TreasureClassEx could not be read (result 6)"),
+          "tables that are reloading leave chests alone and are not reported as a missing row");
+    tableResult = dt::Result::Success;
+    missingRow = HellChests[0];
+    Check(Is(Roll(FirstHell + 1), LastHell, TargetPicks) && warnings.size() == 2 &&
+              warnings[1].find(HellChests[0]) != std::string::npos,
+          "once the tables are back, chests swap and a renamed row is still named");
     missingRow = TerrorChest;
     Check(keptWithOneWarning("no usable"), "a missing target class leaves chests alone and warns once");
     missingRow = HellChests[0];

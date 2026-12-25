@@ -5,7 +5,7 @@
 //
 // A treasure roll listener swaps the class before the roll. The plugin holds no odds: it looks the class up by name in the
 // running game's TreasureClassEx and uses that row's Picks, so each mod keeps its own. Only the 15 Hell act chest classes
-// are swapped. Normal, Nightmare, quest and special chests keep theirs. It installs no hook.
+// are swapped. Normal, Nightmare and quest chests, and chests with their own loot table, keep theirs. It installs no hook.
 #include "terror_zone_signature.hpp"
 
 #include <D2RLPlugin/api.h>
@@ -53,6 +53,7 @@ struct State {
     World::ListenerHandle listener{};
     bool swapLogged{};
     bool unreadableLogged{};
+    bool tablesLogged{};
     bool classLogged{};
     bool rowsChecked{};
 };
@@ -92,10 +93,12 @@ void __cdecl ReadTerror(const D2RL::PluginContext*, D2RL::Native::Game* game, D2
     query.terrorized = query.hasGame && g.inTerrorZone(game, query.level);
 }
 
-auto FindClass(dt::Bank bank, const char* name, dt::RowView& view) noexcept -> bool {
+// NotFound also covers a row whose layout changed. Any other failure is about the tables, not about this row.
+auto FindClass(dt::Bank bank, const char* name, dt::RowView& view) noexcept -> dt::Result {
     view = {.structSize = dt::RowViewSize};
-    return g.tables->findRowByName(g.context, bank, dt::TableId::TreasureClasses, name, &view) == dt::Result::Success &&
-           view.row != nullptr && view.rowSize == ClassRowSize;
+    const auto found = g.tables->findRowByName(g.context, bank, dt::TableId::TreasureClasses, name, &view);
+    return found == dt::Result::Success && (view.row == nullptr || view.rowSize != ClassRowSize) ? dt::Result::NotFound
+                                                                                                 : found;
 }
 
 // A renamed or missing row only means that its chests are never swapped, so say which one.
@@ -104,11 +107,16 @@ void WarnAboutMissingRows(dt::Bank bank) noexcept {
     unsigned missing = 0;
     dt::RowView view{};
     for (const char* name : HellChests) {
-        if (!FindClass(bank, name, view)) {
+        const auto found = FindClass(bank, name, view);
+        if (found != dt::Result::Success && found != dt::Result::NotFound) {
+            return;  // The tables cannot be read now; the next terrorized chest checks again.
+        }
+        if (found == dt::Result::NotFound) {
             firstMissing = firstMissing != nullptr ? firstMissing : name;
             ++missing;
         }
     }
+    g.rowsChecked = true;
     if (missing != 0) {
         Log(Level::Warning,
             "This game's TreasureClassEx lacks %u of the 15 Hell chest rows, first '%s'. Chests that use other rows keep their "
@@ -120,7 +128,7 @@ void WarnAboutMissingRows(dt::Bank bank) noexcept {
 auto IsHellChest(dt::Bank bank, std::uint32_t treasureClass) noexcept -> bool {
     dt::RowView view{};
     for (const char* name : HellChests) {
-        if (FindClass(bank, name, view) && view.rowIndex == treasureClass) {
+        if (FindClass(bank, name, view) == dt::Result::Success && view.rowIndex == treasureClass) {
             return true;
         }
     }
@@ -156,7 +164,15 @@ auto __cdecl OnTreasureRoll(const D2RL::PluginContext*, const World::TreasureRol
     }
     // Before the chest's own class: a missing target or a changed layout then says so instead of matching nothing.
     dt::RowView target{};
-    if (!FindClass(chest.bank, TerrorChest, target)) {
+    const auto found = FindClass(chest.bank, TerrorChest, target);
+    if (found != dt::Result::Success && found != dt::Result::NotFound) {
+        if (First(g.tablesLogged)) {
+            Log(Level::Warning, "TreasureClassEx could not be read (result %u), so a chest kept its own loot. Logged once.",
+                static_cast<unsigned>(found));
+        }
+        return World::Result::Success;
+    }
+    if (found == dt::Result::NotFound) {
         if (First(g.classLogged)) {
             Log(Level::Warning,
                 "This game's TreasureClassEx has no usable '%s' row, so terrorized chests keep their own loot. Logged once.",
@@ -164,7 +180,7 @@ auto __cdecl OnTreasureRoll(const D2RL::PluginContext*, const World::TreasureRol
         }
         return World::Result::Success;
     }
-    if (First(g.rowsChecked)) {
+    if (!g.rowsChecked) {
         WarnAboutMissingRows(chest.bank);
     }
     if (decision->treasureClass == target.rowIndex || !IsHellChest(chest.bank, decision->treasureClass)) {

@@ -9,7 +9,9 @@ chests can drop Zod. With this plugin, every terrorized Hell chest uses the loot
 
 - High runes are still as rare as in Act 5 chests. The plugin adds no new odds.
 - Terrorized chests also drop Act 5's item bases and use the odds of the mod you play.
-- Normal, Nightmare, quest and special chests do not change. Ordinary urns and barrels do not change either.
+- Normal and Nightmare chests, quest chests and chests with their own loot table do not change.
+- Anything that opens like a chest counts, such as rat nests, some Arcane Sanctuary caskets and one kind of Act 5 barrel.
+  Other urns and barrels should keep their own loot.
 - There are no settings. Remove the DLL to turn it off.
 - In a TCP/IP game, the host rolls the chests, so the host needs it.
 

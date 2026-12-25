@@ -3,7 +3,7 @@
 ## Terror Zone Chests 1.0.0 - Unreleased
 
 - New plugin: in Hell, chests in a terrorized zone, sparkling chests included, use the loot of the best Act 5 chests, so they can drop every rune up to Zod. In the base game, Act 1 chests stop at Vex.
-- The odds stay those of the mod you play. Normal, Nightmare, quest and special chests keep their loot.
+- The odds stay those of the mod you play. Normal and Nightmare chests, quest chests and chests with their own loot table keep their loot.
 - No settings. In a TCP/IP game only the host needs it.
 - Requires D2RLoader 1.4.2 or later.
 
