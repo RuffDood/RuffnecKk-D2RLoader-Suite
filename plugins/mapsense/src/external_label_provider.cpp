@@ -133,6 +133,7 @@ struct Request final {
     std::uint64_t dataFingerprint{};
     std::vector<RoomRectangle> currentRooms;
     std::shared_ptr<const MapSenseDataCatalog> dataCatalog{};
+    bool retried{};
 };
 
 using RequestKey = ExternalLabelProviderRequestIdentity;
@@ -1592,6 +1593,7 @@ void WorkerMain() noexcept {
             LogFailure(request, "current-level-coordinate-witness-mismatch");
         }
 
+        bool retrying{};
         {
             std::scoped_lock lock(StateMutex);
             if (!RequestIsCurrentLocked(request)) {
@@ -1600,9 +1602,23 @@ void WorkerMain() noexcept {
                 continue;
             }
             if (!valid) {
-                RememberFailedRequestLocked(KeyFor(request));
+                retrying = ShouldRetryExternalLabelRequest(
+                    labelResult.timedOut,
+                    request.retried,
+                    PendingRequest.has_value());
+                if (retrying) {
+                    // Same serial, so a newer request still supersedes it.
+                    request.retried = true;
+                    PendingRequest = request;
+                } else {
+                    RememberFailedRequestLocked(KeyFor(request));
+                }
                 InFlightRequest.reset();
             }
+        }
+        if (retrying) {
+            LogFailure(request, "label-timeout-retrying-once");
+            continue;
         }
         if (!valid) {
             FailedResponses.fetch_add(1U, std::memory_order_relaxed);

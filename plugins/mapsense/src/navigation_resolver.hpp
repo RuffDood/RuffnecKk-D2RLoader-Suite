@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mapsense_config.hpp"
+#include "mapsense_data_catalog.hpp"
 #include "navigation_policy.hpp"
 #include "reveal_engine.hpp"
 
@@ -37,6 +38,14 @@ inline constexpr std::array<std::int32_t, 5U> TownLevelIds{
 [[nodiscard]] constexpr auto AllowsWaypointLabelForLevel(
         std::int32_t levelId) noexcept -> bool {
     return std::ranges::find(TownLevelIds, levelId) == TownLevelIds.end();
+}
+
+// Every endgame map places a waypoint object where the player arrives, under the
+// return portal, and gives the level Waypoint 255 in Levels.txt (#1637). Only a
+// row that says so rules a waypoint out; an unknown level keeps the object scan.
+[[nodiscard]] inline auto LevelRowAllowsWaypoint(
+        const DataCatalogLevel* level) noexcept -> bool {
+    return level == nullptr || !level->declaresNoWaypoint;
 }
 
 struct NavigationWaypointPresetCandidate final {

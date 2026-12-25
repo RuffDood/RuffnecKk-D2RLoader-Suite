@@ -246,6 +246,7 @@ const std::map<std::string, std::string, std::less<>> CatalogTranslations{
     {"ShrineKey", "Sanctuaire d\xE2\x80\x99" "exp\xC3\xA9rience"},
     {"SuNameKey", "Unique supr\xC3\xAAme"},
     {"BossKey", "D\xC3\xA9mon majeur"},
+    {"ColouredBossKey", "\xEE\x81\xBE" "4Zayl the Merciful"},
 };
 bool EchoCatalogLocalizationKeys{};
 
@@ -702,6 +703,36 @@ void CheckMapSenseDataCatalogContract() {
             CHECK(!StaticQuestPresetTargetFor(114, 1U, 4, extendedPreset).has_value());
             CHECK(!extended.catalog->ResolveSuperUniquePresetClassId(
                 "Frozenstein", "snowyeti1").has_value());
+        }
+        {
+            // #1637: a coloured boss name draws without its colour code, and a
+            // level whose row says Waypoint 255 has none, whatever object
+            // stands on its map.
+            ScopedCatalogTestDirectory directory("endgame-map");
+            const auto excel = directory.Path() / "TestMod.mpq" / "data" / "global" / "excel";
+            WriteCompleteCatalog(excel);
+            WriteCatalogFixture(excel / "levels.txt",
+                "Name\t*StringName\tId\tLevelName\tWaypoint\r\n"
+                "Act 1 - Town\tPlayer Level\t12\tLevelKey\t0\r\n"
+                "Map\tMap\t179\tLevelKey\t255\r\n");
+            WriteCatalogFixture(excel / "superuniques.txt",
+                "Superunique\tName\tClass\thcIdx\r\n"
+                "Zayl\tColouredBossKey\tzayl\t1\r\n");
+            const auto root = directory.Path().wstring();
+            const auto context = MakeCatalogContext(root.c_str());
+            const auto result = MapSenseDataCatalog::Load(&context);
+            CHECK(result);
+            const auto* const boss = result.catalog->FindSuperUnique(1U);
+            CHECK(boss != nullptr && boss->name.localized);
+            CHECK(boss != nullptr && boss->name.utf8 == "Zayl the Merciful");
+            const auto* const map = result.catalog->FindLevel(179);
+            CHECK(map != nullptr && !map->hasWaypoint);
+            CHECK(!Detail::LevelRowAllowsWaypoint(map));
+            CHECK(Detail::LevelRowAllowsWaypoint(result.catalog->FindLevel(12)));
+            CHECK(Detail::LevelRowAllowsWaypoint(nullptr));
+            CHECK(StripColourCodes("\xC3\xBF" "c4Zayl\xC3\xBF" "c0 x") == "Zayl x");
+            CHECK(StripColourCodes("\xC3\xBF" "x") == "\xC3\xBF" "x");
+            CHECK(StripColourCodes("\xEE\x81\xBE").empty());
         }
         {
             ScopedCatalogTestDirectory directory("duplicate-object-classes");
@@ -1532,6 +1563,13 @@ void CheckExternalLabelProviderCoordinatorPolicy() {
         false, true, true, true)
         == ExternalLabelProviderCompletion::Stale);
 
+    // #1637: a label request that ran out of time is asked once more, and
+    // never ahead of a newer request.
+    CHECK(ShouldRetryExternalLabelRequest(true, false, false));
+    CHECK(!ShouldRetryExternalLabelRequest(true, true, false));
+    CHECK(!ShouldRetryExternalLabelRequest(true, false, true));
+    CHECK(!ShouldRetryExternalLabelRequest(false, false, false));
+
     // #999: an exact-level atlas with no automap cells falls back to labels,
     // for a non-campaign level only.
     CHECK(ShouldFallBackToLabelsOnly(true, 170, false, "MissingScopedGeometry"));
@@ -1969,6 +2007,15 @@ void CheckNativeAutomapAtlasPolicy() {
         },
         .readyLayers = {57},
     };
+    // #1637: a level with labels but no automap cells still publishes its
+    // layers; an act atlas without cells, or half a geometry, does not.
+    CHECK(NativeAutomapGeometryIsPublishable(215, 0U, 0U));
+    CHECK(NativeAutomapGeometryIsPublishable(213, 1U, 40U));
+    CHECK(NativeAutomapGeometryIsPublishable(0, 24U, 4'000U));
+    CHECK(!NativeAutomapGeometryIsPublishable(0, 0U, 0U));
+    CHECK(!NativeAutomapGeometryIsPublishable(215, 1U, 0U));
+    CHECK(!NativeAutomapGeometryIsPublishable(215, 0U, 40U));
+
     std::int32_t layer{};
     CHECK(FindNativeAutomapLayer(catalog, 75, layer));
     CHECK(layer == 57);

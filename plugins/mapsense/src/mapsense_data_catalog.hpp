@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -50,6 +51,24 @@ struct DataCatalogLocalizedText final {
     bool localized{};
 };
 
+// A game string without its colour codes. D2R's string service returns "\xC3\xBF" "c4Name" as
+// U+E07E followed by the colour character; MapSense's fonts draw neither form (#1637).
+[[nodiscard]] inline auto StripColourCodes(std::string_view text) -> std::string {
+    std::string plain;
+    plain.reserve(text.size());
+    while (!text.empty()) {
+        const std::size_t marker = text.starts_with("\xEE\x81\xBE")
+            || text.starts_with("\xC3\xBF" "c") ? 3U : 0U;
+        if (marker != 0U) {
+            text.remove_prefix(std::min(text.size(), marker + 1U));
+            continue;
+        }
+        plain.push_back(text.front());
+        text.remove_prefix(1U);
+    }
+    return plain;
+}
+
 struct DataCatalogLevel final {
     std::int32_t id{};
     DataCatalogLocalizedText name{};
@@ -69,6 +88,10 @@ struct DataCatalogLevel final {
     // data-defined waypoint. This lets passive level labels preserve waypoint
     // wording even when the exact PresetUnit chain has not materialized.
     bool hasWaypoint{};
+    // The row says 255. Endgame maps place a waypoint object at the arrival
+    // spot all the same; no player can use it, so it is not a waypoint (#1637).
+    // Stays false when the table has no Waypoint column.
+    bool declaresNoWaypoint{};
     // Precomposed at catalog load so the render thread performs no string
     // allocation. D2R exposes localized level names but no standalone
     // localized "Waypoint" token in the active language catalog.

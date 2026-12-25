@@ -15,6 +15,6 @@ converting line endings or ignoring binaries, so the committed bytes equal the r
 | `floating-damage/` | Floating Damage | 2.0.0+v142.1 |
 | `ethereal-item-rules/` | Ethereal Item Rules | 1.0.3 |
 | `progressive-affixes/` | Progressive Affixes (D2RLoader 1.4.2), public build that pd2rX does not pin | 0.3.6 |
-| `mapsense/` | MapSense, built from `plugins/mapsense`, with Drop Markers on in its config (DLL, Mapgen helper, config, notice) | 2.4.0 |
+| `mapsense/` | MapSense, built from `plugins/mapsense`, with Drop Markers on in its config (DLL, Mapgen helper, config, notice) | 2.4.1 |
 | `mapsense-automap-sprites/` | MapSense Automap Sprites | fixture file |
 | `auto-pickup/` | Auto Pickup, source patches only: pd2rX carries the DLL itself | 3.0.2+v142.1 |
