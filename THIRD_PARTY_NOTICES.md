@@ -287,3 +287,7 @@ PluginSDK API v3, with communication service availability checked at runtime.
 ## Auto Pickup 3.0.1
 
 Auto Pickup derives from atsay714/D2R-Pickit 0.10.1, commit be89040f742666b6343c25811fc78b16f29ce468, copyright 2026 Andrew Tsay (atsay714), MIT. RuffnecKk added potion belt-column routing and integration changes. Exact MIT and third-party notices remain in plugins/auto-pickup/LICENSE and THIRD_PARTY_NOTICES.md and are embedded in the release DLL.
+
+## Terror Zone Chests 1.0.0
+
+The byte signature of the game's Terror Zone test comes from [d2rAI-toolkit](https://github.com/synpoox/d2rAI-toolkit), MIT, copyright Nugwa628 and contributors. No code of it is included.

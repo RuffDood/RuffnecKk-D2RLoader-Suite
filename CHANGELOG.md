@@ -1,5 +1,12 @@
 # Changelog
 
+## Terror Zone Chests 1.0.0 - Unreleased
+
+- New plugin: in Hell, chests in a terrorized zone, sparkling chests included, use the loot of the best Act 5 chests, so they can drop every rune up to Zod. In the base game, Act 1 chests stop at Vex.
+- The odds stay those of the mod you play. Normal and Nightmare chests, quest chests and chests with their own loot table keep their loot.
+- No settings. In a TCP/IP game only the host needs it.
+- Requires D2RLoader 1.4.2 or later.
+
 ## Floating Damage 2.0.0+v142.1 - Unreleased
 
 - D2RLoader now draws the numbers and the DPS counter, and tells the plugin where each monster is on the screen. Floating Damage no longer hooks DirectX or reads game code. The numbers look the same.

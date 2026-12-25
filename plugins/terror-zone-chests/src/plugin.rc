@@ -1,0 +1,27 @@
+#include <D2RLPlugin/resource.h>
+#include <D2RLPlugin/version.h>
+
+D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_ABI_VERSION) }
+
+1 VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "RuffnecKk"
+      VALUE "FileDescription", "Chests in terrorized Hell zones can drop every rune, up to Zod."
+      VALUE "FileVersion", "1.0.0"
+      VALUE "InternalName", "ruffneckk-terror-zone-chests"
+      VALUE "OriginalFilename", "d2rl-ruffneckk-terror-zone-chests.dll"
+      VALUE "ProductName", "Terror Zone Chests"
+      VALUE "ProductVersion", "1.0.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

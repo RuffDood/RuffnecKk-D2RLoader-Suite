@@ -25,6 +25,7 @@ set(RUFFNECKK_SUITE_PLUGIN_DIRECTORIES
     mapsense
     playerx-scaling-tweaks
     shared-waypoints
+    terror-zone-chests
 )
 
 foreach(plugin_directory IN LISTS RUFFNECKK_SUITE_PLUGIN_DIRECTORIES)

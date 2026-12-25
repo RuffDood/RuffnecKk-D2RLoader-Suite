@@ -356,7 +356,7 @@ function Invoke-NativeWriteValidation {
     $sdkOverridePins = @(
         @{ Version = 'v4'; Commit = '6eb8f8b6192868214706bd6d528c5294f2f551b7'; PinPath = 'third_party\PluginSDK-v4\UPSTREAM.md'; Components = @('ruffneckk-vendor-stock-refresh') },
         @{ Version = 'v5'; Commit = '8d6bf3633554800f0f870d9ae84fc1935ce223a3'; PinPath = 'third_party\PluginSDK-v5\UPSTREAM.md'; Components = @('ruffneckk-mass-identify', 'ruffneckk-instant-mercenary-auras', 'ruffneckk-progressive-affixes') },
-        @{ Version = 'v0.6.0'; Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'; PinPath = 'third_party\PluginSDK-v0.6.0\UPSTREAM.md'; Components = @('ruffneckk-mapsense', 'ruffneckk-floating-damage') }
+        @{ Version = 'v0.6.0'; Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'; PinPath = 'third_party\PluginSDK-v0.6.0\UPSTREAM.md'; Components = @('ruffneckk-mapsense', 'ruffneckk-floating-damage', 'ruffneckk-terror-zone-chests') }
     )
     if (-not (Has-Property -Object $Manifest.target -Name 'pluginSdkOverrides')) {
         throw 'The PluginSDK override registry is missing.'
@@ -386,8 +386,8 @@ function Invoke-NativeWriteValidation {
         } | ForEach-Object { [string]$_.componentId })
         Assert-SameStringSet -Expected $expectedPluginIds -Actual $manifestPluginIds -Label 'Suite plugin IDs'
     }
-    if ($manifestPluginIds.Count -ne 24) {
-        throw "Native-write manifest must contain 24 Suite plugin IDs; found $($manifestPluginIds.Count)."
+    if ($manifestPluginIds.Count -ne 25) {
+        throw "Native-write manifest must contain 25 Suite plugin IDs; found $($manifestPluginIds.Count)."
     }
 
     $suiteRanges = [System.Collections.Generic.List[object]]::new()
