@@ -13,7 +13,8 @@
       "ruffneckk-instant-mercenary-auras": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
       "ruffneckk-progressive-affixes": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
       "ruffneckk-mapsense": "9345b9508b2448189fc41c97d7c31cbce07a0311",
-      "ruffneckk-floating-damage": "9345b9508b2448189fc41c97d7c31cbce07a0311"
+      "ruffneckk-floating-damage": "9345b9508b2448189fc41c97d7c31cbce07a0311",
+      "ruffneckk-terror-zone-chests": "9345b9508b2448189fc41c97d7c31cbce07a0311"
     },
     "loaderArchiveSha256": "923B4933476A8649B7D7C4B50286C0E7FC64CE013B561A446C152A41868C4EDB",
     "d2rCoreSha256": "013B047612BFF0EB564891037508FD43D03AFDFB20BFEB9B5BC683B36559FFC6"
@@ -980,6 +981,13 @@
       "dynamicAllocations": [
         { "kind": "rel32-relay-page", "allocation": "one system page near resistance floor sites", "usedBytes": 32 }
       ]
+    },
+    {
+      "id": "ruffneckk-terror-zone-chests",
+      "source": "plugins/terror-zone-chests/src/plugin.cpp",
+      "fixedWrites": [],
+      "noFixedWritesReason": "Swaps the class in the PluginSDK treasure roll listener and calls the game's Terror Zone test; it installs no hook and patches no image bytes.",
+      "dynamicAllocations": []
     }
   ],
   "memoryPatchArtifacts": [

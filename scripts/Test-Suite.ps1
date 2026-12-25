@@ -28,6 +28,7 @@ $sdkV060Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'
 $expectedSdkV060Components = @(
     'ruffneckk-mapsense'
     'ruffneckk-floating-damage'
+    'ruffneckk-terror-zone-chests'
 )
 
 if ($hasReleaseAllowlist) {

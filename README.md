@@ -53,6 +53,7 @@ or tests that belong to that component. The table highlights several of those pl
 | PlayerX Scaling Tweaks | Extends `/players` controls. | Command limit, minimum setting, monster XP and life scaling caps, NoDrop party simulation, and optional Battle.net-style scaling. |
 | Doll Explosion | Delays undead Doll death explosions and makes their physical damage configurable. | Monster IDs, timing, radius, and damage formula. |
 | Shared Waypoints | Shares discovered waypoints between offline characters in a compatible mod while respecting act and quest progression. | No extra options. |
+| Terror Zone Chests | In Hell, chests in a terrorized zone can drop every rune, up to Zod. | No extra options. |
 
 ### Default hotkeys
 
