@@ -50,7 +50,9 @@ try {
         }
         if ($asset.Id -eq 1103) {
             $utf8 = New-Object Text.UTF8Encoding($false, $true)
-            $strings = @($utf8.GetString($bytes) | ConvertFrom-Json)
+            # Windows PowerShell 5.1 pipes a JSON array as one object; the second step unrolls it
+            $parsed = ConvertFrom-Json $utf8.GetString($bytes)
+            $strings = @($parsed)
             if ($strings.Count -ne 1 -or $strings[0].Key -cne 'OpenStash') {
                 throw 'Expected one plugin-local OpenStash definition without game-text overrides.'
             }

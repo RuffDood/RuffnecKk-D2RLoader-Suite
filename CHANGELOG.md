@@ -1,5 +1,16 @@
 # Changelog
 
+## Remote Stash 3.0.0 - Unreleased
+
+- Works on D2RLoader 1.4.2. 2.4.0 cannot load there.
+- New: a controller shortcut. Hold LB and press the left stick to open the stash; B closes it. Change it in the game's Controls menu, under RuffnecKk Suite, or turn it off with `controller_enabled`.
+- New: guests in a TCP/IP game can open their stash anywhere too, and move items and gold. The host and the guest both need 3.0.0.
+- The stash, the shortcut, the Inventory button and the item and gold commands now go through PluginSDK 0.6.0. Two changes to the game's code are left, instead of about 30.
+- New: `keep_open_while_walking`. Set it to false to close the stash when you click the ground.
+- Changed: a new shortcut in the settings file or in I Hate TOMLs applies after a restart.
+- Limit: if another plugin refuses a gold transfer on purpose, Remote Stash still makes it, also at the chest in town.
+- Requires D2RLoader 1.4.2 or later. Keep 2.4.0 on older versions.
+
 ## Terror Zone Chests 1.0.0 - Unreleased
 
 - New plugin: in Hell, chests in a terrorized zone, sparkling chests included, use the loot of the best Act 5 chests, so they can drop every rune up to Zod. In the base game, Act 1 chests stop at Vex.

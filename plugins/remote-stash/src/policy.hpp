@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <span>
 #include <string_view>
 #include <system_error>
 #include <utility>
@@ -79,6 +80,8 @@ struct HotkeyConfig {
     bool enabled{true};
     bool inventoryButtonEnabled{true};
     bool hotkeyEnabled{true};
+    bool controllerEnabled{true};
+    bool keepOpenWhileWalking{true};
     bool diagnostics{};
     bool closeRemoteStashAndInventoryTogether{};
     Hotkey hotkey{'R', InputDevice::Keyboard, false, true, false};
@@ -282,6 +285,53 @@ inline constexpr PlacementResult PlaceAtAnchor(
     };
 }
 
+// auto: beside the gold, else the first free place along that row, else a free corner, else the configured corner.
+// It avoids the grid, the gold and every button in `taken`. custom: the anchor and offsets, exactly.
+inline constexpr PlacementResult ResolveButtonPlacement(
+    const ButtonConfig& config,
+    const WidgetRect& panel,
+    const WidgetRect& grid,
+    const WidgetRect& goldButton,
+    const WidgetRect& goldAmount,
+    std::span<const WidgetRect> taken = {}
+) noexcept {
+    const WidgetRect button{0, 0, config.width, config.height};
+    if (config.placement == ButtonPlacement::Custom) {
+        return PlaceAtAnchor(panel, button, config.anchor, config.offsetX, config.offsetY, false);
+    }
+    const auto footer = UnionRect(goldButton, goldAmount);
+    const auto isFree = [&](const WidgetRect& place) {
+        if (!Contains(panel, place) || Intersects(place, grid) || Intersects(place, footer)) return false;
+        for (const auto& other : taken) {
+            if (Intersects(place, other)) return false;
+        }
+        return true;
+    };
+    auto preferred = PlaceDesktopFooterLeft(panel, grid, goldButton, goldAmount, button);
+    if (preferred.valid) {
+        preferred.rect.x += config.offsetX;
+        preferred.rect.y += config.offsetY;
+        if (isFree(preferred.rect)) return preferred;
+        constexpr std::int32_t Step = 8;
+        // Off the edge of whatever is in the way: the first free place plus one step, when that is free too
+        for (auto place = preferred; Right(place.rect) + Step <= Right(grid); place.rect.x += Step) {
+            auto apart = place;
+            apart.rect.x += Step;
+            if (isFree(place.rect)) return isFree(apart.rect) ? apart : place;
+        }
+    }
+    constexpr std::int32_t Margin = 16;
+    for (const auto anchor : {config.anchor, ButtonAnchor::BottomLeft, ButtonAnchor::BottomRight, ButtonAnchor::TopLeft,
+             ButtonAnchor::TopRight}) {
+        const bool right = anchor == ButtonAnchor::TopRight || anchor == ButtonAnchor::BottomRight;
+        const bool bottom = anchor == ButtonAnchor::BottomLeft || anchor == ButtonAnchor::BottomRight;
+        const auto candidate = PlaceAtAnchor(panel, button, anchor, config.offsetX + (right ? -Margin : Margin),
+            config.offsetY + (bottom ? -Margin : Margin), true);
+        if (candidate.valid && isFree(candidate.rect)) return candidate;
+    }
+    return PlaceAtAnchor(panel, button, config.anchor, config.offsetX, config.offsetY, true);
+}
+
 inline bool InspectSpA1Sprite(
     const std::uint8_t* bytes,
     std::size_t byteCount,
@@ -361,61 +411,6 @@ inline std::string BuildButtonLayoutJson(const ButtonConfig& config) {
     json += "  }\n}\n";
     return json;
 }
-
-enum class HotkeyDispatch : std::uint8_t {
-    Refuse,
-    Open,
-    Close,
-};
-
-enum class ToggleSource : std::uint8_t {
-    Button,
-    Hotkey,
-};
-
-struct RemoteTogglePlan {
-    HotkeyDispatch dispatch{HotkeyDispatch::Refuse};
-    bool closeCompanionInventoryAfterOpen{};
-    bool closeInventoryAfterClose{};
-    bool preserveInventoryAfterClose{};
-    bool coupleInventory{};
-};
-
-struct RemoteOpenRollbackPlan {
-    bool closeInventory{};
-    bool openInventory{};
-};
-
-enum class CompanionInventoryCloseDecision : std::uint8_t {
-    Wait,
-    Close,
-    Expire,
-};
-
-enum class PairedInterface : std::uint8_t {
-    Other,
-    Inventory,
-    Stash,
-};
-
-enum class PairedCloseOrigin : std::uint8_t {
-    Other,
-    Movement,
-    Server,
-    StashButton,
-    Escape,
-    GeneralTeardown,
-    Inventory,
-};
-
-struct PairedClosePlan {
-    bool suppress{};
-    bool deactivate{};
-    bool notifyServer{};
-    bool closeStash{};
-    bool closeInventory{};
-    bool preserveInventory{};
-};
 
 inline constexpr std::string_view RemoteStashUiTarget{"PanelManager"};
 inline constexpr std::string_view RemoteStashUiCommand{"OpenPanel"};
@@ -538,105 +533,11 @@ inline bool ParseHotkey(std::string_view text, Hotkey& hotkey) {
     return true;
 }
 
-inline bool IsMouseHotkey(const Hotkey& hotkey) noexcept {
-    return hotkey.device == InputDevice::Mouse;
-}
-
-inline std::uint32_t ModifierCount(const Hotkey& hotkey) noexcept {
-    return static_cast<std::uint32_t>(hotkey.control)
-        + static_cast<std::uint32_t>(hotkey.shift)
-        + static_cast<std::uint32_t>(hotkey.alt);
-}
-
-inline bool IsSdkInputCompatible(const Hotkey& hotkey) noexcept {
-    return hotkey.device == InputDevice::Keyboard
-        && ModifierCount(hotkey) <= 1;
-}
-
-// Mirrors D2RLoader Input::Modifier without exposing SDK headers to policy tests.
-inline std::uint32_t SdkModifierValue(const Hotkey& hotkey) noexcept {
-    if (hotkey.shift) return 1;
-    if (hotkey.control) return 2;
-    if (hotkey.alt) return 3;
-    return 0;
-}
-
-inline bool ExactModifiersMatch(
-    const Hotkey& hotkey,
-    bool control,
-    bool shift,
-    bool alt
-) noexcept {
-    return hotkey.control == control
-        && hotkey.shift == shift
-        && hotkey.alt == alt;
-}
-
-inline RemoteTogglePlan ResolveRemoteTogglePlan(
-    ToggleSource source,
-    bool closeRemoteStashAndInventoryTogether,
-    bool remoteSessionIsActive,
-    bool knownInputIsBlocked
-) noexcept {
-    if (source == ToggleSource::Hotkey && knownInputIsBlocked) {
-        return {};
-    }
-
-    RemoteTogglePlan plan{};
-    plan.dispatch = remoteSessionIsActive
-        ? HotkeyDispatch::Close
-        : HotkeyDispatch::Open;
-    const auto toggleInventoryTogether = source == ToggleSource::Hotkey
-        && closeRemoteStashAndInventoryTogether;
-    plan.coupleInventory = toggleInventoryTogether;
-    if (plan.dispatch == HotkeyDispatch::Open) {
-        // The native Inventory companion is part of stash item routing even
-        // when the close-together option leaves its lifecycle independent.
-        // Closing it after
-        // a hotkey open leaves a visible stash with no usable item target.
-        plan.closeCompanionInventoryAfterOpen = false;
-    } else {
-        plan.closeInventoryAfterClose = toggleInventoryTogether;
-        plan.preserveInventoryAfterClose = !toggleInventoryTogether;
-    }
-    return plan;
-}
-
-inline RemoteOpenRollbackPlan ResolveRemoteOpenRollbackPlan(
-    bool inventoryWasOpenBeforeOpen,
-    bool inventoryIsOpenNow
-) noexcept {
-    return {
-        .closeInventory = !inventoryWasOpenBeforeOpen && inventoryIsOpenNow,
-        .openInventory = inventoryWasOpenBeforeOpen && !inventoryIsOpenNow,
-    };
-}
-
-inline bool ShouldKeepInventoryOpenAfterRemoteOpen(
-    bool inventoryIsCoupled,
-    bool inventoryWasOpenBeforeOpen
-) noexcept {
-    return inventoryIsCoupled || inventoryWasOpenBeforeOpen;
-}
-
-inline bool ShouldRestoreIndependentInventory(
-    bool inventoryWasOpenBeforeStashClose,
-    bool inventoryIsOpenAfterStashClose
-) noexcept {
-    return inventoryWasOpenBeforeStashClose && !inventoryIsOpenAfterStashClose;
-}
-
-inline CompanionInventoryCloseDecision ResolveCompanionInventoryClose(
-    std::uint64_t deadline,
-    bool stashInterfaceIsOpening,
-    std::uint64_t now
-) noexcept {
-    if (deadline == 0 || !stashInterfaceIsOpening) {
-        return CompanionInventoryCloseDecision::Wait;
-    }
-    return now <= deadline
-        ? CompanionInventoryCloseDecision::Close
-        : CompanionInventoryCloseDecision::Expire;
+// The value of D2RL::Input::Modifier, without the SDK headers
+inline constexpr std::uint32_t ModifierIndex(const Hotkey& hotkey) noexcept {
+    const auto index = (hotkey.shift ? 1U : 0U) | (hotkey.control ? 2U : 0U) | (hotkey.alt ? 4U : 0U);
+    constexpr std::uint32_t modifiers[]{0, 1, 2, 4, 3, 5, 6, 7};
+    return modifiers[index];
 }
 
 inline bool IsRemoteStashUiMessage(
@@ -647,83 +548,6 @@ inline bool IsRemoteStashUiMessage(
     return target == RemoteStashUiTarget
         && command == RemoteStashUiCommand
         && text == RemoteStashUiText;
-}
-
-inline constexpr bool ShouldBypassRemoteStashProximity(
-    std::int32_t inventoryPage,
-    bool remoteItemScope,
-    bool remoteClientSessionActive
-) noexcept {
-    return inventoryPage == 4
-        && (remoteItemScope || remoteClientSessionActive);
-}
-
-inline constexpr bool ShouldSuppressRemoteStashTransition(
-    bool remoteHotkeyOpenIsScoped,
-    std::int32_t mode
-) noexcept {
-    (void)remoteHotkeyOpenIsScoped;
-    (void)mode;
-    // The native mode-2 transition registers the stash item-routing targets.
-    // Remote opens preserve that transition exactly.
-    return false;
-}
-
-inline bool ShouldSuppressHotkeyMouseReset(
-    bool remoteHotkeyOpenIsScoped
-) noexcept {
-    return remoteHotkeyOpenIsScoped;
-}
-
-inline bool ShouldKeepRemoteOpenRequestPending(
-    bool immediateHotkeyOpen,
-    bool remoteRequestIsPending
-) noexcept {
-    // A speculative local hotkey open can fail while another interface state
-    // is being replaced, notably the native Cube state. The queued server request
-    // remains authoritative and must be allowed to complete instead of being
-    // cancelled by an immediate close packet.
-    return immediateHotkeyOpen && remoteRequestIsPending;
-}
-
-inline PairedClosePlan ResolvePairedClosePlan(
-    bool remoteSessionIsActive,
-    bool inventoryIsCoupled,
-    bool stashInterfaceIsOpen,
-    PairedInterface interfaceToClose,
-    PairedCloseOrigin origin
-) noexcept {
-    if (!remoteSessionIsActive || interfaceToClose == PairedInterface::Other) {
-        return {};
-    }
-    if (origin == PairedCloseOrigin::Movement) {
-        if (interfaceToClose == PairedInterface::Inventory
-            && !stashInterfaceIsOpen) {
-            return {};
-        }
-        return {
-            .suppress = true,
-        };
-    }
-    if (interfaceToClose == PairedInterface::Inventory
-        && !inventoryIsCoupled) {
-        return {};
-    }
-    const auto preserveIndependentInventory = !inventoryIsCoupled
-        && interfaceToClose == PairedInterface::Stash
-        && origin != PairedCloseOrigin::GeneralTeardown;
-    return {
-        .suppress = false,
-        .deactivate = true,
-        // Even a native server-initiated UI close must acknowledge the custom
-        // RuffnecKk session. The stock 0x77/0x14 path does not remove that
-        // server-side map entry; the custom close request does, without
-        // emitting another UI close.
-        .notifyServer = true,
-        .closeStash = true,
-        .closeInventory = inventoryIsCoupled,
-        .preserveInventory = preserveIndependentInventory,
-    };
 }
 
 inline std::string_view Trim(std::string_view value) noexcept {
@@ -1022,6 +846,8 @@ inline bool ParseConfig(
     bool enabledSeen{};
     bool inventoryButtonEnabledSeen{};
     bool hotkeyEnabledSeen{};
+    bool controllerEnabledSeen{};
+    bool keepOpenWhileWalkingSeen{};
     bool hotkeySeen{};
     bool closeTogetherSeen{};
     bool legacyHotkeyModeSeen{};
@@ -1102,6 +928,12 @@ inline bool ParseConfig(
         } else if (key == "hotkey_enabled") {
             duplicate = &hotkeyEnabledSeen;
             valid = ParseBoolean(value, parsed.hotkeyEnabled);
+        } else if (key == "controller_enabled") {
+            duplicate = &controllerEnabledSeen;
+            valid = ParseBoolean(value, parsed.controllerEnabled);
+        } else if (key == "keep_open_while_walking") {
+            duplicate = &keepOpenWhileWalkingSeen;
+            valid = ParseBoolean(value, parsed.keepOpenWhileWalking);
         } else if (key == "hotkey") {
             duplicate = &hotkeySeen;
             valid = ParseQuotedString(value, parsed.hotkeyText);

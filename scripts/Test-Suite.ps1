@@ -29,6 +29,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-mapsense'
     'ruffneckk-floating-damage'
     'ruffneckk-terror-zone-chests'
+    'ruffneckk-remote-stash'
 )
 
 if ($hasReleaseAllowlist) {

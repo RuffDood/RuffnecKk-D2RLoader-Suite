@@ -34,7 +34,7 @@ or tests that belong to that component. The table highlights several of those pl
 | Mass Identify | Identifies items by Shift-right-clicking a Tome of Identify. | Free identification and optional Cube or stash coverage. |
 | Instant Mercenary Auras | Starts a mercenary's assigned aura as soon as it is hired, revived, or enters the game. | No extra options. |
 | Potion Auto Pickup | Sends ground potions to matching belt columns or inventory. | Potion priorities, belt columns, and inventory overflow. |
-| Remote Stash | Opens personal and shared stash pages from anywhere. | Hotkey, Inventory button, placement, size, custom sprites, and active-MPQ skin overrides. |
+| Remote Stash | Opens personal and shared stash pages from anywhere, also for TCP/IP guests. | Keyboard and controller shortcuts, Inventory button, placement, size, custom sprites, and active-MPQ skin overrides. |
 | Vendor Stock Refresh | Adds a button that refreshes vendors stock screens. | No extra options. |
 | Bulk Skill Point Allocation | Uses Ctrl+Click for a batch and Shift+Click for all usable skill points. | Batch size and confirmation text. |
 | Ethereal Item Rules | Controls which items can become ethereal and how often. | Chance, excluded item types, Set items, and Indestructible items. |
@@ -57,7 +57,7 @@ or tests that belong to that component. The table highlights several of those pl
 
 ### Default hotkeys
 
-- Remote Stash: `Shift+R`
+- Remote Stash: `Shift+R`, or `LB` + left stick click on a controller
 - Floating Damage: `Shift+Z`
 - Automatic Materials Deposit: `Shift+D`
 

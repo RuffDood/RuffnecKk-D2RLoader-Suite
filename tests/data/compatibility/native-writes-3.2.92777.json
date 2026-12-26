@@ -14,7 +14,8 @@
       "ruffneckk-progressive-affixes": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
       "ruffneckk-mapsense": "9345b9508b2448189fc41c97d7c31cbce07a0311",
       "ruffneckk-floating-damage": "9345b9508b2448189fc41c97d7c31cbce07a0311",
-      "ruffneckk-terror-zone-chests": "9345b9508b2448189fc41c97d7c31cbce07a0311"
+      "ruffneckk-terror-zone-chests": "9345b9508b2448189fc41c97d7c31cbce07a0311",
+      "ruffneckk-remote-stash": "9345b9508b2448189fc41c97d7c31cbce07a0311"
     },
     "loaderArchiveSha256": "923B4933476A8649B7D7C4B50286C0E7FC64CE013B561A446C152A41868C4EDB",
     "d2rCoreSha256": "013B047612BFF0EB564891037508FD43D03AFDFB20BFEB9B5BC683B36559FFC6"
@@ -533,167 +534,24 @@
     },
     {
       "id": "ruffneckk-remote-stash",
-      "source": "plugins/remote-stash/src/runtime.cpp",
+      "source": "plugins/remote-stash/src/plugin.cpp",
       "fixedWrites": [
-        {
-          "rva": "0x22BA70",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x4BA617",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x0CE500",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x0C7D30",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x0CD7C0",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x08D540",
-          "size": 5,
-          "kind": "sdk-inline-hook",
-          "condition": "hotkey enabled"
-        },
-        {
-          "rva": "0x08D510",
-          "size": 5,
-          "kind": "sdk-inline-hook",
-          "condition": "hotkey enabled"
-        },
-        {
-          "rva": "0x4BA580",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x43EC10",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x4AA100",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
         {
           "rva": "0x474700",
           "size": 5,
           "kind": "sdk-inline-hook"
         },
         {
-          "rva": "0x4C5570",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x4C6480",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x4BFF30",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x259132",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x25A11D",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x0FEE36",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x0FF1D7",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x15E382",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x1F6674",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x2A9D68",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x2AAB0D",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x2ABB09",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x2C6055",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x2C6265",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x2C7479",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
           "rva": "0x102590",
           "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x14F5895",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        },
-        {
-          "rva": "0x0C1F01",
-          "size": 5,
-          "kind": "sdk-inline-hook",
-          "condition": "hotkey enabled"
+          "kind": "sdk-patch-call-rel32"
         }
       ],
       "dynamicAllocations": [
         {
-          "kind": "absolute-jump-stub",
-          "allocation": "50 bytes outside the D2R image",
-          "usedBytes": 50
-        },
-        {
           "kind": "rel32-relay-page",
-          "allocation": "one system page near the call sites",
-          "usedBytes": 70
+          "allocation": "one D2RLoader image relay slot",
+          "usedBytes": 16
         }
       ]
     },
