@@ -62,7 +62,7 @@ int main(int argc, char** argv) {
     REQUIRE(config.enabled);
     REQUIRE(config.inventoryButtonEnabled);
     REQUIRE(config.hotkeyEnabled);
-    REQUIRE(config.controllerEnabled);
+    REQUIRE(config.controllerEnabled && config.keepOpenWhileWalking);
     REQUIRE(!config.diagnostics);
     REQUIRE(config.hotkeyText == "SHIFT+R");
     REQUIRE(config.hotkey.virtualKey == 'R');
@@ -479,5 +479,7 @@ int main(int argc, char** argv) {
     HotkeyConfig live{};
     REQUIRE(ParseConfig(RuffnecKk::LiveSettings::Edit(configStream.str(), "controller_enabled", "false"), live, error));
     REQUIRE(!live.controllerEnabled && live.hotkeyEnabled);
+    REQUIRE(ParseConfig(RuffnecKk::LiveSettings::Edit(configStream.str(), "keep_open_while_walking", "false"), live, error));
+    REQUIRE(!live.keepOpenWhileWalking && live.controllerEnabled);
     return 0;
 }

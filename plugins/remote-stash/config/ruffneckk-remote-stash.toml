@@ -20,6 +20,11 @@ hotkey_enabled = true
 # the stash. Rebind it in the game's Controls menu, under RuffnecKk Suite.
 controller_enabled = true
 
+# Keeps Remote Stash and Inventory open when you click the ground, and keeps
+# you walking when you open it with the mouse button held. The stash that you
+# open at the chest in town always closes as usual.
+keep_open_while_walking = true
+
 # Default shortcut. A shortcut that you set in the game's Controls menu wins.
 # Main keys: A-Z, 0-9, F1-F24, Space, Tab, Insert, Delete, Home, End,
 # PageUp, PageDown, semicolon, or Mouse3-Mouse5. Ctrl, Shift, and Alt are

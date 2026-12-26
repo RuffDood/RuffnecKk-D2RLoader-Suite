@@ -12,9 +12,10 @@ You can change both shortcuts in the game's Controls menu, under RuffnecKk Suite
 
 ## Good to know
 
-- You can keep walking while the stash is open.
+- You can keep walking while the stash is open. To close it when you click the ground, set `keep_open_while_walking = false`. The stash that you open at the chest in town always closes as usual.
+- To transmute, keep the Horadric Cube in your Inventory. The game does not transmute in a Cube that is in the stash, at the chest in town either.
 - In a TCP/IP game, the host and the guest both need Remote Stash 3.0.0.
-- If another plugin refuses a gold transfer on purpose, Remote Stash still makes it while the stash is open away from town.
+- If another plugin refuses a gold transfer on purpose, Remote Stash still makes it, also at the chest in town.
 
 ## Settings
 

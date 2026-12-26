@@ -49,6 +49,17 @@ if(BUILD_TESTING)
             "${REMOTE_STASH_DEFAULT_SPRITE}"
             "${REMOTE_STASH_DEFAULT_LOWEND_SPRITE}"
     )
+    add_executable(ruffneckk_remote_stash_settings_tests tests/settings_callback_tests.cpp)
+    target_link_libraries(ruffneckk_remote_stash_settings_tests PRIVATE RuffnecKk::CommonV060)
+    target_compile_features(ruffneckk_remote_stash_settings_tests PRIVATE cxx_std_20)
+    if(MSVC)
+        target_compile_options(ruffneckk_remote_stash_settings_tests PRIVATE /EHsc)
+    endif()
+    add_dependencies(ruffneckk_remote_stash_settings_tests ruffneckk_remote_stash)
+    add_test(
+        NAME ruffneckk.remote-stash.settings-callbacks
+        COMMAND ruffneckk_remote_stash_settings_tests "$<TARGET_FILE:ruffneckk_remote_stash>"
+    )
     find_program(REMOTE_STASH_POWERSHELL NAMES pwsh powershell REQUIRED)
     add_test(
         NAME ruffneckk.remote-stash.button-resources

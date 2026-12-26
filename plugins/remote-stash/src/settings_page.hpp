@@ -11,7 +11,7 @@ inline bool RestartRequired(std::string_view key) {
      || key=="button.disabled_frame" || key=="button.hovered_frame";
 }
 inline bool Known(std::string_view key){
- return key=="enabled" || key=="inventory_button_enabled" || key=="hotkey_enabled" || key=="controller_enabled" || key=="hotkey" || key=="close_remote_stash_and_inventory_together" || key=="button.placement" || key=="button.anchor" || key=="button.offset_x" || key=="button.offset_y" || key=="button.width" || key=="button.height" || key=="button.sprite_file" || key=="button.lowend_sprite_file" || key=="button.normal_frame" || key=="button.pressed_frame" || key=="button.disabled_frame" || key=="button.hovered_frame" || key=="diagnostics.enabled";
+ return key=="enabled" || key=="inventory_button_enabled" || key=="hotkey_enabled" || key=="controller_enabled" || key=="keep_open_while_walking" || key=="hotkey" || key=="close_remote_stash_and_inventory_together" || key=="button.placement" || key=="button.anchor" || key=="button.offset_x" || key=="button.offset_y" || key=="button.width" || key=="button.height" || key=="button.sprite_file" || key=="button.lowend_sprite_file" || key=="button.normal_frame" || key=="button.pressed_frame" || key=="button.disabled_frame" || key=="button.hovered_frame" || key=="diagnostics.enabled";
 }
 inline std::string Value(const HotkeyConfig& c,std::string_view key){
  using RuffnecKk::LiveSettings::Quote;
@@ -19,6 +19,7 @@ inline std::string Value(const HotkeyConfig& c,std::string_view key){
  if(key=="inventory_button_enabled") return std::string(c.inventoryButtonEnabled ? "true" : "false");
  if(key=="hotkey_enabled") return std::string(c.hotkeyEnabled ? "true" : "false");
  if(key=="controller_enabled") return std::string(c.controllerEnabled ? "true" : "false");
+ if(key=="keep_open_while_walking") return std::string(c.keepOpenWhileWalking ? "true" : "false");
  if(key=="hotkey") return Quote(c.hotkeyText);
  if(key=="close_remote_stash_and_inventory_together") return std::string(c.closeRemoteStashAndInventoryTogether ? "true" : "false");
  if(key=="button.placement") return Quote(c.button.placement==ButtonPlacement::Automatic ? "auto" : "custom");
@@ -40,6 +41,7 @@ inline void Copy(HotkeyConfig& to, const HotkeyConfig& from, std::string_view ke
  if(key=="inventory_button_enabled") { to.inventoryButtonEnabled=from.inventoryButtonEnabled; return; }
  if(key=="hotkey_enabled") { to.hotkeyEnabled=from.hotkeyEnabled; return; }
  if(key=="controller_enabled") { to.controllerEnabled=from.controllerEnabled; return; }
+ if(key=="keep_open_while_walking") { to.keepOpenWhileWalking=from.keepOpenWhileWalking; return; }
  if(key=="hotkey") { to.hotkeyText=from.hotkeyText; to.hotkey=from.hotkey; return; }
  if(key=="close_remote_stash_and_inventory_together") { to.closeRemoteStashAndInventoryTogether=from.closeRemoteStashAndInventoryTogether; return; }
  if(key=="diagnostics.enabled") { to.diagnostics=from.diagnostics; return; }
@@ -66,6 +68,7 @@ inline std::string Schema(bool overridden=false){
  out += "[[setting]]\nkey = \"inventory_button_enabled\"\ntype = \"bool\"\nlabel = \"Inventory button\"\n";
  out += "[[setting]]\nkey = \"hotkey_enabled\"\ntype = \"bool\"\nlabel = \"Hotkey enabled\"\n";
  out += "[[setting]]\nkey = \"controller_enabled\"\ntype = \"bool\"\nlabel = \"Controller shortcut enabled\"\n";
+ out += "[[setting]]\nkey = \"keep_open_while_walking\"\ntype = \"bool\"\nlabel = \"Keep Remote Stash open while walking\"\n";
  out += "[[setting]]\nkey = \"hotkey\"\ntype = \"string\"\nlabel = \"Default hotkey (rebind in Controls)\"\nrestart = true\n";
  out += "[[setting]]\nkey = \"close_remote_stash_and_inventory_together\"\ntype = \"bool\"\nlabel = \"Close Inventory with Remote Stash\"\n";
  out += "[[setting]]\nkey = \"button.placement\"\ntype = \"enum\"\nlabel = \"Button placement\"\nvalues = [\"auto\", \"custom\"]\n";

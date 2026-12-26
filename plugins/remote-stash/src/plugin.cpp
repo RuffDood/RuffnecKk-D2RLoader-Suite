@@ -196,13 +196,14 @@ bool __fastcall HookStashRange(void* transaction, const void* state, bool skip) 
 class HeldClick {
 public:
     HeldClick() noexcept {
-        for (std::size_t i = 0; HoldReady && i < MouseState.size(); ++i) std::memcpy(&saved_[i], MouseState[i].at, MouseState[i].size);
+        for (std::size_t i = 0; active_ && i < MouseState.size(); ++i) std::memcpy(&saved_[i], MouseState[i].at, MouseState[i].size);
     }
     void Restore() const noexcept {
-        for (std::size_t i = 0; HoldReady && i < MouseState.size(); ++i) std::memcpy(MouseState[i].at, &saved_[i], MouseState[i].size);
+        for (std::size_t i = 0; active_ && i < MouseState.size(); ++i) std::memcpy(MouseState[i].at, &saved_[i], MouseState[i].size);
     }
 
 private:
+    const bool active_{HoldReady && Running.Read()->keepOpenWhileWalking};
     std::array<std::uint32_t, 6> saved_{};
 };
 
@@ -319,8 +320,16 @@ void ConnectChannel() noexcept {
     (void)Network->sendToHost(Context, Channel, MessageHello, nullptr, 0);
 }
 
+// setStat can report a failure after the value is written, for example when only its effects are blocked. So a failure
+// counts as written when the unit holds the new value.
 auto SetGold(D2RL::UnitHandle unit, std::uint32_t stat, std::int32_t value) noexcept -> bool {
-    return StatApi->setStat(Context, unit, stat, 0, value) == st::Result::Success;
+    const auto result = StatApi->setStat(Context, unit, stat, 0, value);
+    if (result == st::Result::Success) return true;
+    std::int32_t now{};
+    const bool written = StatApi->readStat(Context, unit, stat, 0, st::ValueKind::Base, &now) == st::Result::Success && now == value;
+    Log(Level::Warn, "RemoteStash: setting stat %u returned %u; the value was %s.", stat, static_cast<unsigned>(result),
+        written ? "written" : "not written");
+    return written;
 }
 
 // The loader refuses a gold transfer away from the stash and nothing can tell it otherwise, so the plugin does that
@@ -400,8 +409,28 @@ auto IsOpen(ui::StockPanel panel) noexcept -> bool {
     return (OpenPanels.load(std::memory_order_relaxed) & Bit(panel)) != 0;
 }
 
+// The windows that a click on the ground still closes beside a remote stash
+constexpr std::array ClosedOnWalk{ui::StockPanel::CharacterSheet, ui::StockPanel::SkillTree, ui::StockPanel::HirelingInventory,
+    ui::StockPanel::Vendor, ui::StockPanel::QuestLog, ui::StockPanel::Waypoints, ui::StockPanel::Party, ui::StockPanel::Trade,
+    ui::StockPanel::HoradricCube, ui::StockPanel::Imbue, ui::StockPanel::ScrollOfInifuss};
+
 void __fastcall CloseWindowsOnWalk(std::int32_t mode, std::int32_t secondary) noexcept {
-    if (!RemoteOpen || !IsOpen(ui::StockPanel::Stash)) CloseWindows(mode, secondary);
+    if (!RemoteOpen || !IsOpen(ui::StockPanel::Stash) || !Running.Read()->keepOpenWhileWalking) {
+        CloseWindows(mode, secondary);
+        return;
+    }
+    for (const auto panel : ClosedOnWalk) {
+        if (IsOpen(panel)) (void)Panels->closeStockPanel(Context, panel);
+    }
+}
+
+// The host tells the client to open the stash when the player uses the chest. A remote stash that is open then becomes
+// the chest's stash, which closes on walking as usual.
+constexpr std::uint8_t TradeActionOpenStash = 0x10;
+void __cdecl OnTradeRequest(const D2RL::PluginContext*, const net::ServerCommandEvent* event, void*) noexcept {
+    if (event->size < 2 || event->bytes[1] != TradeActionOpenStash) return;
+    RemoteOpen = false;
+    Trace("RemoteStash: the stash chest was used.");
 }
 
 enum class Source : std::uint8_t { Shortcut, Button, Console };
@@ -414,6 +443,11 @@ auto Toggle(Source source) noexcept -> bool {
         // The game may close Inventory with the stash
         if (inventory && together) (void)Panels->closeStockPanel(Context, ui::StockPanel::PlayerInventory);
         else if (inventory) (void)Panels->openStockPanel(Context, ui::StockPanel::PlayerInventory);
+        if (closed == ui::Result::Success) {
+            // The next UI notice can come later than the next click
+            OpenPanels.fetch_and(~Bit(ui::StockPanel::Stash), std::memory_order_relaxed);
+            RemoteOpen = false;
+        }
         Trace("RemoteStash: close, result %u.", static_cast<unsigned>(closed));
         return closed == ui::Result::Success;
     }
@@ -421,9 +455,12 @@ auto Toggle(Source source) noexcept -> bool {
     const HeldClick held;
     if (IsOpen(ui::StockPanel::HoradricCube)) (void)Panels->closeStockPanel(Context, ui::StockPanel::HoradricCube);
     const auto opened = Panels->openStockPanel(Context, ui::StockPanel::Stash);
-    if (opened == ui::Result::Success) RemoteOpen = true;
+    if (opened == ui::Result::Success) {
+        OpenPanels.fetch_or(Bit(ui::StockPanel::Stash), std::memory_order_relaxed);
+        RemoteOpen = true;
+    }
     if (source == Source::Shortcut) held.Restore();
-    Trace("RemoteStash: open, result %u.", static_cast<unsigned>(opened));
+    Trace("RemoteStash: open, result %u, thread %lu.", static_cast<unsigned>(opened), GetCurrentThreadId());
     return opened == ui::Result::Success;
 }
 
@@ -524,7 +561,10 @@ void PlaceButton() noexcept {
 
 void __cdecl OnUiState(const D2RL::PluginContext*, const ui::UiStateEvent* event, void*) noexcept {
     OpenPanels.store(event->state->openStockPanels, std::memory_order_relaxed);
-    if (event->change == ui::UiChange::PanelClosed && event->stockPanel == ui::StockPanel::Stash) RemoteOpen = false;
+    if ((event->change == ui::UiChange::PanelClosed && event->stockPanel == ui::StockPanel::Stash)
+        || event->state->mode != ui::UiMode::Game) {
+        RemoteOpen = false;
+    }
     if (GoldReady && event->change == ui::UiChange::PanelOpened && event->stockPanel == ui::StockPanel::Stash) ConnectChannel();
     if (ButtonReady && event->change == ui::UiChange::PanelOpened && event->stockPanel == ui::StockPanel::PlayerInventory) {
         PlaceButton();
@@ -698,7 +738,8 @@ auto StartItems() noexcept -> const char* {
             cc::GiveToHireableOpcode, cc::GridToBeltOpcode, cc::GridToGridOpcode, cc::GridSharedStashTransactionOpcode,
             cc::GridToBodyOpcode, cc::GridToBodyRemoveOppositeOpcode, cc::BodyToGridOpcode, cc::SwapGridToBodyOpcode,
             cc::DoubleSwapGridToBodyOpcode, cc::GridHireableTransactionOpcode, cc::BodyOrGridToGroundOpcode, cc::BeltToGridOrGroundOpcode,
-            cc::OperateItemToCubeOpcode, cc::QuickDisplaceItemsOpcode, cc::AdvancedStashItemOpcode),
+            cc::OperateItemToCubeOpcode, cc::QuickDisplaceItemsOpcode, cc::AdvancedStashItemOpcode, cc::TransmuteOpcode,
+            cc::RearrangeInventoryOpcode),
         .callback = OnItemCommand,
     };
     net::ClientCommandWrapperHandle handle{};
@@ -726,6 +767,13 @@ auto StartWalk() noexcept -> const char* {
     if (std::memcmp(reinterpret_cast<const void*>(target), CloseWindowsStart.data(), CloseWindowsStart.size()) != 0) {
         return "the function that closes the windows is not the known one";
     }
+    const net::ServerCommandObserverRegistration chest{
+        .structSize = net::ServerCommandObserverRegistrationSize,
+        .opcodes = cc::MakeOpcodeMask(D2RL::ServerCommands::TradeRequestOpcode),
+        .callback = OnTradeRequest,
+    };
+    net::ServerCommandObserverHandle watching{};
+    if (Network->observeServerCommands(Context, &chest, &watching) != net::Result::Success) return "the stash chest cannot be watched";
     CloseWindows = reinterpret_cast<CloseWindowsFn>(target);
     return Context->PatchRel32(at - Context->exeBase, call.data(), static_cast<std::uint32_t>(call.size()),
                                reinterpret_cast<std::uintptr_t>(CloseWindowsOnWalk) - Context->exeBase,
@@ -850,8 +898,9 @@ auto __cdecl Status(D2R::Game::Client*, const D2RL::ConsoleCommandContext* comma
     if (!args.empty() && args != "status") return D2RL::ConsoleCommandResult::InvalidArguments;
     char line[320];
     std::snprintf(line, sizeof(line),
-        "Remote Stash 3.0.0: items=%s gold=%s button=%s shortcut=%s walk=%s stash=%s remoteItemChecks=%u remoteGold=%u goldRefused=%u",
+        "Remote Stash 3.0.0: items=%s gold=%s button=%s shortcut=%s walk=%s hold=%s stash=%s remoteItemChecks=%u remoteGold=%u goldRefused=%u",
         ItemsReady ? "on" : "off", GoldReady ? "on" : "off", ButtonReady ? "on" : "off", ShortcutReady ? "on" : "off", WalkReady ? "on" : "off",
+        HoldReady ? "on" : "off",
         IsOpen(ui::StockPanel::Stash) ? "open" : "closed", RemoteItems.load(), RemoteGold.load(), GoldRefused.load());
     command->plugin->WriteConsoleMessage(line);
     Log(Level::Info, "%s", line);

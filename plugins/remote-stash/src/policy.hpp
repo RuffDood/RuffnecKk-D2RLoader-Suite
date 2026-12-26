@@ -81,6 +81,7 @@ struct HotkeyConfig {
     bool inventoryButtonEnabled{true};
     bool hotkeyEnabled{true};
     bool controllerEnabled{true};
+    bool keepOpenWhileWalking{true};
     bool diagnostics{};
     bool closeRemoteStashAndInventoryTogether{};
     Hotkey hotkey{'R', InputDevice::Keyboard, false, true, false};
@@ -846,6 +847,7 @@ inline bool ParseConfig(
     bool inventoryButtonEnabledSeen{};
     bool hotkeyEnabledSeen{};
     bool controllerEnabledSeen{};
+    bool keepOpenWhileWalkingSeen{};
     bool hotkeySeen{};
     bool closeTogetherSeen{};
     bool legacyHotkeyModeSeen{};
@@ -929,6 +931,9 @@ inline bool ParseConfig(
         } else if (key == "controller_enabled") {
             duplicate = &controllerEnabledSeen;
             valid = ParseBoolean(value, parsed.controllerEnabled);
+        } else if (key == "keep_open_while_walking") {
+            duplicate = &keepOpenWhileWalkingSeen;
+            valid = ParseBoolean(value, parsed.keepOpenWhileWalking);
         } else if (key == "hotkey") {
             duplicate = &hotkeySeen;
             valid = ParseQuotedString(value, parsed.hotkeyText);

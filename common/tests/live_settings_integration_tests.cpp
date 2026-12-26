@@ -11,7 +11,7 @@
 
 namespace {
 unsigned checks{}, notifications{}, registrations{}, releases{};
-bool available = true, saveAllowed = true, deferred{};
+bool available = true, deferred{};
 PluginMenu::ClientInfo client{};
 std::string schema, document;
 D2RL::Lifecycle::DataTablesLoadedListener afterLoad{};
@@ -47,7 +47,7 @@ bool __cdecl Read(const D2RL::PluginContext*, char* out, std::uint32_t size, std
     if (document.size() >= size) return false;
     std::memcpy(out, document.c_str(), document.size()+1); return true;
 }
-bool __cdecl Write(const D2RL::PluginContext*, const char* text) noexcept { if (!saveAllowed) return false; document = text; return true; }
+bool __cdecl Write(const D2RL::PluginContext*, const char* text) noexcept { document = text; return true; }
 std::string Get(const char* key) { char out[4096]{}; Check(client.get && client.get(key,out,sizeof(out),client.user), "production getter failed"); return out; }
 bool Set(std::string_view key,const char* value) { const std::string name(key); char error[512]{}; const bool ok = client.set && client.set(name.c_str(),value,error,sizeof(error),client.user); if(!ok) std::cerr << "Rejected " << name << ": " << error << "\n"; return ok; }
 std::string Bytes(const std::filesystem::path& p) { return RuffnecKk::LiveSettings::ReadFile(p); }
