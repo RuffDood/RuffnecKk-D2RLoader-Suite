@@ -1,4 +1,4 @@
-enable_language(ASM_MASM)
+enable_language(RC)
 
 set(REMOTE_STASH_DEFAULT_SPRITE
     "${CMAKE_CURRENT_SOURCE_DIR}/assets/mod-data/data/hd/global/ui/panel/inventory/remotestashbutton.sprite"
@@ -8,8 +8,7 @@ set(REMOTE_STASH_DEFAULT_LOWEND_SPRITE
 )
 
 add_library(ruffneckk_remote_stash SHARED
-    src/callsite_hooks.asm
-    src/runtime.cpp
+    src/plugin.cpp
     src/plugin.rc
 )
 set_property(
@@ -18,7 +17,7 @@ set_property(
         "${REMOTE_STASH_DEFAULT_SPRITE};${REMOTE_STASH_DEFAULT_LOWEND_SPRITE};${CMAKE_CURRENT_SOURCE_DIR}/assets/strings.json"
 )
 
-target_link_libraries(ruffneckk_remote_stash PRIVATE RuffnecKk::Common)
+target_link_libraries(ruffneckk_remote_stash PRIVATE RuffnecKk::CommonV060)
 target_compile_features(ruffneckk_remote_stash PRIVATE cxx_std_20)
 if(MSVC)
     target_compile_options(ruffneckk_remote_stash PRIVATE
@@ -27,6 +26,7 @@ endif()
 set_target_properties(ruffneckk_remote_stash PROPERTIES
     OUTPUT_NAME "d2rl-ruffneckk-remote-stash"
     PREFIX ""
+    RUFFNECKK_PUBLIC_ARCHIVE_ELIGIBLE TRUE
 )
 
 d2rlplugin_embed_config(
@@ -36,7 +36,7 @@ d2rlplugin_embed_config(
 
 if(BUILD_TESTING)
     add_executable(ruffneckk_remote_stash_tests tests/policy_tests.cpp)
-    target_link_libraries(ruffneckk_remote_stash_tests PRIVATE RuffnecKk::Common)
+    target_link_libraries(ruffneckk_remote_stash_tests PRIVATE RuffnecKk::CommonV060)
     target_compile_features(ruffneckk_remote_stash_tests PRIVATE cxx_std_20)
     if(MSVC)
         target_compile_options(ruffneckk_remote_stash_tests PRIVATE /EHsc)
@@ -48,7 +48,6 @@ if(BUILD_TESTING)
             "${CMAKE_CURRENT_SOURCE_DIR}/config/ruffneckk-remote-stash.toml"
             "${REMOTE_STASH_DEFAULT_SPRITE}"
             "${REMOTE_STASH_DEFAULT_LOWEND_SPRITE}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime.cpp"
     )
     find_program(REMOTE_STASH_POWERSHELL NAMES pwsh powershell REQUIRED)
     add_test(

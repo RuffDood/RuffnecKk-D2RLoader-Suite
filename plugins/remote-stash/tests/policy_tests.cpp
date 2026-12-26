@@ -1,4 +1,6 @@
+#include "gold.hpp"
 #include "policy.hpp"
+#include "settings_page.hpp"
 
 #include <fstream>
 #include <iostream>
@@ -34,17 +36,17 @@ int main(int argc, char** argv) {
 
     Hotkey hotkey{};
     REQUIRE(ParseHotkey("F24", hotkey));
-    REQUIRE(hotkey.virtualKey == 0x87 && !IsMouseHotkey(hotkey));
+    REQUIRE(hotkey.virtualKey == 0x87 && hotkey.device == InputDevice::Keyboard);
     REQUIRE(!ParseHotkey("F25", hotkey));
     REQUIRE(!ParseHotkey("F4294967297", hotkey));
     REQUIRE(ParseHotkey(";", hotkey));
-    REQUIRE(hotkey.virtualKey == 0xBA && IsSdkInputCompatible(hotkey));
+    REQUIRE(hotkey.virtualKey == 0xBA && ModifierIndex(hotkey) == 0);
     REQUIRE(ParseHotkey("CTRL+SHIFT+F3", hotkey));
-    REQUIRE(!IsSdkInputCompatible(hotkey));
+    REQUIRE(ModifierIndex(hotkey) == 4);
     REQUIRE(ParseHotkey("MOUSE4", hotkey));
-    REQUIRE(IsMouseHotkey(hotkey) && !IsSdkInputCompatible(hotkey));
+    REQUIRE(hotkey.device == InputDevice::Mouse && hotkey.virtualKey == 0x05);
 
-    REQUIRE(argc == 5);
+    REQUIRE(argc == 4);
     std::ifstream configFile(argv[1], std::ios::binary);
     REQUIRE(configFile.good());
     std::ostringstream configStream;
@@ -60,11 +62,12 @@ int main(int argc, char** argv) {
     REQUIRE(config.enabled);
     REQUIRE(config.inventoryButtonEnabled);
     REQUIRE(config.hotkeyEnabled);
+    REQUIRE(config.controllerEnabled);
     REQUIRE(!config.diagnostics);
     REQUIRE(config.hotkeyText == "SHIFT+R");
     REQUIRE(config.hotkey.virtualKey == 'R');
     REQUIRE(config.hotkey.shift);
-    REQUIRE(IsSdkInputCompatible(config.hotkey));
+    REQUIRE(ModifierIndex(config.hotkey) == 1);
     REQUIRE(!config.closeRemoteStashAndInventoryTogether);
     REQUIRE(config.button.placement == ButtonPlacement::Automatic);
     REQUIRE(config.button.anchor == ButtonAnchor::BottomLeft);
@@ -87,7 +90,7 @@ int main(int argc, char** argv) {
     REQUIRE(enabled.hotkeyEnabled);
     REQUIRE(enabled.hotkey.virtualKey == 0x7B);
     REQUIRE(enabled.hotkey.alt);
-    REQUIRE(SdkModifierValue(enabled.hotkey) == 3);
+    REQUIRE(ModifierIndex(enabled.hotkey) == 3);
     REQUIRE(!enabled.closeRemoteStashAndInventoryTogether);
 
     auto invalid = configStream.str();
@@ -291,204 +294,12 @@ int main(int argc, char** argv) {
         config,
         error));
 
-    auto plan = ResolveRemoteTogglePlan(
-        ToggleSource::Hotkey,
-        false,
-        false,
-        false);
-    REQUIRE(plan.dispatch == HotkeyDispatch::Open);
-    REQUIRE(!plan.closeCompanionInventoryAfterOpen);
-    REQUIRE(!plan.coupleInventory);
-
-    plan = ResolveRemoteTogglePlan(
-        ToggleSource::Hotkey,
-        true,
-        false,
-        false);
-    REQUIRE(plan.dispatch == HotkeyDispatch::Open);
-    REQUIRE(!plan.closeCompanionInventoryAfterOpen);
-    REQUIRE(plan.coupleInventory);
-
-    plan = ResolveRemoteTogglePlan(
-        ToggleSource::Hotkey,
-        true,
-        true,
-        false);
-    REQUIRE(plan.dispatch == HotkeyDispatch::Close);
-    REQUIRE(plan.closeInventoryAfterClose);
-    REQUIRE(!plan.preserveInventoryAfterClose);
-    REQUIRE(plan.coupleInventory);
-
-    plan = ResolveRemoteTogglePlan(
-        ToggleSource::Hotkey,
-        false,
-        true,
-        false);
-    REQUIRE(plan.dispatch == HotkeyDispatch::Close);
-    REQUIRE(!plan.closeInventoryAfterClose);
-    REQUIRE(plan.preserveInventoryAfterClose);
-    REQUIRE(!plan.coupleInventory);
-
-    plan = ResolveRemoteTogglePlan(
-        ToggleSource::Button,
-        true,
-        true,
-        true);
-    REQUIRE(plan.dispatch == HotkeyDispatch::Close);
-    REQUIRE(!plan.closeInventoryAfterClose);
-    REQUIRE(plan.preserveInventoryAfterClose);
-    REQUIRE(!plan.coupleInventory);
-
-    plan = ResolveRemoteTogglePlan(
-        ToggleSource::Hotkey,
-        false,
-        false,
-        true);
-    REQUIRE(plan.dispatch == HotkeyDispatch::Refuse);
-    REQUIRE(!plan.closeCompanionInventoryAfterOpen);
-    REQUIRE(!plan.coupleInventory);
-
-    auto rollback = ResolveRemoteOpenRollbackPlan(false, false);
-    REQUIRE(!rollback.closeInventory && !rollback.openInventory);
-    rollback = ResolveRemoteOpenRollbackPlan(false, true);
-    REQUIRE(rollback.closeInventory && !rollback.openInventory);
-    rollback = ResolveRemoteOpenRollbackPlan(true, false);
-    REQUIRE(!rollback.closeInventory && rollback.openInventory);
-    rollback = ResolveRemoteOpenRollbackPlan(true, true);
-    REQUIRE(!rollback.closeInventory && !rollback.openInventory);
-    REQUIRE(!ShouldKeepInventoryOpenAfterRemoteOpen(false, false));
-    REQUIRE(ShouldKeepInventoryOpenAfterRemoteOpen(false, true));
-    REQUIRE(ShouldKeepInventoryOpenAfterRemoteOpen(true, false));
-    REQUIRE(ShouldKeepInventoryOpenAfterRemoteOpen(true, true));
-    REQUIRE(!ShouldKeepRemoteOpenRequestPending(false, false));
-    REQUIRE(!ShouldKeepRemoteOpenRequestPending(false, true));
-    REQUIRE(!ShouldKeepRemoteOpenRequestPending(true, false));
-    REQUIRE(ShouldKeepRemoteOpenRequestPending(true, true));
-
-    REQUIRE(ShouldRestoreIndependentInventory(true, false));
-    REQUIRE(!ShouldRestoreIndependentInventory(false, false));
-    REQUIRE(!ShouldRestoreIndependentInventory(true, true));
-    REQUIRE(ResolveCompanionInventoryClose(0, true, 10)
-        == CompanionInventoryCloseDecision::Wait);
-    REQUIRE(ResolveCompanionInventoryClose(20, true, 10)
-        == CompanionInventoryCloseDecision::Close);
-    REQUIRE(ResolveCompanionInventoryClose(20, true, 21)
-        == CompanionInventoryCloseDecision::Expire);
-
     REQUIRE(IsRemoteStashUiMessage(
         "PanelManager", "OpenPanel", "RuffnecKkRemoteStash"));
     REQUIRE(!IsRemoteStashUiMessage(
         "PlayerInventoryPanelMessage", "DropGold", ""));
     REQUIRE(!IsRemoteStashUiMessage(
         "PanelManager", "OpenPanel", "SettingsPanel"));
-
-    REQUIRE(ShouldBypassRemoteStashProximity(4, true, false));
-    REQUIRE(ShouldBypassRemoteStashProximity(4, false, true));
-    REQUIRE(ShouldBypassRemoteStashProximity(4, true, true));
-    REQUIRE(!ShouldBypassRemoteStashProximity(4, false, false));
-    REQUIRE(!ShouldBypassRemoteStashProximity(0, true, true));
-    REQUIRE(!ShouldSuppressRemoteStashTransition(false, 2));
-    REQUIRE(!ShouldSuppressRemoteStashTransition(true, 2));
-    REQUIRE(!ShouldSuppressRemoteStashTransition(true, 1));
-
-    auto closePlan = ResolvePairedClosePlan(
-        true,
-        false,
-        true,
-        PairedInterface::Stash,
-        PairedCloseOrigin::Movement);
-    REQUIRE(closePlan.suppress);
-    REQUIRE(!closePlan.deactivate);
-    REQUIRE(!closePlan.notifyServer);
-    REQUIRE(!closePlan.closeStash);
-    REQUIRE(!closePlan.closeInventory);
-    REQUIRE(static_cast<unsigned>(closePlan.notifyServer) == 0U);
-
-    closePlan = ResolvePairedClosePlan(
-        true,
-        true,
-        true,
-        PairedInterface::Stash,
-        PairedCloseOrigin::Server);
-    REQUIRE(!closePlan.suppress);
-    REQUIRE(closePlan.deactivate);
-    REQUIRE(closePlan.notifyServer);
-    REQUIRE(closePlan.closeStash);
-    REQUIRE(closePlan.closeInventory);
-    REQUIRE(static_cast<unsigned>(closePlan.notifyServer) == 1U);
-
-    closePlan = ResolvePairedClosePlan(
-        true,
-        false,
-        true,
-        PairedInterface::Stash,
-        PairedCloseOrigin::GeneralTeardown);
-    REQUIRE(!closePlan.suppress);
-    REQUIRE(closePlan.deactivate);
-    REQUIRE(closePlan.notifyServer);
-    REQUIRE(closePlan.closeStash);
-    REQUIRE(!closePlan.closeInventory);
-    REQUIRE(!closePlan.preserveInventory);
-    REQUIRE(static_cast<unsigned>(closePlan.notifyServer) == 1U);
-
-    closePlan = ResolvePairedClosePlan(
-        true,
-        false,
-        true,
-        PairedInterface::Inventory,
-        PairedCloseOrigin::Inventory);
-    REQUIRE(!closePlan.deactivate);
-    REQUIRE(!closePlan.notifyServer);
-
-    closePlan = ResolvePairedClosePlan(
-        true,
-        true,
-        true,
-        PairedInterface::Inventory,
-        PairedCloseOrigin::Inventory);
-    REQUIRE(closePlan.deactivate);
-    REQUIRE(closePlan.notifyServer);
-    REQUIRE(closePlan.closeStash && closePlan.closeInventory);
-
-    closePlan = ResolvePairedClosePlan(
-        true,
-        false,
-        true,
-        PairedInterface::Stash,
-        PairedCloseOrigin::StashButton);
-    REQUIRE(closePlan.deactivate);
-    REQUIRE(closePlan.closeStash);
-    REQUIRE(!closePlan.closeInventory);
-    REQUIRE(closePlan.preserveInventory);
-
-    closePlan = ResolvePairedClosePlan(
-        true,
-        false,
-        true,
-        PairedInterface::Inventory,
-        PairedCloseOrigin::Movement);
-    REQUIRE(closePlan.suppress);
-    REQUIRE(!closePlan.deactivate);
-
-    closePlan = ResolvePairedClosePlan(
-        true,
-        false,
-        false,
-        PairedInterface::Inventory,
-        PairedCloseOrigin::Movement);
-    REQUIRE(!closePlan.suppress);
-    REQUIRE(!closePlan.deactivate);
-
-    // Deactivation makes a second close idempotent: only the first close plans a
-    // server notification.
-    closePlan = ResolvePairedClosePlan(
-        false,
-        false,
-        false,
-        PairedInterface::Inventory,
-        PairedCloseOrigin::Other);
-    REQUIRE(!closePlan.deactivate);
-    REQUIRE(!closePlan.notifyServer);
 
     const auto readBytes = [](const char* path) {
         std::ifstream file(path, std::ios::binary);
@@ -613,62 +424,60 @@ int main(int argc, char** argv) {
         panel, button, ButtonAnchor::TopLeft, -50, -60, false);
     REQUIRE(custom.valid && custom.rect.x == -50 && custom.rect.y == -60);
 
-    std::ifstream runtimeFile(argv[4], std::ios::binary);
-    REQUIRE(runtimeFile.good());
-    std::ostringstream runtimeStream;
-    runtimeStream << runtimeFile.rdbuf();
-    const auto runtime = runtimeStream.str();
-    REQUIRE(runtime.find(
-        "if (!BootSettings.enabled) {") != std::string::npos);
-    REQUIRE(runtime.find(
-        "RunningSettings.Set(LiveState{BootSettings})")
-        != std::string::npos);
-    REQUIRE(runtime.find(
-        "if (!RegisterSdkButtonListener())")
-        != std::string::npos);
-    REQUIRE(runtime.find("registerChildLayout") != std::string::npos);
-    REQUIRE(runtime.find("registerResource") != std::string::npos);
-    REQUIRE(runtime.find("LoadActiveMpqButtonConfig") != std::string::npos);
-    REQUIRE(runtime.find(
-        "if (IsMissingFilesystemEntryError(fileError)) continue;")
-        != std::string::npos);
-    REQUIRE(runtime.find(
-        "data/global/ui/layouts/ruffneckk-remote-stash/button.toml")
-        != std::string::npos);
-    REQUIRE(runtime.find("BuildActiveModMpqRoots") != std::string::npos);
-    REQUIRE(runtime.find("ParseMpqButtonConfig") != std::string::npos);
-    REQUIRE(runtime.find("ActiveMpqRoot / path") != std::string::npos);
-    REQUIRE(runtime.find("HookConfigurePlayerInventory") != std::string::npos);
-    REQUIRE(runtime.find("ruffneckk-remote-stash/inventory-button")
-        != std::string::npos);
-    REQUIRE(runtime.find("\"remote_stash\"") != std::string::npos);
-    REQUIRE(runtime.find("\"ruffneckk_remote_stash_button\"")
-        != std::string::npos);
-    REQUIRE(runtime.find("FindNamedWidget(panel, \"gold_button\")")
-        != std::string::npos);
-    REQUIRE(runtime.find("D2RL::GetBuildName(context)")
-        != std::string::npos);
-    REQUIRE(runtime.find("validating the complete native fingerprint")
-        != std::string::npos);
-    REQUIRE(runtime.find("strcmp(runtimeBuild") == std::string::npos);
-    REQUIRE(runtime.find("only D2R builds") == std::string::npos);
-    REQUIRE(runtime.find("92777") == std::string::npos);
-    REQUIRE(runtime.find("93847") == std::string::npos);
-    REQUIRE(runtime.find("ShouldBypassRemoteStashProximity")
-        != std::string::npos);
-    REQUIRE(runtime.find("ShouldSuppressRemoteStashTransition")
-        != std::string::npos);
-    REQUIRE(runtime.find("RemoteClientCubeInterferenceBeforeOpen")
-        != std::string::npos);
-    REQUIRE(runtime.find("HoradricCubeLayout") != std::string::npos);
-    REQUIRE(runtime.find("HoradricCubePanel") != std::string::npos);
-    REQUIRE(runtime.find("FindChildWidget(bankPanel, \"convert\")")
-        != std::string::npos);
-    REQUIRE(runtime.find("OriginalStashInterfaceTransition(2, true)")
-        != std::string::npos);
-    REQUIRE(runtime.find("CubeReplacementCloseDeadline")
-        == std::string::npos);
-    REQUIRE(runtime.find("CubeReplacementInventoryCloseObserved")
-        == std::string::npos);
+    // The full rule: beside the gold when it fits, a free corner when it does not, and custom is exact
+    ButtonConfig look{};
+    look.width = 176;
+    look.height = 112;
+    auto resolved = ResolveButtonPlacement(look, panel, grid, goldButton, goldAmount);
+    REQUIRE(resolved.valid && resolved.rect.x == grid.x);
+    const WidgetRect tightPanel{0, 0, 1000, 1400};
+    resolved = ResolveButtonPlacement(look, tightPanel, {100, 200, 700, 1100}, {780, 1310, 80, 80}, {860, 1310, 120, 80});
+    REQUIRE(resolved.valid && Contains(tightPanel, resolved.rect));
+    REQUIRE(!Intersects(resolved.rect, {100, 200, 700, 1100}));
+    // A mod's button already sits beside the gold: take the next free place in that row, never on top of it
+    const WidgetRect widePanel{0, 0, 1162, 1853}, wideGrid{92, 896, 980, 784};
+    const WidgetRect coin{250, 1712, 60, 60}, amount{310, 1712, 270, 60};
+    const WidgetRect others[]{{110, 1700, 90, 90}, {980, 1700, 90, 90}};
+    const ButtonConfig small{};
+    resolved = ResolveButtonPlacement(small, widePanel, wideGrid, coin, amount, others);
+    REQUIRE(resolved.valid && resolved.rect.x >= 580 && Right(resolved.rect) <= 980);
+    REQUIRE(resolved.rect.y == ResolveButtonPlacement(small, widePanel, wideGrid, coin, amount).rect.y);
+    for (const auto& other : others) REQUIRE(!Intersects(resolved.rect, other));
+    look.placement = ButtonPlacement::Custom;
+    look.anchor = ButtonAnchor::TopLeft;
+    look.offsetX = -5;
+    resolved = ResolveButtonPlacement(look, panel, grid, goldButton, goldAmount);
+    REQUIRE(resolved.valid && resolved.rect.x == -5 && resolved.rect.y == 0);
+
+    // Gold: command 0x27 stores a withdrawal as amount - 1 and a deposit as its complement
+    REQUIRE(!gold::Decode(0).deposit && gold::Decode(0).amount == 1);
+    REQUIRE(gold::Decode(~4999U).deposit && gold::Decode(~4999U).amount == 5000);
+    REQUIRE(gold::Decode(0x7FFFFFFFU).amount == 0 && gold::Decode(0x80000000U).amount == 0);
+    const gold::Balance purse{5000, 700};
+    auto moved = gold::Resolve(purse, purse, {true, 5000}, 10000, 5700);
+    REQUIRE(moved.valid && moved.after.carried == 0 && moved.after.bank == 5700);
+    moved = gold::Resolve(purse, purse, {false, 700}, 5700, 0);
+    REQUIRE(moved.valid && moved.after.carried == 5700 && moved.after.bank == 0);
+    REQUIRE(!gold::Resolve(purse, purse, {true, 5001}, 10000, 99999).valid);   // more than carried
+    REQUIRE(!gold::Resolve(purse, purse, {false, 701}, 99999, 99999).valid);   // more than stored
+    REQUIRE(!gold::Resolve(purse, purse, {true, 5000}, 10000, 5699).valid);    // stash limit
+    REQUIRE(!gold::Resolve(purse, purse, {false, 700}, 5699, 99999).valid);    // carried limit
+    REQUIRE(!gold::Resolve(purse, {4999, 700}, {true, 1}, 99999, 99999).valid);  // stale client amounts
+    REQUIRE(!gold::Resolve(purse, {5000, 701}, {true, 1}, 99999, 99999).valid);
+    REQUIRE(!gold::Resolve(purse, purse, {true, 0}, 99999, 99999).valid);
+    const gold::Balance huge{2147483000, 2147483000};
+    REQUIRE(!gold::Resolve(huge, huge, {true, 1000}, 0xFFFFFFFFU, 0xFFFFFFFFU).valid);  // no overflow
+
+    // The settings page knows every key it shows, and a live edit reaches the parser
+    REQUIRE(LivePage::Known("controller_enabled") && !LivePage::RestartRequired("controller_enabled"));
+    REQUIRE(LivePage::RestartRequired("hotkey"));
+    const auto schema = LivePage::Schema();
+    for (std::size_t at = schema.find("key = \""); at != std::string::npos; at = schema.find("key = \"", at + 1)) {
+        const auto name = schema.substr(at + 7, schema.find('"', at + 7) - at - 7);
+        REQUIRE(LivePage::Known(name) && !LivePage::Value(HotkeyConfig{}, name).empty());
+    }
+    HotkeyConfig live{};
+    REQUIRE(ParseConfig(RuffnecKk::LiveSettings::Edit(configStream.str(), "controller_enabled", "false"), live, error));
+    REQUIRE(!live.controllerEnabled && live.hotkeyEnabled);
     return 0;
 }

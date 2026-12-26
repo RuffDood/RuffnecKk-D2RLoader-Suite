@@ -51,18 +51,17 @@ bool __cdecl Write(const D2RL::PluginContext*, const char* text) noexcept { if (
 std::string Get(const char* key) { char out[4096]{}; Check(client.get && client.get(key,out,sizeof(out),client.user), "production getter failed"); return out; }
 bool Set(std::string_view key,const char* value) { const std::string name(key); char error[512]{}; const bool ok = client.set && client.set(name.c_str(),value,error,sizeof(error),client.user); if(!ok) std::cerr << "Rejected " << name << ": " << error << "\n"; return ok; }
 std::string Bytes(const std::filesystem::path& p) { return RuffnecKk::LiveSettings::ReadFile(p); }
-void Run(const wchar_t* dllPath, bool remote) {
+void Run(const wchar_t* dllPath) {
     const auto module = LoadLibraryW(dllPath); Check(module != nullptr, "cannot map candidate DLL");
     using LoadFn = bool(__cdecl*)(const D2RL::PluginContext*) noexcept;
     using UnloadFn = void(__cdecl*)() noexcept;
     const auto load = reinterpret_cast<LoadFn>(GetProcAddress(module,"D2RLoaderLoadPlugin"));
     const auto unload = reinterpret_cast<UnloadFn>(GetProcAddress(module,"D2RLoaderUnloadPlugin"));
     Check(load && unload, "candidate exports missing");
-    const auto root = std::filesystem::current_path() / (remote ? "remote-live-fixture" : "bulk-live-fixture");
+    const auto root = std::filesystem::current_path() / "bulk-live-fixture";
     std::filesystem::create_directories(root);
-    const auto config = root / (remote ? "ruffneckk-remote-stash.toml" : "BulkSkillPointAllocation.toml");
-    document = remote ? "# player\r\nenabled = false\r\nhotkey_enabled = false\r\nhotkey = \"SHIFT+R\"\r\n[button]\r\nwidth = 128 # keep\r\n"
-        : "# player\r\nenabled = false\r\nskillPointsPerCtrlClick = 5 # keep\r\nconfirmShiftAllocation = false\r\n[refund]\r\nbatch_points = 5\r\n";
+    const auto config = root / "BulkSkillPointAllocation.toml";
+    document = "# player\r\nenabled = false\r\nskillPointsPerCtrlClick = 5 # keep\r\nconfirmShiftAllocation = false\r\n[refund]\r\nbatch_points = 5\r\n";
     { std::ofstream f(config,std::ios::binary); f << document; }
     const auto path = config.wstring();
     D2RL::PluginApi api{}; api.apiSize = sizeof(api); api.queryService = Query; api.readConfig = Read; api.writeConfig = Write;
@@ -73,44 +72,27 @@ void Run(const wchar_t* dllPath, bool remote) {
     Check(!client.set && afterLoad.callback, "late provider not deferred"); deferred = false;
     afterLoad.callback(&context,nullptr,afterLoad.userData); Check(client.set && client.get, "deferred page not registered");
     Check(schema.find("restart = true") != schema.npos, "master restart notice missing");
-    if (remote) {
-        for (const auto* key : {"button.sprite_file", "button.lowend_sprite_file", "button.normal_frame", "button.pressed_frame", "button.disabled_frame", "button.hovered_frame"})
-            Check(schema.find(std::string("key = \"")+key+"\"\nrestart = true")!=schema.npos,"cached sprite preference lacks restart flag");
-        Check(schema.find("geometry updates when Inventory opens")!=schema.npos,"geometry lifecycle notice missing");
-    }
     const auto countBefore = notifications;
-    const char* batch = remote ? "button.width" : "skillPointsPerCtrlClick";
-    Check(Set(batch,remote ? "160" : "7"),"live scalar edit refused");
-    Check(Get(batch) == (remote ? "160" : "7"),"running getter did not change");
-    auto saved = remote ? document : Bytes(config);
+    const char* batch = "skillPointsPerCtrlClick";
+    Check(Set(batch,"7"),"live scalar edit refused");
+    Check(Get(batch) == ("7"),"running getter did not change");
+    auto saved = Bytes(config);
     Check(saved.find("# player\r\n") == 0 && saved.find(" # keep\r\n") != saved.npos,"comments or CRLF lost");
-    if (remote) {
-        document = RuffnecKk::LiveSettings::Edit(document,"button.height","112");
-        Check(Set("diagnostics.enabled","true"),"diagnostics edit refused");
-        Check(Get("button.height")=="80","unrelated manual edit was silently applied");
-        Check(document.find("height = 112")!=document.npos,"unrelated saved edit was lost");
-    } else {
-        const auto external = RuffnecKk::LiveSettings::Edit(Bytes(config),"refund.batch_points","25");
-        { std::ofstream f(config,std::ios::binary); f << external; }
-        Check(Set("diagnostics","true"),"diagnostics edit refused");
-        Check(Get("refund.batch_points")=="5","unrelated saved refund batch was silently applied");
-        Check(Bytes(config).find("batch_points = 25")!=std::string::npos,"unrelated saved value lost");
-    }
+    const auto external = RuffnecKk::LiveSettings::Edit(Bytes(config),"refund.batch_points","25");
+    { std::ofstream f(config,std::ios::binary); f << external; }
+    Check(Set("diagnostics","true"),"diagnostics edit refused");
+    Check(Get("refund.batch_points")=="5","unrelated saved refund batch was silently applied");
+    Check(Bytes(config).find("batch_points = 25")!=std::string::npos,"unrelated saved value lost");
     for (const auto* bad : {"0","999999999999","oops","3\nenabled=true","3 # injected"}) {
         const auto before = Get(batch); Check(!Set(batch,bad),"invalid edit accepted"); Check(Get(batch)==before,"invalid edit changed running settings");
     }
-    if (remote) {
-        saveAllowed = false; Check(!Set(batch,"192"),"failed SDK save accepted"); Check(Get(batch)=="160","failed SDK save changed state"); saveAllowed=true;
-        Check(Set("hotkey","\"CTRL+F4\""),"hotkey edit rejected"); Check(Get("hotkey")=="\"CTRL+F4\"","hotkey getter stale");
-    } else {
-        const auto held = CreateFileW(config.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
-        Check(held!=INVALID_HANDLE_VALUE,"cannot lock fixture for failure case"); Check(!Set(batch,"9"),"locked-file save accepted"); CloseHandle(held);
-        Check(Get(batch)=="7","failed atomic save changed state");
-        Check(!Set("refund.single_removal","\"Ctrl+RightClick\""),"duplicate controls accepted");
-        Check(Set("refund.batch_points","9"),"refund batch refused"); Check(Get("refund.batch_points")=="9","refund batch stale");
-        Check(Set("confirmShiftAllocation","true"),"confirmation edit refused"); Check(Get("confirmShiftAllocation")=="true","confirmation getter stale");
-    }
-    for (unsigned i=0;i<50;++i) Check(Set("diagnostics" + std::string(remote ? ".enabled" : ""),"false"),"repeated edit failed");
+    const auto held = CreateFileW(config.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+    Check(held!=INVALID_HANDLE_VALUE,"cannot lock fixture for failure case"); Check(!Set(batch,"9"),"locked-file save accepted"); CloseHandle(held);
+    Check(Get(batch)=="7","failed atomic save changed state");
+    Check(!Set("refund.single_removal","\"Ctrl+RightClick\""),"duplicate controls accepted");
+    Check(Set("refund.batch_points","9"),"refund batch refused"); Check(Get("refund.batch_points")=="9","refund batch stale");
+    Check(Set("confirmShiftAllocation","true"),"confirmation edit refused"); Check(Get("confirmShiftAllocation")=="true","confirmation getter stale");
+    for (unsigned i=0;i<50;++i) Check(Set("diagnostics","false"),"repeated edit failed");
     unsigned fields{};
     for(std::size_t at=0;(at=schema.find("key = \"",at))!=schema.npos;) {
         at+=7; const auto end=schema.find('"',at); Check(end!=schema.npos,"malformed schema key");
@@ -118,7 +100,7 @@ void Run(const wchar_t* dllPath, bool remote) {
         Check(Set(key,value.c_str()),"schema field rejected its own running value");
         Check(Get(key.c_str())==value,"schema round-trip changed value"); ++fields; at=end+1;
     }
-    Check(fields==(remote?18U:8U),"settings schema lost a field");
+    Check(fields==8U,"settings schema lost a field");
     Check(Set("enabled","true"),"master preference refused"); Check(Get("enabled")=="true","saved master preference stale");
     Check(notifications==countBefore,"hub-originated setter requested redundant refresh");
     unload(); Check(!client.set,"page not unregistered on unload"); FreeLibrary(module);
@@ -126,8 +108,8 @@ void Run(const wchar_t* dllPath, bool remote) {
 }
 }
 int wmain(int argc,wchar_t** argv) {
-    try { Check(argc==3,"expected both DLL paths"); Run(argv[1],true); Run(argv[2],false);
-        Check(registrations==2 && releases>=2,"provider lease lifecycle mismatch");
+    try { Check(argc==2,"expected the DLL path"); Run(argv[1]);
+        Check(registrations==1 && releases>=1,"provider lease lifecycle mismatch");
         std::cout << checks << " production settings callback checks passed\n"; return 0;
     } catch(const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }
