@@ -16,7 +16,7 @@ from pathlib import Path
 HUB = "https://d2rloader.net/api/v1/hub/plugins/"
 OWNER_ID = "ElipYDLpvrpu6PUBRUj2SUYWAn2JZ3rh"  # RuffnecKk on the Hub
 TAG = re.compile(r"([a-z0-9]+(?:-[a-z0-9]+)*)-v(\d+(?:\.\d+){1,3}(?:[+-][0-9A-Za-z.]+)?)")
-DLL = re.compile(r"plugins/d2rl-[a-z0-9-]+\.dll")
+DLL = re.compile(r"plugins/[^/\\]+\.dll")
 ALLOWED = re.compile(
     r"(plugins|config)/[^/\\]+\.(dll|mpq|toml|json)"
     r"|plugins/RuffnecKkMapSenseMapgen\.exe"
@@ -57,7 +57,7 @@ def check_package(path, version):
                 raise CheckError(f"These files do not belong in the ZIP: {', '.join(unexpected)}")
             dlls = [name for name in names if DLL.fullmatch(name)]
             if len(dlls) != 1:
-                raise CheckError("The ZIP needs exactly one plugins/d2rl-*.dll file.")
+                raise CheckError("The ZIP needs exactly one DLL in plugins/.")
             # PluginInfo stores the version as text, so an old DLL does not contain the new version.
             if version.encode() + b"\0" not in package.read(dlls[0]):
                 raise CheckError(f"{dlls[0]} is not version {version}.")
