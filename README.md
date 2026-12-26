@@ -111,6 +111,8 @@ ctest --preset windows-release
 
 CTest runs offline checks. In-game compatibility is tracked per plugin release.
 
+To publish a plugin version on the Hub, see [RELEASING.md](RELEASING.md).
+
 ## Changing or removing features
 
 - Disable a plugin with its master `enabled = false` setting, or remove its

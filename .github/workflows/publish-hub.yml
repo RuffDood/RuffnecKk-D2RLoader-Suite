@@ -1,0 +1,68 @@
+name: Upload a plugin to the D2RLoader Hub
+
+# Publishing a GitHub release named <hub-name>-v<version> uploads its ZIP. See RELEASING.md.
+on:
+  release:
+    types: [released]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag of a published release, for example remote-stash-v3.0.0'
+        required: true
+        type: string
+      upload:
+        description: 'Upload to the Hub. Leave off to only check the release.'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hub-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  publish:
+    # Suite-wide releases such as v1.4.2 are not Hub uploads.
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.release.tag_name, '-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir release
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft | grep -qx false
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json body --jq .body > changelog.md
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern '*.zip' --dir release
+
+      - name: Check the package and the Hub listing
+        id: check
+        run: python3 scripts/check_hub_release.py --tag "$TAG" --package release --changelog changelog.md --details details.json --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload to the Hub
+        if: github.event_name == 'release' || inputs.upload
+        env:
+          D2RLOADER_TOKEN: ${{ secrets.D2RLOADER_TOKEN }}
+          PLUGIN_ID: ${{ steps.check.outputs.plugin_id }}
+          PACKAGE: ${{ steps.check.outputs.package }}
+        run: |
+          set -euo pipefail
+          : "${D2RLOADER_TOKEN:?Add the D2RLOADER_TOKEN repository secret first. See RELEASING.md.}"
+          # consent=1 agrees to the Hub's VirusTotal scan. No retry: a repeat could add the version twice.
+          curl --fail-with-body --silent --show-error --connect-timeout 15 --max-time 300 \
+            --request POST "https://d2rloader.net/api/v1/hub/plugins/$PLUGIN_ID/releases?consent=1" \
+            --header "Authorization: Bearer $D2RLOADER_TOKEN" \
+            --form "details=<details.json" \
+            --form "file=@$PACKAGE;type=application/zip"
