@@ -24,7 +24,7 @@ D2RLoader creates `ruffneckk-expanded-critical-strike.toml` on the first start. 
 - With `critical_affects_self_damage = false`, a player who is almost dead can pay a little less life than the exact rule, and a critical hit on
   a target with flat damage reduction can cost a little more.
 - A mod that replaces one of these skills may not benefit. In pd2rX, Impale is a passive, so its switch does nothing.
-- In a TCP/IP game the host calculates damage, so the host needs the plugin. TCP/IP is not tested yet.
+- In a TCP/IP game the host calculates damage, so the host needs the plugin.
 
 `ecs-trace on` in the console logs every roll of the three skills to the plugin log. `ecs-trace off` stops it.
 
