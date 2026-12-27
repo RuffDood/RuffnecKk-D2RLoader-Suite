@@ -1050,7 +1050,10 @@ auto HasDropMarkersPopups() noexcept -> bool {
     return !Popups.empty();
 }
 
-void DrawDropMarkersPopups(float displayWidth, float displayHeight) noexcept {
+void DrawDropMarkersPopups(
+        float displayWidth,
+        float displayHeight,
+        ImFont* (*selectFont)(const char* text) noexcept) noexcept {
     try {
         struct Line final {
             std::string text;
@@ -1079,14 +1082,14 @@ void DrawDropMarkersPopups(float displayWidth, float displayHeight) noexcept {
         if (lines.empty() || displayWidth <= 0.0F || displayHeight <= 0.0F) {
             return;
         }
-        auto* font = GetD3D12ImGuiLocalizedFont();
-        if (font == nullptr) font = ImGui::GetFont();
         auto* const draw = ImGui::GetForegroundDrawList();
-        if (font == nullptr || draw == nullptr) return;
+        if (selectFont == nullptr || draw == nullptr) return;
         const auto textHeight = DropPopupTextHeight(displayHeight);
         const auto shadowOffset = (std::max)(1.0F, textHeight * 0.08F);
         for (std::size_t index = 0; index < lines.size(); ++index) {
             const auto& line = lines[index];
+            auto* const font = selectFont(line.text.c_str());
+            if (font == nullptr) continue;
             const auto size = font->CalcTextSizeA(
                 textHeight, FLT_MAX, 0.0F, line.text.c_str());
             const ImVec2 position{

@@ -141,6 +141,40 @@ void CheckRealFonts(const LocalizedFontSources& sources) {
         }
     }
 
+    // The lead font (Exocet in the game) draws the Western menu, the system font
+    // fills its gaps, and the CJK menus ignore it.
+    if (!sources[2].empty()) {
+        LocalizedFontRangeStorage storage;
+        ImFontAtlas atlas;
+        LocalizedFontSources leadOnly{};
+        leadOnly[0] = sources[2];
+        auto* led = AddMapSenseLocalizedFont(atlas, storage, sources, P::Western,
+            20.0F, true, sources[2]);
+        auto* lead = AddMapSenseLocalizedFont(atlas, storage, leadOnly, P::Western,
+            18.0F, true);
+        auto* plain = AddMapSenseLocalizedFont(atlas, storage, sources, P::Western,
+            20.0F, true);
+        auto* korean = AddMapSenseLocalizedFont(atlas, storage, sources, P::Korean,
+            20.0F, true, sources[2]);
+        CHECK(led != nullptr && lead != nullptr && plain != nullptr
+            && korean != nullptr);
+        CHECK(atlas.Build());
+        for (const auto letter : {'A', 'g', '8'}) {
+            const auto advance = led->FindGlyphNoFallback(letter)->AdvanceX;
+            CHECK(advance == lead->FindGlyphNoFallback(letter)->AdvanceX);
+            CHECK(advance != plain->FindGlyphNoFallback(letter)->AdvanceX);
+            CHECK(korean->FindGlyphNoFallback(letter)->AdvanceX
+                == plain->FindGlyphNoFallback(letter)->AdvanceX);
+        }
+        std::size_t filled{};
+        for (ImWchar codepoint = 0x0100; codepoint <= 0x052F; ++codepoint) {
+            if (plain->FindGlyphNoFallback(codepoint) == nullptr) continue;
+            CHECK(led->FindGlyphNoFallback(codepoint) != nullptr);
+            if (lead->FindGlyphNoFallback(codepoint) == nullptr) ++filled;
+        }
+        CHECK(filled > 0U);
+    }
+
     // Simulate graphics first, language later: adding private sets does not
     // replace or mutate the default font's metrics/pointer.
     LocalizedFontRangeStorage lateStorage;

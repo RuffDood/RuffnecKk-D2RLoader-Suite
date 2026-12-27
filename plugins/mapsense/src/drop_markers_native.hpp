@@ -17,6 +17,8 @@
 #include <span>
 #include <vector>
 
+struct ImFont;
+
 namespace RuffnecKk::MapSense {
 
 // Verifies the native surfaces and the chat path, then creates the pump timer.
@@ -55,7 +57,11 @@ void SetDropMarkersActive(bool active) noexcept;
 [[nodiscard]] auto HasDropMarkersPopups() noexcept -> bool;
 // Draws the pop-up lines (#1171) on the foreground draw list: rune-coloured
 // text with a drop shadow, centred, stacking down from ~18% of the height.
-// Also shows chat lines whose chat path is unavailable.
-void DrawDropMarkersPopups(float displayWidth, float displayHeight) noexcept;
+// Also shows chat lines whose chat path is unavailable. `selectFont` gives the
+// font that can draw a line: the map labels' Exocet, or the localized fallback.
+void DrawDropMarkersPopups(
+    float displayWidth,
+    float displayHeight,
+    ImFont* (*selectFont)(const char* text) noexcept) noexcept;
 
 } // namespace RuffnecKk::MapSense

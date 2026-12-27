@@ -62,10 +62,13 @@ struct LocalizedFontRangeStorage {
 }
 
 // Uses caller-owned immutable bytes, retained through atlas destruction.
+// `westernLead` (D2R's Exocet) draws the Western profile's letters when it is
+// given; the system font then fills only the glyphs it lacks.
 // CPU-only and shared by the renderer and the offline font-atlas tests.
 [[nodiscard]] auto AddMapSenseLocalizedFont(
     ImFontAtlas& atlas, LocalizedFontRangeStorage& rangeStorage,
     const LocalizedFontSources& sources,
-    LocalizedFontProfile profile, float pixelSize, bool menuOnly) -> ImFont*;
+    LocalizedFontProfile profile, float pixelSize, bool menuOnly,
+    std::span<const std::uint8_t> westernLead = {}) -> ImFont*;
 
 } // namespace RuffnecKk::MapSense

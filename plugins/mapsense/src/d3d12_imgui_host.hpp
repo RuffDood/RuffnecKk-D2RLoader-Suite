@@ -119,8 +119,10 @@ using D3D12ImGuiDrawOwnedOverlayCallback = void (*)(
 // a frame even while the settings panel is closed.
 using D3D12ImGuiWantsOwnedOverlayCallback = bool (*)(
     void* userData) noexcept;
+// `escape` is true for an Escape that opens the game's own menu, which the
+// expanded settings menu would cover.
 using D3D12ImGuiOwnedOverlayDismissalCallback = void (*)(
-    void* userData) noexcept;
+    bool escape, void* userData) noexcept;
 using D3D12ImGuiLogCallback = void (*)(const char* message) noexcept;
 
 struct D3D12ImGuiHostCallbacks {

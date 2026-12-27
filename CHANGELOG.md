@@ -1,5 +1,14 @@
 # Changelog
 
+## MapSense 2.5.1 - Unreleased
+
+- Fixed: Drop Markers showed a digit before item names that a mod colors, such as "8 Ber Rune dropped" on pd2rX.
+- Drop Markers pop-ups use the game's Exocet font, like the map labels. Names with letters that Exocet lacks keep the menu's font.
+- The MapSense menu uses Exocet too, and is a little wider. Chinese, Japanese and Korean menus keep their font.
+- Fixed: typing in a MapSense text box could still trigger the game's hotkeys and open its panels.
+- Escape also closes the MapSense menu, so it no longer covers the game's Save and Exit button.
+- The map seed picker on the character screen follows the game's language, like the MapSense menu.
+
 ## Progressive Affixes 0.4.0 - Unreleased
 
 - Works on D2RLoader 1.4.2. Stays on SDK 0.5.0

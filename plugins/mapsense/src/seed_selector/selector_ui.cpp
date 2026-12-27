@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <mutex>
+#include <utility>
 #include <vector>
 #include <string>
 #include <string_view>
@@ -166,7 +167,7 @@ constexpr char CurrentSeedPanelLayoutTemplate[] = R"json({
       "fields": { "rect": { "x": 627, "y": -270, "width": 473, "height": 227 }, "filename": "d2rloader\\ruffneckk-mapsense\\currentseedpanel" } },
     { "type": "TextBoxWidget", "name": "CurrentSeedTitle", "fields": {
       "rect": { "x": 645, "y": -260, "width": 440, "height": 42 },
-      "text": "Map Seed", "style": { "fontColor": "$FontColorGoldYellow", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow" } } },
+      "text": "@title@", "style": { "fontColor": "$FontColorGoldYellow", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow" } } },
     { "type": "TextBoxWidget", "name": "CurrentSeedValue", "fields": {
       "rect": { "x": 645, "y": -206, "width": 440, "height": 42 },
       "text": "@seed_text@", "style": { "fontColor": "$FontColorWhite", "pointSize": "$LargeFontSize", "dropShadow": "$DefaultDropShadow", "alignment": { "h": "center", "v": "center" } } } },
@@ -176,15 +177,32 @@ constexpr char CurrentSeedPanelLayoutTemplate[] = R"json({
     { "type": "ButtonWidget", "name": "CopyCurrentSeed", "fields": {
       "rect": { "x": 714, "y": -110, "width": 133, "height": 49 },
       "filename": "d2rloader\\ruffneckk-mapsense\\currentseedpanelbutton", "focusIndicatorFilename": "Controller/HoverImages/ModalButton_Hover",
-      "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "Copy", "pointSize": 24, "textColor": "$FontColorWhite",
+      "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "@copy@", "pointSize": @copy_size@, "textColor": "$FontColorWhite",
       "onClickMessage": "PanelManager:ClosePanel:ruffneckk-mapsense/CopyCurrentSeed" } },
     { "type": "ButtonWidget", "name": "CloseCurrentSeed", "fields": {
       "rect": { "x": 884, "y": -110, "width": 133, "height": 49 },
       "filename": "d2rloader\\ruffneckk-mapsense\\currentseedpanelbutton", "focusIndicatorFilename": "Controller/HoverImages/ModalButton_Hover",
-      "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "Close", "pointSize": 24, "textColor": "$FontColorWhite",
+      "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "@close@", "pointSize": @close_size@, "textColor": "$FontColorWhite",
       "onClickMessage": "PanelManager:ClosePanel:ruffneckk-mapsense/CloseCurrentSeed" } }
   ]
 })json";
+using MapSeedSelector::UiTextId;
+
+auto JsonEscape(std::string_view value) -> std::string;
+
+// The 133-unit buttons wrap a label that is too wide. A letter is about three
+// quarters of the point size wide, a CJK glyph about all of it.
+auto SmallButtonPointSize(std::string_view label, int largest) -> std::string {
+    constexpr int WidthInQuarters = 124 * 4;
+    int quarters{};
+    for (const unsigned char byte : label) {
+        if ((byte & 0xC0U) == 0x80U) continue;
+        quarters += byte >= 0xE0U ? 4 : 3;
+    }
+    return std::to_string(quarters == 0
+        ? largest : std::min(largest, WidthInQuarters / quarters));
+}
+
 auto BuildCurrentSeedPanelLayout(bool hasSeed, std::uint32_t seed)
         -> std::string {
     std::string layout = CurrentSeedPanelLayoutTemplate;
@@ -198,12 +216,19 @@ auto BuildCurrentSeedPanelLayout(bool hasSeed, std::uint32_t seed)
         }
     };
     const std::string seedText = hasSeed
-        ? std::to_string(seed) : "Not captured";
+        ? std::to_string(seed) : JsonEscape(MapSeedSelector::UiText(UiTextId::SeedNotCaptured));
     const std::string status = hasSeed
-        ? ""
-        : "Enter game";
+        ? std::string{}
+        : JsonEscape(MapSeedSelector::UiText(UiTextId::SeedEnterGame));
     replace("@seed_text@", seedText);
     replace("@seed_status@", status);
+    replace("@title@", JsonEscape(MapSeedSelector::UiText(UiTextId::SeedTitle)));
+    replace("@copy_size@", SmallButtonPointSize(
+        MapSeedSelector::UiText(UiTextId::SeedCopy), 24));
+    replace("@close_size@", SmallButtonPointSize(
+        MapSeedSelector::UiText(UiTextId::SeedClose), 24));
+    replace("@copy@", JsonEscape(MapSeedSelector::UiText(UiTextId::SeedCopy)));
+    replace("@close@", JsonEscape(MapSeedSelector::UiText(UiTextId::SeedClose)));
     return layout;
 }
 constexpr char DefaultConfig[] = R"toml(# Map Seed Selector
@@ -300,6 +325,8 @@ std::string LayoutJson{};
 std::string OptionsLayoutJson{};
 std::string AddSeedButtonLayoutJson{};
 std::string AddSeedStatus{};
+// UI thread only.
+bool SelectorLanguageApplied{};
 std::string AddSeedNameText{};
 std::string AddSeedValueText{};
 std::mutex AddSeedInputMutex{};
@@ -818,19 +845,19 @@ auto BuildDeleteSeedDialogLayout(std::string_view seedName) -> std::string {
     "children": [
       { "type": "TextBoxWidget", "name": "Title", "fields": {
         "rect": { "x": 18, "y": 10, "width": 440, "height": 42 },
-        "text": "Delete Saved Seed", "style": { "fontColor": "$FontColorGoldYellow", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow" } } },
+        "text": "@title@", "style": { "fontColor": "$FontColorGoldYellow", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow" } } },
       { "type": "TextBoxWidget", "name": "SeedName", "fields": {
         "rect": { "x": 18, "y": 64, "width": 440, "height": 36 },
         "text": "@seed_name@", "style": { "fontColor": "$FontColorWhite", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow", "alignment": { "h": "center", "v": "center" } } } },
       { "type": "ButtonWidget", "name": "ConfirmDelete", "fields": {
         "rect": { "x": 87, "y": 160, "width": 133, "height": 49 },
         "filename": "d2rloader\\ruffneckk-mapsense\\currentseedpanelbutton", "focusIndicatorFilename": "Controller/HoverImages/ModalButton_Hover",
-        "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "Delete", "pointSize": 22, "textColor": "$FontColorWhite",
+        "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "@delete@", "pointSize": @delete_size@, "textColor": "$FontColorWhite",
         "onClickMessage": "PanelManager:ClosePanel:ruffneckk-mapsense/DeleteSeedConfirm" } },
       { "type": "ButtonWidget", "name": "CancelDelete", "fields": {
         "rect": { "x": 257, "y": 160, "width": 133, "height": 49 },
         "filename": "d2rloader\\ruffneckk-mapsense\\currentseedpanelbutton", "focusIndicatorFilename": "Controller/HoverImages/ModalButton_Hover",
-        "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "Cancel", "pointSize": 22, "textColor": "$FontColorWhite",
+        "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "@cancel@", "pointSize": @cancel_size@, "textColor": "$FontColorWhite",
         "onClickMessage": "PanelManager:ClosePanel:ruffneckk-mapsense/DeleteSeedCancel" } }
     ]
   }]
@@ -856,6 +883,17 @@ auto BuildDeleteSeedDialogLayout(std::string_view seedName) -> std::string {
     };
     replace("@frame_x@", frameX);
     replace("@frame_y@", frameYText);
+    // The typed name goes in last, so text in it is never taken for a slot.
+    replace("@title@",
+        JsonEscape(MapSeedSelector::UiText(UiTextId::SeedDeleteTitle)));
+    replace("@delete_size@", SmallButtonPointSize(
+        MapSeedSelector::UiText(UiTextId::SeedDelete), 22));
+    replace("@cancel_size@", SmallButtonPointSize(
+        MapSeedSelector::UiText(UiTextId::SeedCancel), 22));
+    replace("@delete@",
+        JsonEscape(MapSeedSelector::UiText(UiTextId::SeedDelete)));
+    replace("@cancel@",
+        JsonEscape(MapSeedSelector::UiText(UiTextId::SeedCancel)));
     const std::string escapedName = JsonEscape(seedName);
     replace("@seed_name@", escapedName);
     return layout;
@@ -872,8 +910,10 @@ auto BuildAddSeedDialogLayout(std::size_t slot, std::string_view name,
     const bool seedEmpty = seedValue.empty();
     if (nameFocused) nameValue += '|';
     else seedValue += '|';
-    if (nameEmpty && !nameFocused) nameValue = "Enter a name";
-    if (seedEmpty && nameFocused) seedValue = "Enter a seed";
+    if (nameEmpty && !nameFocused) nameValue =
+        MapSeedSelector::UiText(UiTextId::SeedNameHint);
+    if (seedEmpty && nameFocused) seedValue =
+        MapSeedSelector::UiText(UiTextId::SeedValueHint);
 
     std::string layout = R"json({
   "type": "Panel",
@@ -885,18 +925,18 @@ auto BuildAddSeedDialogLayout(std::size_t slot, std::string_view name,
     "children": [
       { "type": "TextBoxWidget", "name": "Title", "fields": {
         "rect": { "x": 78, "y": 52, "width": 1076, "height": 68 },
-        "text": "Add Map Seed", "style": "$StyleSettingsTitle" } },
+        "text": "@title@", "style": "$StyleSettingsTitle" } },
       { "type": "ButtonWidget", "name": "AddSeedHelp", "fields": {
         "rect": { "x": 1102, "y": 58, "width": 56, "height": 56 },
         "filename": "d2rloader\\ruffneckk-mapsense\\questionbutton",
         "normalFrame": 0, "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3,
         "sound": "cursor_button_click_hd",
-        "tooltipString": "Show the last map seed used and copy it.",
+        "tooltipString": "@help@",
         "tooltipStyle": "$StyHlpTt",
         "onClickMessage": "PanelManager:ClosePanel:ruffneckk-mapsense/ShowAddSeedHelp" } },
       { "type": "TextBoxWidget", "name": "NameLabel", "fields": {
         "rect": { "x": 277, "y": 135, "width": 700, "height": 30 },
-        "text": "Name", "style": { "fontColor": "$FontColorGoldYellow", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow", "alignment": { "h": "center", "v": "center" } } } },
+        "text": "@name_label@", "style": { "fontColor": "$FontColorGoldYellow", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow", "alignment": { "h": "center", "v": "center" } } } },
       { "type": "TextBoxWidget", "name": "SeedNameDisplay", "fields": {
         "rect": { "x": 277, "y": 170, "width": 700, "height": 52 },
         "text": "@name_text@", "style": { "fontColor": "@name_color@", "pointSize": "$SmallFontSize", "dropShadow": "$DefaultDropShadow", "alignment": { "h": "center", "v": "center" } } } },
@@ -906,7 +946,7 @@ auto BuildAddSeedDialogLayout(std::size_t slot, std::string_view name,
         "onClickMessage": "PanelManager:ClosePanel:ruffneckk-mapsense/FocusSeedName" } },
       { "type": "TextBoxWidget", "name": "SeedValueLabel", "fields": {
         "rect": { "x": 277, "y": 236, "width": 700, "height": 30 },
-        "text": "Seed (Decimal or 0x Hexadecimal)", "style": { "fontColor": "$FontColorGoldYellow", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow", "alignment": { "h": "center", "v": "center" } } } },
+        "text": "@seed_label@", "style": { "fontColor": "$FontColorGoldYellow", "pointSize": "$MediumFontSize", "dropShadow": "$DefaultDropShadow", "alignment": { "h": "center", "v": "center" } } } },
       { "type": "TextBoxWidget", "name": "SeedValueDisplay", "fields": {
         "rect": { "x": 277, "y": 271, "width": 700, "height": 52 },
         "text": "@seed_text@", "style": { "fontColor": "@seed_color@", "pointSize": "$SmallFontSize", "dropShadow": "$DefaultDropShadow", "alignment": { "h": "center", "v": "center" } } } },
@@ -920,12 +960,12 @@ auto BuildAddSeedDialogLayout(std::size_t slot, std::string_view name,
       { "type": "ButtonWidget", "name": "AddSeedConfirm", "fields": {
         "rect": { "x": 342, "y": 350, "width": 265, "height": 70 },
         "filename": "d2rloader\\ruffneckk-mapsense\\modalbutton", "focusIndicatorFilename": "Controller/HoverImages/ModalButton_Hover",
-        "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "Add Seed", "pointSize": "$MediumFontSize", "textColor": "$FontColorWhite",
+        "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "@add@", "pointSize": "$MediumFontSize", "textColor": "$FontColorWhite",
         "onClickMessage": "PanelManager:ClosePanel:ruffneckk-mapsense/CommitAddSeed" } },
       { "type": "ButtonWidget", "name": "AddSeedCancel", "fields": {
         "rect": { "x": 647, "y": 350, "width": 265, "height": 70 },
         "filename": "d2rloader\\ruffneckk-mapsense\\modalbutton", "focusIndicatorFilename": "Controller/HoverImages/ModalButton_Hover",
-        "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "Cancel", "pointSize": "$MediumFontSize", "textColor": "$FontColorWhite",
+        "pressedFrame": 1, "disabledFrame": 2, "hoveredFrame": 3, "textString": "@cancel@", "pointSize": "$MediumFontSize", "textColor": "$FontColorWhite",
         "onClickMessage": "PanelManager:ClosePanel:ruffneckk-mapsense/CancelAddSeed" } }
     ]
   }]
@@ -939,6 +979,16 @@ auto BuildAddSeedDialogLayout(std::size_t slot, std::string_view name,
             position += value.size();
         }
     };
+    const std::array labels{
+        std::pair{"@title@", UiTextId::SeedAddTitle},
+        std::pair{"@help@", UiTextId::SeedHelpTooltip},
+        std::pair{"@name_label@", UiTextId::SeedName},
+        std::pair{"@seed_label@", UiTextId::SeedValueLabel},
+        std::pair{"@add@", UiTextId::SeedAdd},
+        std::pair{"@cancel@", UiTextId::SeedCancel},
+    };
+    for (const auto& [token, id] : labels)
+        replace(token, JsonEscape(MapSeedSelector::UiText(id)));
     replace("@panel_name@", JsonEscape(qualifiedName));
     replace("@name_text@", JsonEscape(nameValue));
     replace("@seed_text@", JsonEscape(seedValue));
@@ -2093,14 +2143,12 @@ void __cdecl AddSeedActionOnUi(const D2RL::PluginContext* context,
         }
         const std::string name = WideToUtf8(wideName);
         const std::string seed = WideToUtf8(wideSeed);
-        std::string message;
-        const bool added = MapSeedSelector::AddSeedEntry(name, seed, message);
+        UiTextId status{};
+        const bool added = MapSeedSelector::AddSeedEntry(name, seed, status);
         if (added) {
             if (!RefreshSelectorLayouts(context)) {
-                message = "Seed saved, but the dropdown could not refresh. Restart D2RLoader to see it.";
                 context->LogWarn("MapSeedSelector: seed was saved to TOML, but the selector layout refresh failed.");
             } else {
-                message = "Seed added and selected.";
                 D2RL::LogInfo(context,
                     "MapSeedSelector: added a seed and refreshed the dropdown immediately.");
                 CacheSeedDropdownScreenRect(context);
@@ -2115,14 +2163,34 @@ void __cdecl AddSeedActionOnUi(const D2RL::PluginContext* context,
             AddSeedFocusedField.store(0, std::memory_order_release);
             CloseAddSeedDialog(context);
         } else {
-            context->LogWarn(message.c_str());
-            AddSeedStatus = message;
+            D2RL::LogWarnF(context, "MapSeedSelector: seed not added: %s",
+                MapSeedSelector::UiText(status,
+                    RuffnecKk::MapSense::UiLanguage::English));
+            AddSeedStatus = MapSeedSelector::UiText(status);
             (void)RefreshAddSeedDialog(context);
         }
     }
     AddSeedActionPending.store(false, std::memory_order_release);
     const int pending = PendingAddSeedAction.load(std::memory_order_acquire);
     if (pending >= 0) ScheduleAddSeedAction(pending);
+}
+
+// The "Map Seed" title and the "Off" row are built at plugin load, before D2R's
+// language tables answer. Rebuild them once the language is known; the dialogs
+// are rebuilt each time they open.
+void ApplySelectorLanguage(const D2RL::PluginContext* context) noexcept {
+    if (SelectorLanguageApplied
+            || !RuffnecKk::MapSense::RefreshUiLanguage(context)) {
+        return;
+    }
+    SelectorLanguageApplied = true;
+    if (RuffnecKk::MapSense::CurrentUiLanguage()
+            == RuffnecKk::MapSense::UiLanguage::English) {
+        return;
+    }
+    if (!RefreshSelectorLayouts(context)) {
+        context->LogWarn("MapSeedSelector: the seed picker could not switch to the game's language; its title stays in English.");
+    }
 }
 
 void __cdecl ApplyPanelState(const D2RL::PluginContext* context,
@@ -2141,6 +2209,7 @@ void __cdecl ApplyPanelState(const D2RL::PluginContext* context,
             && !FallbackArtworkReady.load(std::memory_order_acquire)) {
         return;
     }
+    if (shouldOpen) ApplySelectorLanguage(context);
     D2RL::Panels::PanelInfo info{
         .structSize = D2RL::Panels::PanelInfoSize,
     };
@@ -3629,6 +3698,7 @@ auto MapSeedSelector::StartPicker(
         return true;
     }
     Context = context;
+    SelectorLanguageApplied = false;
     NativeDropdownAvailable = false;
     if (!QueryServices(context)) {
         context->LogWarn("MapSeedSelector: required D2RLoader services are unavailable; the picker is disabled.");

@@ -6313,6 +6313,8 @@ void CheckDropMarkers() {
     }
     for (std::size_t language = 0; language < UiLanguageCount; ++language) {
         const auto locale = static_cast<UiLanguage>(language);
+        CHECK(std::string_view(UiText(UiTextId::SeedValueLine, locale))
+                  .find("{seed}") != std::string_view::npos);
         CHECK(std::string_view(UiText(UiTextId::DropPillar, locale)).size() > 0U);
         CHECK(std::string_view(UiText(UiTextId::DropPillarTooltip, locale)).size() > 0U);
         CHECK(std::string_view(
@@ -6345,6 +6347,9 @@ void CheckDropMarkers() {
     // pd2rX's Ber rune in English and German, a unique's icon, and plain names.
     using DropMarkersDetail::PlainItemName;
     CHECK(PlainItemName("\n       \xC3\xBF" "c8\xEE\xA4\x8D\xEE\xA4\xB3 Ber Rune       \n") == "Ber Rune");
+    // The same name as D2R's string service returns it: the colour code is U+E07E and "8".
+    CHECK(PlainItemName("\n       \xEE\x81\xBE" "8\xEE\xA4\x8D\xEE\xA4\xB3 Ber Rune       \n") == "Ber Rune");
+    CHECK(PlainItemName("\xEE\x81\xBE" "3\xEE\xA4\x8D\xEE\x81\xBE" "0 Sapphire") == "Sapphire");
     CHECK(PlainItemName("[fs]\n       \xEE\xA4\x8D\xEE\xA4\xB3 Ber-Rune       \n") == "Ber-Rune");
     CHECK(PlainItemName("\xC3\xBF" "c3\xEE\xA4\x8D\xEE\xA4\x86\xC3\xBF" "c0 Sapphire") == "Sapphire");
     CHECK(PlainItemName("\xEF\xA3\xBF Khalim's Flail") == "Khalim's Flail");
