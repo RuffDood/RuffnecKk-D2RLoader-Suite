@@ -61,3 +61,5 @@ Version 2.2.8 admits the exact Reimagined 3.1.1 Bundle 16 Maps provider while re
 Version 2.4.1 draws the labels of maps that have no automap cells, asks the map helper once more when a label request times out, stops calling the arrival spot of an endgame map a waypoint, and drops colour codes from boss names.
 
 Version 2.4.0 adds Drop Markers: a chat line, a pop-up and a light beam for the runes, misc items, uniques and set items you choose. Turn on Enable Drop Markers in the menu, or set `[drops] enabled = true`; it is off by default. A settings file from an earlier pd2rX build (schema 22) keeps it on. This version also works beside PD2R's loot filter on D2RLoader 1.4.2.
+
+Version 2.5.0 draws through D2RLoader instead of its own DirectX 12 hooks, and reads units, stats, items, quests, tables, automap positions, open panels and the seed dropdown art through D2RLoader services. It looks up 65 places in the game's code instead of 129. It no longer looks for Floating Damage at startup, and the draw interface that other plugins could use is gone. MapSense and Floating Damage 2.0 each draw for themselves, so they work together or alone, under any file name.

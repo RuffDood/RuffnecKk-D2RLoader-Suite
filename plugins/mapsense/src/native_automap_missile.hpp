@@ -13,33 +13,14 @@ struct PluginContext;
 
 namespace RuffnecKk::MapSense {
 
-inline constexpr std::uint32_t NativeMissileUnitType = 3U;
-inline constexpr std::size_t NativeClientUnitHashBucketCount = 128U;
-inline constexpr std::size_t NativeClientUnitHashTypeStride =
-    NativeClientUnitHashBucketCount * sizeof(void*);
-inline constexpr std::size_t NativeClientUnitHashTypeCount = 6U;
-inline constexpr std::size_t NativeServerUnitHashTableOffsetFromClient =
-    NativeClientUnitHashTypeCount * NativeClientUnitHashTypeStride;
+struct AutomapFrame;
+
 inline constexpr std::size_t MaximumNativeAutomapMissiles = 32'768U;
-inline constexpr std::size_t MaximumNativeMissilesPerBucket = 8'192U;
 inline constexpr std::size_t NativeMissileIdentityTableCapacity =
     MaximumNativeAutomapMissiles * 2U;
 inline constexpr std::uint64_t NativeAutomapMissileLifetimeMilliseconds = 250U;
 
 namespace Detail {
-
-[[nodiscard]] constexpr auto NativeClientUnitHashTableOffsetForType(
-        std::uint32_t unitType) noexcept -> std::size_t {
-    return static_cast<std::size_t>(unitType)
-        * NativeClientUnitHashTypeStride;
-}
-
-[[nodiscard]] constexpr auto MayVisitNativeMissileUnit(
-        std::size_t totalUnits,
-        std::size_t bucketUnits) noexcept -> bool {
-    return totalUnits < MaximumNativeAutomapMissiles
-        && bucketUnits < MaximumNativeMissilesPerBucket;
-}
 
 [[nodiscard]] constexpr auto IsNativeAutomapMissileSnapshotFresh(
         std::uint64_t observedTick,
@@ -179,10 +160,10 @@ private:
 } // namespace Detail
 
 // Transient values copied by the existing local-player automap hook. The
-// borrowed AutomapContext is valid only for the synchronous Observe call and
+// borrowed frame is valid only for the synchronous Observe call and
 // is never retained by the missile collector.
 struct NativeAutomapMissilePlayerPass final {
-    void* automapContext{};
+    const AutomapFrame* automapFrame{};
     std::uint16_t playerSubtileX{};
     std::uint16_t playerSubtileY{};
     std::int32_t nativeWidth{};
@@ -217,15 +198,10 @@ struct NativeAutomapMissileCounters final {
     std::uint64_t automapPulses{};
     std::uint64_t clientTableScans{};
     std::uint64_t serverTableScans{};
-    std::uint64_t bucketsVisited{};
-    std::uint64_t clientBucketsVisited{};
-    std::uint64_t serverBucketsVisited{};
     std::uint64_t traversalLimits{};
-    std::uint64_t cyclesRejected{};
     std::uint64_t unitsObserved{};
     std::uint64_t clientUnitsObserved{};
     std::uint64_t serverUnitsObserved{};
-    std::uint64_t unitTypeRejected{};
     std::uint64_t invalidUnitIds{};
     std::uint64_t invalidClassIds{};
     std::uint64_t pathRejected{};
@@ -249,7 +225,7 @@ struct NativeAutomapMissileCounters final {
     std::uint64_t currentServerPublished{};
 };
 
-// The missile collector was initialized (its game code found).
+// The missile collector was initialized.
 [[nodiscard]] auto IsNativeAutomapMissileCollectorActive() noexcept -> bool;
 auto InitializeNativeAutomapMissile(
     const D2RL::PluginContext* context) noexcept -> bool;
@@ -259,7 +235,7 @@ void InvalidateNativeAutomapMissileFrame() noexcept;
 void SetNativeAutomapMissileEnabled(bool enabled) noexcept;
 
 // Called only by the existing AUTOMAP_RenderUnit owner during the local-player
-// pass. It performs bounded client and server type-3 table scans, suppresses
+// pass. It performs one bounded walk of the client missiles and adds the host copy, suppresses
 // duplicate identities with client priority, and publishes value copies only.
 void ObserveNativeAutomapMissilePlayerPass(
     const NativeAutomapMissilePlayerPass& pass) noexcept;

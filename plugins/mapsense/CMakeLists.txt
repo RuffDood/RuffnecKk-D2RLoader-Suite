@@ -1,6 +1,6 @@
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
-    project(RuffnecKkMapSense VERSION 2.4.1 LANGUAGES C CXX RC)
+    project(RuffnecKkMapSense VERSION 2.5.0 LANGUAGES C CXX RC)
     include(CTest)
     option(RUFFNECKK_SUITE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
     add_subdirectory(../../third_party/PluginSDK "${CMAKE_BINARY_DIR}/_deps/PluginSDK")
@@ -33,18 +33,12 @@ FetchContent_Declare(nlohmann_json
     GIT_TAG v3.11.3
     GIT_SHALLOW TRUE
 )
-FetchContent_Declare(minhook
-    GIT_REPOSITORY https://github.com/TsudaKageyu/minhook.git
-    GIT_TAG c3fcafdc10146beb5919319d0683e44e3c30d537
-)
 FetchContent_Declare(imgui
     GIT_REPOSITORY https://github.com/ocornut/imgui.git
     GIT_TAG f401021d5a5d56fe2304056c391e78f81c8d4b8f
 )
-FetchContent_MakeAvailable(tomlplusplus nlohmann_json minhook imgui)
+FetchContent_MakeAvailable(tomlplusplus nlohmann_json imgui)
 
-option(RUFFNECKK_MAPSENSE_GPU_DIAGNOSTICS
-    "Enable process-local DRED capture for a non-public MapSense diagnostic candidate" OFF)
 option(RUFFNECKK_MAPSENSE_GPS_COLLISION_DIAGNOSTICS
     "Enable clone-only native CollMap capture for a non-public MapSense diagnostic candidate" OFF)
 option(RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS
@@ -55,7 +49,6 @@ add_library(ruffneckk_mapsense_imgui STATIC
     "${imgui_SOURCE_DIR}/imgui_draw.cpp"
     "${imgui_SOURCE_DIR}/imgui_tables.cpp"
     "${imgui_SOURCE_DIR}/imgui_widgets.cpp"
-    "${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp"
     "${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp"
 )
 target_include_directories(ruffneckk_mapsense_imgui PUBLIC
@@ -66,7 +59,6 @@ target_compile_features(ruffneckk_mapsense_imgui PUBLIC cxx_std_20)
 target_compile_definitions(ruffneckk_mapsense_imgui PRIVATE
     WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
 )
-target_link_libraries(ruffneckk_mapsense_imgui PUBLIC dxgi)
 if(MINGW)
     # MSVC takes these from imgui's #pragma comment(lib ...); the mingw linker ignores those.
     target_link_libraries(ruffneckk_mapsense_imgui PUBLIC dwmapi d3dcompiler gdi32)
@@ -96,9 +88,9 @@ add_library(ruffneckk_mapsense SHARED
     src/seed_selector/seed_selector_hooks.asm
     src/d3d12_imgui_host.cpp
     src/drop_markers_native.cpp
-    src/d3d12_gpu_diagnostics.cpp
     src/external_atlas_cache.cpp
     src/external_atlas_geometry.cpp
+    src/automap_projection.cpp
     src/automap_sprite_package.cpp
     src/external_label_provider.cpp
     src/gps_collision_artifact.cpp
@@ -119,6 +111,7 @@ add_library(ruffneckk_mapsense SHARED
     src/automap_hook_bridge.cpp
     src/native_automap_missile.cpp
     src/native_automap_poi.cpp
+    src/unit_reads.cpp
     src/native_ui_state.cpp
     src/overlay_scene.cpp
     src/plugin.cpp
@@ -130,7 +123,6 @@ add_library(ruffneckk_mapsense SHARED
 target_compile_features(ruffneckk_mapsense PRIVATE cxx_std_20)
 target_compile_definitions(ruffneckk_mapsense PRIVATE
     WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
-    RUFFNECKK_MAPSENSE_GPU_DIAGNOSTICS=$<BOOL:${RUFFNECKK_MAPSENSE_GPU_DIAGNOSTICS}>
     RUFFNECKK_MAPSENSE_ENABLE_GPS_COLLISION_PROBE=$<BOOL:${RUFFNECKK_MAPSENSE_GPS_COLLISION_DIAGNOSTICS}>
     RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS=$<BOOL:${RUFFNECKK_MAPSENSE_GPS_ROUTE_DIAGNOSTICS}>
 )
@@ -141,9 +133,8 @@ target_link_libraries(ruffneckk_mapsense PRIVATE
     user32
     RuffnecKk::CommonV060
     ruffneckk_mapsense_imgui
-    minhook
     tomlplusplus::tomlplusplus
-    dxgi comctl32 shell32 windowscodecs ole32 crypt32 bcrypt
+    shell32 windowscodecs ole32 crypt32 bcrypt
 )
 if(MINGW)
     # FOLDERID_* and the other GUIDs come from uuid.lib through #pragma comment on MSVC.
@@ -226,30 +217,6 @@ if(BUILD_TESTING)
         add_test(NAME ruffneckk.mapsense.automap-pyre-bridge
             COMMAND ruffneckk_mapsense_automap_bridge_tests "${RUFFNECKK_MAPSENSE_PYRE_TEST_DLL}")
     endif()
-    add_executable(ruffneckk_mapsense_tracked_native_transform_tests
-        src/tracked_native_transform_compat_tests.cpp)
-    target_compile_features(ruffneckk_mapsense_tracked_native_transform_tests PRIVATE cxx_std_20)
-    target_link_libraries(ruffneckk_mapsense_tracked_native_transform_tests PRIVATE
-        RuffnecKk::CommonV060)
-    if(MSVC)
-        target_compile_options(ruffneckk_mapsense_tracked_native_transform_tests PRIVATE
-            /W4 /permissive- /EHsc /utf-8
-            $<$<BOOL:${RUFFNECKK_SUITE_WARNINGS_AS_ERRORS}>:/WX>)
-    endif()
-    add_test(NAME ruffneckk.mapsense.tracked-native-transform
-        COMMAND ruffneckk_mapsense_tracked_native_transform_tests)
-
-    add_executable(ruffneckk_mapsense_renderer_discovery_policy_tests
-        src/d3d12_renderer_discovery_policy_tests.cpp)
-    target_compile_features(ruffneckk_mapsense_renderer_discovery_policy_tests PRIVATE cxx_std_20)
-    if(MSVC)
-        target_compile_options(ruffneckk_mapsense_renderer_discovery_policy_tests PRIVATE
-            /W4 /permissive- /EHsc /utf-8
-            $<$<BOOL:${RUFFNECKK_SUITE_WARNINGS_AS_ERRORS}>:/WX>)
-    endif()
-    add_test(NAME ruffneckk.mapsense.renderer-discovery-policy
-        COMMAND ruffneckk_mapsense_renderer_discovery_policy_tests)
-
     add_executable(ruffneckk_mapsense_seed_dropdown_hit_test_tests
         src/seed_selector/dropdown_hit_test_tests.cpp)
     target_compile_features(ruffneckk_mapsense_seed_dropdown_hit_test_tests PRIVATE cxx_std_20)
@@ -318,6 +285,15 @@ if(BUILD_TESTING)
     add_test(NAME ruffneckk.mapsense.gps-collision-artifact
         COMMAND ruffneckk_mapsense_gps_collision_artifact_tests)
 
+    add_executable(ruffneckk_mapsense_unit_reads_tests
+        src/unit_reads.cpp src/unit_reads_tests.cpp)
+    target_compile_features(ruffneckk_mapsense_unit_reads_tests PRIVATE cxx_std_20)
+    target_compile_definitions(ruffneckk_mapsense_unit_reads_tests PRIVATE
+        WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+    target_link_libraries(ruffneckk_mapsense_unit_reads_tests PRIVATE RuffnecKk::CommonV060)
+    target_compile_options(ruffneckk_mapsense_unit_reads_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
+    add_test(NAME ruffneckk.mapsense.unit-reads COMMAND ruffneckk_mapsense_unit_reads_tests)
+
     add_executable(ruffneckk_mapsense_object_contract_tests
         src/native_object_interact_contract_tests.cpp)
     target_compile_features(ruffneckk_mapsense_object_contract_tests PRIVATE cxx_std_20)
@@ -329,20 +305,6 @@ if(BUILD_TESTING)
             $<$<BOOL:${RUFFNECKK_SUITE_WARNINGS_AS_ERRORS}>:/WX>)
     endif()
     add_test(NAME ruffneckk.mapsense.object-contract COMMAND ruffneckk_mapsense_object_contract_tests)
-
-    add_executable(ruffneckk_mapsense_gpu_tests
-        src/d3d12_gpu_diagnostics.cpp src/d3d12_gpu_diagnostics_tests.cpp)
-    target_compile_features(ruffneckk_mapsense_gpu_tests PRIVATE cxx_std_20)
-    target_compile_definitions(ruffneckk_mapsense_gpu_tests PRIVATE
-        WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
-        RUFFNECKK_MAPSENSE_GPU_DIAGNOSTICS=1)
-    target_link_libraries(ruffneckk_mapsense_gpu_tests PRIVATE d3d12 dxgi)
-    if(MSVC)
-        target_compile_options(ruffneckk_mapsense_gpu_tests PRIVATE
-            /W4 /permissive- /EHsc /utf-8
-            $<$<BOOL:${RUFFNECKK_SUITE_WARNINGS_AS_ERRORS}>:/WX>)
-    endif()
-    add_test(NAME ruffneckk.mapsense.gpu COMMAND ruffneckk_mapsense_gpu_tests)
 
     add_executable(ruffneckk_mapsense_helper_pipe_wait_tests src/helper_pipe_wait_tests.cpp)
     target_compile_features(ruffneckk_mapsense_helper_pipe_wait_tests PRIVATE cxx_std_20)
@@ -397,20 +359,6 @@ if(BUILD_TESTING)
     add_test(NAME ruffneckk.mapsense.gps-route
         COMMAND ruffneckk_mapsense_gps_route_tests)
 
-    # Optional real-Windows bootstrap probe; no D3D12 import may preload the
-    # runtime and conceal an application-directory DLL lookup regression.
-    add_executable(ruffneckk_mapsense_gpu_bootstrap_tests
-        src/d3d12_gpu_diagnostics.cpp src/d3d12_gpu_bootstrap_tests.cpp)
-    target_compile_features(ruffneckk_mapsense_gpu_bootstrap_tests PRIVATE cxx_std_20)
-    target_compile_definitions(ruffneckk_mapsense_gpu_bootstrap_tests PRIVATE
-        WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
-        RUFFNECKK_MAPSENSE_GPU_DIAGNOSTICS=1)
-    if(MSVC)
-        target_compile_options(ruffneckk_mapsense_gpu_bootstrap_tests PRIVATE
-            /W4 /permissive- /EHsc /utf-8
-            $<$<BOOL:${RUFFNECKK_SUITE_WARNINGS_AS_ERRORS}>:/WX>)
-    endif()
-
     add_executable(ruffneckk_mapsense_font_tests
         src/localized_fonts.cpp src/localized_fonts_tests.cpp src/ui_localization.cpp)
     target_compile_features(ruffneckk_mapsense_font_tests PRIVATE cxx_std_20)
@@ -443,6 +391,7 @@ if(BUILD_TESTING)
         src/external_atlas_cache.cpp
         src/external_atlas_geometry.cpp
         src/gps_route_artifact.cpp
+        src/automap_projection.cpp
         src/automap_sprite_package.cpp
         src/mapsense_data_catalog.cpp
         src/mapsense_tests.cpp

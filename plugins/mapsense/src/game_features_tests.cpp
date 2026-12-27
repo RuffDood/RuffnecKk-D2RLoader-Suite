@@ -135,23 +135,18 @@ void Run(const char* path) {
     std::printf("  every site broken alone (%d): only the user features that need it are off\n", sites);
 
     // Spelled out: what each kind of game code switches off.
-    Expect(image, "CreateActiveRoom", {User::RevealMap, User::Navigation, User::CollisionProbe});
+    Expect(image, "CreateActiveRoom", {User::RevealMap, User::Navigation});
     Expect(image, "FindAutomapCell", {User::RevealMap, User::AutomapLabels});
-    Expect(image, "InitLevel", {User::RevealMap, User::AutomapLabels, User::Navigation, User::CollisionProbe});
-    Expect(image, "GetMonStatsRecord", {User::MonsterMarkers});
-    Expect(image, "GetUnitStat", {User::MonsterMarkers});
-    Expect(image, "MissileUnitTypeWitness", {User::MissileMarkers});
+    Expect(image, "InitLevel", {User::RevealMap, User::AutomapLabels, User::Navigation});
     Expect(image, "GetObjectRuntimeFlagsC8", {User::RevealMap, User::AutomapLabels, User::ObjectsAndPoi});
     Expect(image, "RenderAutomapUnit", {User::RevealMap, User::AutomapLabels, User::ObjectsAndPoi,
         User::MonsterMarkers, User::MissileMarkers, User::Navigation});
     Expect(image, "GetLevelWarp", {User::Navigation});
-    Expect(image, "OpenUiStateReadWitness", {User::PanelState});
-    Expect(image, "SavedSeedCopyAWitness", {User::SeedPicker, User::SeedDropdownArt, User::RevealMap,
+    Expect(image, "SavedSeedCopyAWitness", {User::SeedPicker, User::RevealMap,
         User::AutomapLabels});
-    Expect(image, "FileRead", {User::SeedDropdownArt});
     Expect(image, "FirstNegativeIndexGuardWitness", {User::SFillLocation});
-    Expect(image, "TooltipBuild", {User::ItemTooltip});
-    Expect(image, "CollisionAllocateGrid", {User::CollisionProbe});
+    Expect(image, "TooltipHitTest", {User::ItemTooltip});
+    Expect(image, "GetLocalDataContext", {User::ItemTooltip});
 }
 
 } // namespace

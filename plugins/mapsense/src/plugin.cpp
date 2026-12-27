@@ -27,7 +27,6 @@
 #include "native_automap_poi.hpp"
 #include "native_ui_state.hpp"
 #include "native_settings_policy.hpp"
-#include "overlay_host_api.hpp"
 #include "overlay_scene.hpp"
 #include "reveal_engine.hpp"
 #include "sfilllocation_diagnostic.hpp"
@@ -73,10 +72,10 @@ constexpr std::uint32_t NativeAtlasCellsPerUiPump = 4'096U;
 // Stage 2: the pump re-queues itself on the UI thread (it runs in a later root-widget
 // update); the threadpool timer only retries when queueing fails.
 constexpr std::uint32_t NativeAtlasPumpRetryDelayMilliseconds = 16U;
+constexpr std::uint32_t LabelLayersRetryDelayMilliseconds = 1'000U;
 constexpr std::uint32_t NavigationRefreshRetryLimit = 8U;
 constexpr std::uint32_t NavigationRefreshRetryDelayMilliseconds = 250U;
 constexpr std::uint64_t DynamicNavigationRefreshIntervalMilliseconds = 1'000U;
-constexpr std::uint64_t NativeUiPanelRefreshIntervalMilliseconds = 50U;
 
 enum class Action {
     RevealZone,
@@ -107,7 +106,6 @@ PluginMenu::Connection LiveSettingsMenu;
 std::atomic_bool MenuVisibilityPreference{true};
 std::atomic_bool Operational{};
 std::atomic_bool FeaturesEnabled{true};
-std::atomic_bool HostApiAvailable{};
 std::atomic_bool GameplayReady{};
 std::atomic_bool MenuExpanded{};
 std::atomic_bool MarkerAvailable{};
@@ -122,8 +120,6 @@ std::atomic_uint64_t CurrentSessionGeneration{};
 std::atomic_uint32_t ActiveRevealMapSeed{};
 std::atomic_int32_t ActiveRevealMapDifficulty{UnknownRevealDifficulty};
 std::atomic_uint64_t LastDynamicNavigationRefreshTick{};
-std::atomic_uint64_t LastNativeUiPanelRefreshRequestTick{};
-std::atomic_bool NativeUiPanelRefreshQueued{};
 std::atomic_uint64_t LastNativeUiDiagnosticSnapshot{~std::uint64_t{0}};
 std::vector<NavigationLineSnapshot> NavigationLineSnapshots;
 
@@ -186,7 +182,7 @@ void LogGpsReadinessMessage(std::size_t stream, const char* detail) noexcept {
     // First sightings of each native outcome are transitions too. Raw totals
     // stay out of the signature so successful passes cannot flood the log.
     for (const auto count : {native.localPlayerPasses, native.deadPlayerPasses,
-            native.observationAttempts, native.missingDependencies,
+            native.observationAttempts,
             native.levelReadFailures, native.viewportFailures,
             native.coordinatedPasses, native.faults}) {
         signature = MixGpsDiagnosticSignature(signature, count != 0U ? 1U : 0U);
@@ -200,12 +196,11 @@ void LogGpsReadinessMessage(std::size_t stream, const char* detail) noexcept {
     signatures[stream].store(signature, std::memory_order_relaxed);
     char message[1'536]{};
     std::snprintf(message, sizeof(message),
-        "[GPS-readiness] %s native-process-totals: local=%llu dead=%llu attempts=%llu missing-dependencies=%llu level-failures=%llu viewport-failures=%llu coordinated=%llu faults=%llu.",
+        "[GPS-readiness] %s native-process-totals: local=%llu dead=%llu attempts=%llu level-failures=%llu viewport-failures=%llu coordinated=%llu faults=%llu.",
         detail,
         static_cast<unsigned long long>(native.localPlayerPasses),
         static_cast<unsigned long long>(native.deadPlayerPasses),
         static_cast<unsigned long long>(native.observationAttempts),
-        static_cast<unsigned long long>(native.missingDependencies),
         static_cast<unsigned long long>(native.levelReadFailures),
         static_cast<unsigned long long>(native.viewportFailures),
         static_cast<unsigned long long>(native.coordinatedPasses),
@@ -396,19 +391,14 @@ std::size_t ActionQueueHead{};
 std::size_t ActionQueueSize{};
 bool ActionDrainScheduled{};
 std::atomic_flag ActionQueueLock = ATOMIC_FLAG_INIT;
-HANDLE HostRetryStopEvent{};
-HANDLE HostRetryWorker{};
 std::mutex ConfigSaveMutex;
 std::string PendingConfigSave;
 bool PendingPreferenceSave{};
 bool ConfigSaveDrainScheduled{};
 std::mutex DataCatalogLoadMutex;
-std::mutex HostUiTaskMutex;
-D3D12ImGuiUiTaskCallback PendingHostUiTask{};
-void* PendingHostUiTaskData{};
-bool HostUiTaskScheduled{};
 
 struct NavigationRefreshState {
+    std::uint64_t serial{}; // changes with every armed request
     std::uint64_t sessionGeneration{};
     std::int32_t levelId{UnknownNavigationLevelId};
     std::uint32_t retriesRemaining{};
@@ -1035,6 +1025,24 @@ void CancelPendingNavigationRefresh(bool clearQueuedCallback = false) noexcept {
     }
 }
 
+// A complete refresh of the level's destinations ends the pending request, unless that request
+// also wants the act's labels and this refresh did not renew them. It then runs for the current level.
+void CompletePendingNavigationRefresh(
+        std::uint64_t sessionGeneration,
+        bool refreshedRevealedActPoiDefinitions) noexcept {
+    {
+        std::scoped_lock lock(NavigationRefreshMutex);
+        if (!refreshedRevealedActPoiDefinitions
+            && PendingNavigationRefresh.hasPendingTarget
+            && PendingNavigationRefresh.refreshRevealedActPoiDefinitions
+            && PendingNavigationRefresh.sessionGeneration == sessionGeneration) {
+            PendingNavigationRefresh.levelId = UnknownNavigationLevelId;
+            return;
+        }
+    }
+    CancelPendingNavigationRefresh();
+}
+
 void __cdecl RetryNavigationOnUi(
     const D2RL::PluginContext*,
     void*) noexcept;
@@ -1066,6 +1074,7 @@ void ArmPendingNavigationRefresh(
             && PendingNavigationRefresh.refreshRevealedActPoiDefinitions
             && (PendingNavigationRefresh.hasPendingTarget
                 || PendingNavigationRefresh.callbackQueued);
+        ++PendingNavigationRefresh.serial;
         PendingNavigationRefresh.sessionGeneration = sessionGeneration;
         PendingNavigationRefresh.levelId = levelId;
         PendingNavigationRefresh.retriesRemaining
@@ -1087,6 +1096,7 @@ auto TryArmPendingNavigationRefresh(
             || PendingNavigationRefresh.callbackQueued) {
             return false;
         }
+        ++PendingNavigationRefresh.serial;
         PendingNavigationRefresh.sessionGeneration = sessionGeneration;
         PendingNavigationRefresh.levelId = levelId;
         PendingNavigationRefresh.retriesRemaining
@@ -1174,7 +1184,9 @@ auto RequestNavigationRefresh(
         Context->LogInfo(timingMessage);
     }
     if (result == NavigationRefreshResult::Complete) {
-        CancelPendingNavigationRefresh();
+        CompletePendingNavigationRefresh(
+            sessionGeneration,
+            refreshRevealedActPoiDefinitions);
         return true;
     }
     auto retryLevelId = levelId;
@@ -1255,9 +1267,7 @@ void __cdecl RetryNavigationOnUi(
     if (result == NavigationRefreshResult::Complete) {
         std::scoped_lock lock(NavigationRefreshMutex);
         if (PendingNavigationRefresh.hasPendingTarget
-            && PendingNavigationRefresh.sessionGeneration
-                == attempt.sessionGeneration
-            && PendingNavigationRefresh.levelId == attempt.levelId) {
+            && PendingNavigationRefresh.serial == attempt.serial) {
             PendingNavigationRefresh.hasPendingTarget = false;
             PendingNavigationRefresh.retriesRemaining = 0U;
             PendingNavigationRefresh.refreshRevealedActPoiDefinitions = false;
@@ -1269,9 +1279,7 @@ void __cdecl RetryNavigationOnUi(
     {
         std::scoped_lock lock(NavigationRefreshMutex);
         if (!PendingNavigationRefresh.hasPendingTarget
-            || PendingNavigationRefresh.sessionGeneration
-                != attempt.sessionGeneration
-            || PendingNavigationRefresh.levelId != attempt.levelId) {
+            || PendingNavigationRefresh.serial != attempt.serial) {
             return;
         }
         if (PendingNavigationRefresh.retriesRemaining > 1U) {
@@ -1682,7 +1690,11 @@ void __cdecl RunNativeAtlasPumpOnUi(
     }
     const auto act = ResolveActiveLevelAct(current.levelId);
     if (RevealPreference.load(std::memory_order_acquire) == RevealMode::LabelsOnly) {
-        if (PublishNativeAutomapLabelLayers(*snapshot, current, act) && Context != nullptr) {
+        const auto published = PublishNativeAutomapLabelLayers(*snapshot, current, act);
+        if (published == UnitReads::ReadResult::NotReady) {
+            // Nothing else retries this mode before the next level.
+            ScheduleNativeAtlasPump(LabelLayersRetryDelayMilliseconds);
+        } else if (published == UnitReads::ReadResult::Value && Context != nullptr) {
             Context->LogInfo("MapSense: labels-only automap layer catalog published.");
         }
         return;
@@ -1768,13 +1780,15 @@ void OnExternalLabelAtlasResult(
     }
     (void)difficulty;
     (void)act;
+    (void)currentLevelId;
     // The helper atomically replaces its vanilla exit catalog. Re-run the
     // runtime-owned RoomTile pass afterwards so exact mod-added entrances are
     // merged back from the active client DRLG rather than guessed from TXT.
-    (void)RequestNavigationRefresh(
-        sessionGeneration,
-        currentLevelId,
-        true);
+    // This callback runs on the atlas worker, where D2RLoader's services refuse every read, so the
+    // refresh is queued to the UI thread, for the level the player is in by then.
+    if (FeaturesEnabled.load(std::memory_order_acquire) && IsNavigationResolverActive()) {
+        ArmPendingNavigationRefresh(sessionGeneration, UnknownNavigationLevelId, 0U, true);
+    }
     RequestNativeAtlasPump();
 }
 
@@ -2256,8 +2270,15 @@ void __cdecl RetryRememberedRevealOnUi(
         || !ObserveValidatedRevealDifficulty(current.difficulty)) {
         if (!RetryPendingRevealReplay(attempt.sessionGeneration)
             && Context != nullptr) {
-            Context->LogWarn(
-                "MapSense: remembered reveal intent expired before the new client map became ready.");
+            char message[256]{};
+            std::snprintf(
+                message,
+                sizeof(message),
+                "MapSense: remembered reveal intent expired before the new client map became ready; failed check: %s.",
+                clientReady ? "difficulty"
+                    : HasClientMap() ? "the player's level on the client map"
+                                     : "no client map recorded for this game");
+            Context->LogWarn(message);
         }
         return;
     }
@@ -2971,15 +2992,15 @@ void __cdecl OnGameplayEvent(
             event, D2RL::Lifecycle::GameplayEventRequiredSize)) {
         return;
     }
+    // Taken before this handler's own work, which must not count toward the Recreate Game gap.
+    const auto receivedAt = GetTickCount64();
     if (event->kind == D2RL::Lifecycle::GameplayEventKind::GameJoined) {
         // Build the overlay renderer while the game loads, not
         // on the first automap frame (about 350 ms, mostly the font atlas).
         RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason::GameJoined);
         BeginDropMarkersGame();
-        ResetNativeUiPanelVisibility();
         LastNativeUiDiagnosticSnapshot.store(
             ~std::uint64_t{0}, std::memory_order_release);
-        LastNativeUiPanelRefreshRequestTick.store(0U, std::memory_order_release);
         CurrentSessionGeneration.store(
             event->sessionGeneration,
             std::memory_order_release);
@@ -3006,11 +3027,9 @@ void __cdecl OnGameplayEvent(
         // captured while resetting per-game diagnostics. The process-lifetime
         // Reveal Level, Reveal Act, and Reveal All intents intentionally
         // survive Save & Exit within the same validated difficulty.
-        BeginRevealSession();
+        JoinRevealSession(receivedAt);
     } else if (event->kind
         == D2RL::Lifecycle::GameplayEventKind::LocalPlayerReady) {
-        ResetNativeUiPanelVisibility();
-        LastNativeUiPanelRefreshRequestTick.store(0U, std::memory_order_release);
         CurrentSessionGeneration.store(
             event->sessionGeneration,
             std::memory_order_release);
@@ -3042,10 +3061,8 @@ void __cdecl OnGameplayEvent(
     } else if (event->kind == D2RL::Lifecycle::GameplayEventKind::GameLeft) {
         SetDropMarkersActive(false);
         BeginDropMarkersGame();
-        ResetNativeUiPanelVisibility();
         LastNativeUiDiagnosticSnapshot.store(
             ~std::uint64_t{0}, std::memory_order_release);
-        LastNativeUiPanelRefreshRequestTick.store(0U, std::memory_order_release);
         CancelPendingNavigationRefresh();
         ResetNavigationSession(event->sessionGeneration);
 #if defined(RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS) \
@@ -3066,7 +3083,7 @@ void __cdecl OnGameplayEvent(
         SetD3D12ImGuiMenuOpen(false);
         SessionEpoch.fetch_add(1, std::memory_order_acq_rel);
         ResetRevealReplayGameplaySession(0U);
-        ResetRevealSession();
+        LeaveRevealSession(GetTickCount64());
     } else if (event->kind == D2RL::Lifecycle::GameplayEventKind::ActChanged) {
         CancelProgressiveReveal();
 #if defined(RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS) \
@@ -3106,7 +3123,7 @@ void __cdecl OnGameplayEvent(
         LastDynamicNavigationRefreshTick.store(
             0U,
             std::memory_order_release);
-        CancelPendingNavigationRefresh();
+        // The refresh requested below replaces the pending one and keeps its request for act labels.
         ResetNavigationLevel(
             event->sessionGeneration,
             event->currentValue);
@@ -3134,6 +3151,39 @@ void __cdecl OnGameplayEvent(
     }
 }
 
+// Every line of `mapsense status` goes to the console and to the plugin log: the game harness
+// can read only the log.
+void WriteStatusLine(const D2RL::PluginContext* context, const char* message) noexcept {
+    context->WriteConsoleMessage(message);
+    context->LogInfo(message);
+}
+
+// The check line of the GraphicsService prototype (#1527), one per `mapsense status`.
+void WriteHostStatus(const D2RL::PluginContext* context,
+        const D3D12ImGuiHostStatus& host) noexcept {
+    char message[640]{};
+    const auto count = [](std::uint64_t value) noexcept {
+        return static_cast<unsigned long long>(value);
+    };
+    std::snprintf(message, sizeof(message),
+        "MapSense GraphicsService host: listeners=%d renderer=%d menu=%d text=%d; rendered=%llu skipped=%llu builds=%llu failures=%llu rebuilds=%llu notices=%llu focus-losses=%llu; menu clicks=%llu wheels=%llu characters=%llu edit-keys=%llu shortcuts=%llu sessions=%llu; game clicks=%llu wheels=%llu tabs=%llu escapes=%llu keys=%llu; panel=%.0f,%.0f,%.0f,%.0f.",
+        host.listenersRegistered ? 1 : 0, host.rendererInitialized ? 1 : 0,
+        host.menuOpen ? 1 : 0, host.textSessionActive ? 1 : 0,
+        count(host.renderedFrames), count(host.framesSkipped),
+        count(host.rendererInitAttempts), count(host.rendererInitFailures),
+        count(host.backendRebuilds), count(host.deviceNotices),
+        count(host.focusLosses), count(host.menuClicks),
+        count(host.menuWheels), count(host.menuCharacters),
+        count(host.menuEditKeys), count(host.menuShortcuts),
+        count(host.textSessions), count(host.gameClicks),
+        count(host.gameWheels), count(host.gameTabs), count(host.gameEscapes),
+        count(host.gameKeys), static_cast<double>(host.panelBounds.left),
+        static_cast<double>(host.panelBounds.top),
+        static_cast<double>(host.panelBounds.right),
+        static_cast<double>(host.panelBounds.bottom));
+    WriteStatusLine(context, message);
+}
+
 void WriteStatus(const D2RL::PluginContext* context) noexcept {
     if (context == nullptr) return;
     const auto counters = GetRevealCounters();
@@ -3143,7 +3193,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         message,
         sizeof(message),
-            "RuffnecKk MapSense 2.4.1: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-hooks=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; presents=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; buckets=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
+            "RuffnecKk MapSense 2.5.0: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-listeners=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; render-callbacks=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
         IsRevealEngineActive() ? "true" : "false",
         IsExternalLabelProviderActive() ? "ready" : "unavailable",
         GameplayReady.load(std::memory_order_acquire) ? "ready" : "inactive",
@@ -3157,16 +3207,16 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
                 && MarkerAvailable.load(std::memory_order_acquire)
             ? "enabled"
             : "disabled",
-        renderer.hooksInstalled ? "installed" : "waiting",
+        renderer.listenersRegistered ? "registered" : "none",
         renderer.rendererInitialized ? "ready" : "waiting",
         renderer.primeMhChestTexturesReady ? "PrimeMH-ready" : "fallback",
-        renderer.inputSubclassInstalled ? "isolated" : "waiting",
+        renderer.listenersRegistered ? "sdk" : "none",
         MenuExpanded.load(std::memory_order_acquire)
             ? "expanded"
             : "launcher",
-        static_cast<unsigned long long>(renderer.presentCalls),
+        static_cast<unsigned long long>(renderer.renderCallbacks),
         static_cast<unsigned long long>(renderer.renderedFrames),
-        static_cast<unsigned long long>(renderer.overlayFramesSkipped),
+        static_cast<unsigned long long>(renderer.framesSkipped),
         static_cast<unsigned long long>(counters.levels),
         static_cast<unsigned long long>(counters.rooms),
         static_cast<unsigned long long>(counters.failures),
@@ -3177,7 +3227,6 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
         static_cast<unsigned long long>(counters.staticRoomFailures),
         static_cast<unsigned long long>(marker.automapPulses),
         static_cast<unsigned long long>(marker.monsterTableScans),
-        static_cast<unsigned long long>(marker.monsterBucketsVisited),
         static_cast<unsigned long long>(marker.monsterTraversalLimits),
         static_cast<unsigned long long>(marker.unitsObserved),
         static_cast<unsigned long long>(marker.monstersObserved),
@@ -3204,7 +3253,8 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
         static_cast<unsigned long long>(marker.contentionWaits),
         static_cast<unsigned long long>(marker.storageFailures),
         static_cast<unsigned long long>(marker.accessFaults));
-    context->WriteConsoleMessage(message);
+    WriteStatusLine(context, message);
+    WriteHostStatus(context, renderer);
     const auto externalAtlas = GetExternalLabelProviderCounters();
     const auto nativeAtlas = GetNativeAutomapAtlasCounters();
     char externalAtlasMessage[1536]{};
@@ -3255,7 +3305,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
             nativeAtlas.maximumFloorTreeCells),
         static_cast<unsigned long long>(
             nativeAtlas.maximumWallTreeCells));
-    context->WriteConsoleMessage(externalAtlasMessage);
+    WriteStatusLine(context, externalAtlasMessage);
     RevealReplayRequestState pendingReveal{};
     std::int32_t revealDifficulty{UnknownRevealDifficulty};
     {
@@ -3283,25 +3333,21 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
         pendingReveal.automapObserved ? "yes" : "no",
         pendingReveal.reconcilePending ? "yes" : "no",
         pendingReveal.retriesRemaining);
-    context->WriteConsoleMessage(revealMessage);
+    WriteStatusLine(context, revealMessage);
     NativeUiStateStatus nativeUi{};
     (void)AcquireNativeUiStateStatus(nativeUi);
     char nativeUiMessage[448]{};
     std::snprintf(
         nativeUiMessage,
         sizeof(nativeUiMessage),
-        "MapSense native panel occlusion: active=%s; ui-mask=0x%08X; panel-mask=0x%08X; unknown-mask=0x%08X; quest-known=%s; quest-visible=%s; retained-projection=%s; read-failures=%llu; quest-read-failures=%llu; render-policy=known-panels-clip-unknown-states-diagnostic.",
+        "MapSense panel occlusion: active=%s; ui-mask=0x%08X; panel-mask=0x%08X; other-stock-panels=0x%llX; retained-projection=%s; read-failures=%llu; source=PanelService; render-policy=known-panels-clip-other-panels-diagnostic.",
         nativeUi.active ? "true" : "false",
         static_cast<unsigned>(nativeUi.activeMask),
         static_cast<unsigned>(nativeUi.blockingPanelMask),
-        static_cast<unsigned>(nativeUi.unknownStateMask),
-        nativeUi.questVisibilityKnown ? "yes" : "no",
-        nativeUi.questPanelVisible ? "yes" : "no",
+        static_cast<unsigned long long>(nativeUi.otherStockPanels),
         nativeUi.retainAutomapProjection ? "yes" : "no",
-        static_cast<unsigned long long>(nativeUi.readFailures),
-        static_cast<unsigned long long>(
-            nativeUi.questVisibilityReadFailures));
-    context->WriteConsoleMessage(nativeUiMessage);
+        static_cast<unsigned long long>(nativeUi.readFailures));
+    WriteStatusLine(context, nativeUiMessage);
     const auto averageDiscoveryMicroseconds =
         marker.discoveryTimingSamples != 0U
         ? marker.totalDiscoveryMicroseconds / marker.discoveryTimingSamples
@@ -3337,7 +3383,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
         static_cast<unsigned long long>(
             marker.clipRejectedFrom141Through220),
         static_cast<unsigned long long>(marker.clipRejectedBeyond220));
-    context->WriteConsoleMessage(markerMessage);
+    WriteStatusLine(context, markerMessage);
     const auto missile = GetNativeAutomapMissileCounters();
     const auto averageMissileScanMicroseconds =
         missile.scanTimingSamples != 0U
@@ -3347,12 +3393,10 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         missileMessage,
         sizeof(missileMessage),
-        "MapSense native missile source: client+server=true; automap-pulses=%llu; table-scans=client/server:%llu/%llu; buckets=client/server:%llu/%llu; observed=client/server:%llu/%llu; current=total(client/server):%llu(%llu/%llu); published-frames/missiles=%llu/%llu; published-client/server=%llu/%llu; dedup=suppressed/client-preferred/class-conflicts:%llu/%llu/%llu; traversal-limits=%llu; cycles=%llu; rejects=type/id/class/path/projection/clip:%llu/%llu/%llu/%llu/%llu/%llu; contention=writer/reader:%llu/%llu; access-faults=%llu; timing avg/max=%llu/%llu us (%llu samples); renderer-consumer=active-txt-prime-taxonomy.",
+        "MapSense native missile source: client+server=true; automap-pulses=%llu; unit-walks=client/host:%llu/%llu; observed=client/server:%llu/%llu; current=total(client/server):%llu(%llu/%llu); published-frames/missiles=%llu/%llu; published-client/server=%llu/%llu; dedup=suppressed/client-preferred/class-conflicts:%llu/%llu/%llu; traversal-limits=%llu; rejects=id/class/path/projection/clip:%llu/%llu/%llu/%llu/%llu; contention=writer/reader:%llu/%llu; access-faults=%llu; timing avg/max=%llu/%llu us (%llu samples); renderer-consumer=active-txt-prime-taxonomy.",
         static_cast<unsigned long long>(missile.automapPulses),
         static_cast<unsigned long long>(missile.clientTableScans),
         static_cast<unsigned long long>(missile.serverTableScans),
-        static_cast<unsigned long long>(missile.clientBucketsVisited),
-        static_cast<unsigned long long>(missile.serverBucketsVisited),
         static_cast<unsigned long long>(missile.clientUnitsObserved),
         static_cast<unsigned long long>(missile.serverUnitsObserved),
         static_cast<unsigned long long>(missile.currentPublished),
@@ -3366,8 +3410,6 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
         static_cast<unsigned long long>(missile.clientPreferredDuplicates),
         static_cast<unsigned long long>(missile.classConflictsRejected),
         static_cast<unsigned long long>(missile.traversalLimits),
-        static_cast<unsigned long long>(missile.cyclesRejected),
-        static_cast<unsigned long long>(missile.unitTypeRejected),
         static_cast<unsigned long long>(missile.invalidUnitIds),
         static_cast<unsigned long long>(missile.invalidClassIds),
         static_cast<unsigned long long>(missile.pathRejected),
@@ -3379,7 +3421,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
         static_cast<unsigned long long>(averageMissileScanMicroseconds),
         static_cast<unsigned long long>(missile.maximumScanMicroseconds),
         static_cast<unsigned long long>(missile.scanTimingSamples));
-    context->WriteConsoleMessage(missileMessage);
+    WriteStatusLine(context, missileMessage);
     const auto poi = GetNativeAutomapPoiCounters();
     const auto dataCatalog = DataCatalog.load(std::memory_order_acquire);
     const auto* const poiPipeline = PoiAvailable.load(
@@ -3393,12 +3435,11 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         poiMessage,
         sizeof(poiMessage),
-        "MapSense objects/labels: pipeline=%s; mask=0x%02X; automap-pulses=%llu; object-scans=%llu; buckets=%llu; observed=%llu; classified=%llu; traversal-limits=%llu; exit-definitions=%llu; projected=%llu; projection-rejects=%llu; waits=%llu; access-faults=%llu.",
+        "MapSense objects/labels: pipeline=%s; mask=0x%02X; automap-pulses=%llu; object-scans=%llu; observed=%llu; classified=%llu; traversal-limits=%llu; exit-definitions=%llu; projected=%llu; projection-rejects=%llu; waits=%llu; access-faults=%llu.",
         poiPipeline,
         BuildNativeAutomapPoiCollectionMask(),
         static_cast<unsigned long long>(poi.automapPulses),
         static_cast<unsigned long long>(poi.objectTableScans),
-        static_cast<unsigned long long>(poi.objectBucketsVisited),
         static_cast<unsigned long long>(poi.objectUnitsObserved),
         static_cast<unsigned long long>(poi.objectUnitsClassified),
         static_cast<unsigned long long>(poi.objectTraversalLimits),
@@ -3407,7 +3448,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
         static_cast<unsigned long long>(poi.projectionRejected),
         static_cast<unsigned long long>(poi.contentionWaits),
         static_cast<unsigned long long>(poi.accessFaults));
-    context->WriteConsoleMessage(poiMessage);
+    WriteStatusLine(context, poiMessage);
     if (dataCatalog != nullptr) {
         for (const auto& status : dataCatalog->FamilyStatuses()) {
             const auto family = DataCatalogFamilyName(status.family);
@@ -3422,7 +3463,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
                 status.rowCount,
                 status.localizedNameCount,
                 status.unresolvedNameCount);
-            context->WriteConsoleMessage(catalogMessage);
+            WriteStatusLine(context, catalogMessage);
         }
     }
     const auto navigation = GetNavigationResolverCounters();
@@ -3466,7 +3507,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
         static_cast<unsigned long long>(navigation.unresolvedNames),
         static_cast<unsigned long long>(navigation.failures),
         static_cast<unsigned long long>(navigation.traversalLimits));
-    context->WriteConsoleMessage(navigationMessage);
+    WriteStatusLine(context, navigationMessage);
 }
 
 auto __cdecl MapSenseCommand(
@@ -3795,49 +3836,6 @@ void QueueSettingsSaveFromMenu() noexcept {
         "MapSense: menu settings save could not be queued on the UI thread.");
 }
 
-void __cdecl RefreshNativeUiPanelsOnUi(
-        const D2RL::PluginContext*,
-        void*) noexcept {
-    (void)RefreshNativeUiPanelVisibilityOnUiThread();
-    NativeUiPanelRefreshQueued.store(false, std::memory_order_release);
-}
-
-void RequestNativeUiPanelVisibilityRefresh() noexcept {
-    if (!GameplayReady.load(std::memory_order_acquire)
-        || Context == nullptr || ThreadService == nullptr
-        || ThreadService->runOnUiThread == nullptr) {
-        return;
-    }
-    const auto now = static_cast<std::uint64_t>(GetTickCount64());
-    auto previous = LastNativeUiPanelRefreshRequestTick.load(
-        std::memory_order_acquire);
-    if (now >= previous
-        && now - previous < NativeUiPanelRefreshIntervalMilliseconds) {
-        return;
-    }
-    if (!LastNativeUiPanelRefreshRequestTick.compare_exchange_strong(
-            previous,
-            now,
-            std::memory_order_acq_rel,
-            std::memory_order_acquire)) {
-        return;
-    }
-    bool expected{};
-    if (!NativeUiPanelRefreshQueued.compare_exchange_strong(
-            expected,
-            true,
-            std::memory_order_acq_rel,
-            std::memory_order_acquire)) {
-        return;
-    }
-    if (ThreadService->runOnUiThread(
-            Context,
-            RefreshNativeUiPanelsOnUi,
-            nullptr) != D2RL::Threads::Result::Success) {
-        NativeUiPanelRefreshQueued.store(false, std::memory_order_release);
-    }
-}
-
 void ApplyMapSenseFeatureState(bool enabled) noexcept {
     FeaturesEnabled.store(enabled, std::memory_order_release);
     // The marker collector also supplies the living local-player automap
@@ -3974,7 +3972,7 @@ void LogNativeUiDiagnosticTransition(
     }
 
     const auto snapshot = static_cast<std::uint64_t>(status.activeMask)
-        | (static_cast<std::uint64_t>(status.blockingPanelMask) << 32U);
+        | (status.otherStockPanels << 32U);
     if (LastNativeUiDiagnosticSnapshot.exchange(
             snapshot, std::memory_order_acq_rel) == snapshot) {
         return;
@@ -3987,8 +3985,8 @@ void LogNativeUiDiagnosticTransition(
     } else {
         switch (coverage) {
             case NativeUiMapPanelCoverage::None:
-                if (status.unknownStateMask != 0U) {
-                    reason = "unknown-state-nonblocking";
+                if (status.otherStockPanels != 0U) {
+                    reason = "other-panel-nonblocking";
                 }
                 break;
             case NativeUiMapPanelCoverage::Left:
@@ -4007,13 +4005,11 @@ void LogNativeUiDiagnosticTransition(
     std::snprintf(
         message,
         sizeof(message),
-        "MapSense native UI transition: active-mask=0x%08X blocking-mask=0x%08X unknown-mask=0x%08X reason=%s quest-known=%s quest-visible=%s retained-projection=%s.",
+        "MapSense native UI transition: active-mask=0x%08X blocking-mask=0x%08X other-stock-panels=0x%llX reason=%s retained-projection=%s.",
         static_cast<unsigned>(status.activeMask),
         static_cast<unsigned>(status.blockingPanelMask),
-        static_cast<unsigned>(status.unknownStateMask),
+        static_cast<unsigned long long>(status.otherStockPanels),
         reason,
-        status.questVisibilityKnown ? "yes" : "no",
-        status.questPanelVisible ? "yes" : "no",
         status.retainAutomapProjection ? "yes" : "no");
     Context->LogInfo(message);
 }
@@ -4116,7 +4112,6 @@ void PumpGpsRouteCoordinator(NativeAutomapObservationPhase phase) noexcept {
 
 auto WantsMapSenseOwnedOverlay(void*) noexcept -> bool {
     if (!FeaturesEnabled.load(std::memory_order_acquire)) return false;
-    RequestNativeUiPanelVisibilityRefresh();
     NativeUiStateStatus nativeUi{};
     if (!AcquireNativeUiStateStatus(nativeUi)) {
         InvalidateNativeAutomapLocalPlayerFrame();
@@ -5907,14 +5902,13 @@ void DrawNativeMissileSnapshots(
 
 void DrawMapSenseOwnedOverlay(void*) noexcept {
     // Drop Markers pop-ups (#1171) draw whatever the automap, menu or graphics
-    // mode: they need only the shared ImGui frame.
+    // mode: they need only the ImGui frame.
     DrawDropMarkersPopups(
         ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
     if (GameplayReady.load(std::memory_order_acquire)
         && FeaturesEnabled.load(std::memory_order_acquire)) GroundItemTooltip::Draw(Context, ThreadService);
     if (!WantsMapSenseOwnedOverlay(nullptr)) return;
 
-    RequestNativeUiPanelVisibilityRefresh();
     NativeUiStateStatus nativeUi{};
     if (!AcquireNativeUiStateStatus(nativeUi)) return;
     const auto retainCurrentProjection = nativeUi.retainAutomapProjection;
@@ -6157,55 +6151,8 @@ void LogRendererWarning(const char* message) noexcept {
     if (Context != nullptr && message != nullptr) Context->LogWarn(message);
 }
 
-void __cdecl DrainHostUiTask(
-        const D2RL::PluginContext*,
-        void*) noexcept {
-    D3D12ImGuiUiTaskCallback task{};
-    void* taskData{};
-    {
-        std::scoped_lock lock(HostUiTaskMutex);
-        task = PendingHostUiTask;
-        taskData = PendingHostUiTaskData;
-        PendingHostUiTask = nullptr;
-        PendingHostUiTaskData = nullptr;
-        HostUiTaskScheduled = false;
-    }
-    if (task != nullptr) task(taskData);
-}
-
-auto QueueHostUiTask(
-        D3D12ImGuiUiTaskCallback task,
-        void* taskData,
-        void*) noexcept -> bool {
-    if (task == nullptr || Context == nullptr || ThreadService == nullptr
-        || ThreadService->runOnUiThread == nullptr) {
-        return false;
-    }
-
-    {
-        std::scoped_lock lock(HostUiTaskMutex);
-        if (HostUiTaskScheduled) return false;
-        PendingHostUiTask = task;
-        PendingHostUiTaskData = taskData;
-        HostUiTaskScheduled = true;
-    }
-
-    if (ThreadService->runOnUiThread(Context, DrainHostUiTask, nullptr)
-        == D2RL::Threads::Result::Success) {
-        return true;
-    }
-
-    {
-        std::scoped_lock lock(HostUiTaskMutex);
-        PendingHostUiTask = nullptr;
-        PendingHostUiTaskData = nullptr;
-        HostUiTaskScheduled = false;
-    }
-    return false;
-}
-
 void OnOwnedOverlayDismissal(void*) noexcept {
-    // The host serializes this callback with complete Present submissions.
+    // The host serializes this callback with frame recording.
     // Preserve resolver destinations and diagnostics while removing every
     // MapSense-owned automap pixel before D2R handles Tab or Escape itself.
     InvalidateNavigationProjection();
@@ -6312,14 +6259,6 @@ void ConfigureAutomapSpriteAtlas() noexcept {
     SetD3D12ImGuiAutomapSpritePath(nullptr);
 }
 
-DWORD WINAPI HostRetryWorkerMain(void*) noexcept {
-    while (HostRetryStopEvent != nullptr
-        && WaitForSingleObject(HostRetryStopEvent, 500U) == WAIT_TIMEOUT) {
-        if (TryInstallD3D12ImGuiHooks()) return 0U;
-    }
-    return 0U;
-}
-
 auto StartImGuiHost() noexcept -> bool {
     const D3D12ImGuiHostCallbacks callbacks{
         .drawPanel = DrawMapSensePanel,
@@ -6333,98 +6272,19 @@ auto StartImGuiHost() noexcept -> bool {
         },
         .ownedOverlayDismissal = OnOwnedOverlayDismissal,
         .userData = nullptr,
-        .queueUiTask = QueueHostUiTask,
-        .uiDispatcherUserData = nullptr,
+        .context = Context,
         .info = LogRendererInfo,
         .warning = LogRendererWarning,
     };
     SetD3D12ImGuiMenuOpen(false);
-    if (InitializeD3D12ImGuiHost(callbacks)) return true;
-
-    HostRetryStopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (HostRetryStopEvent == nullptr) return false;
-    HostRetryWorker = CreateThread(
-        nullptr, 0U, HostRetryWorkerMain, nullptr, 0U, nullptr);
-    if (HostRetryWorker != nullptr) return true;
-    CloseHandle(HostRetryStopEvent);
-    HostRetryStopEvent = nullptr;
-    return false;
+    return InitializeD3D12ImGuiHost(callbacks);
 }
 
 void StopImGuiHost() noexcept {
-    if (HostRetryStopEvent != nullptr) SetEvent(HostRetryStopEvent);
-    if (HostRetryWorker != nullptr) {
-        // The retry worker only performs bounded local D3D12 discovery. It
-        // must be fully joined before this DLL can unload its hook code.
-        WaitForSingleObject(HostRetryWorker, INFINITE);
-        CloseHandle(HostRetryWorker);
-        HostRetryWorker = nullptr;
-    }
-    if (HostRetryStopEvent != nullptr) {
-        CloseHandle(HostRetryStopEvent);
-        HostRetryStopEvent = nullptr;
-    }
-    ShutdownD3D12ImGuiHostAndNotifyClients();
-}
-
-enum class RendererHandoffResult {
-    FloatingDamageAbsent,
-    SafeForMapSense,
-    Failed,
-};
-
-auto GiveMapSenseRendererPriority() noexcept -> RendererHandoffResult {
-    const auto canonicalFloatingDamage = GetModuleHandleW(
-        L"d2rl-ruffneckk-floating-damage.dll");
-    const auto legacyFloatingDamage = GetModuleHandleW(
-        L"RuffnecKkFloatingDamage.dll");
-    if (canonicalFloatingDamage != nullptr && legacyFloatingDamage != nullptr
-        && canonicalFloatingDamage != legacyFloatingDamage) {
-        LogRendererWarning(
-            "MapSense: canonical and legacy Floating Damage modules are both loaded; renderer handoff refused.");
-        return RendererHandoffResult::Failed;
-    }
-    if (const auto floatingDamage = canonicalFloatingDamage != nullptr
-            ? canonicalFloatingDamage
-            : legacyFloatingDamage) {
-        using YieldFn = bool(__cdecl*)() noexcept;
-        const auto yield = reinterpret_cast<YieldFn>(GetProcAddress(
-            floatingDamage,
-            "RuffnecKkFloatingDamageUseMapSenseOverlayHost"));
-        if (yield != nullptr && yield()) {
-            LogRendererInfo(
-                "MapSense: Floating Damage confirmed priority MapSense renderer ownership.");
-            return RendererHandoffResult::SafeForMapSense;
-        }
-        LogRendererWarning(
-            "MapSense: Floating Damage is present but renderer ownership could not be transferred safely.");
-        return RendererHandoffResult::Failed;
-    }
-    return RendererHandoffResult::FloatingDamageAbsent;
+    ShutdownD3D12ImGuiHost();
 }
 
 } // namespace
-
-extern "C" __declspec(dllexport)
-const RuffnecKk::OverlayHost::HostApiV2* __cdecl
-RuffnecKkMapSenseGetOverlayHostApi(
-        std::uint32_t requestedVersion,
-        std::uint32_t callerStructSize) noexcept {
-    static const RuffnecKk::OverlayHost::HostApiV2 api{
-        .structSize = RuffnecKk::OverlayHost::HostApiV2Size,
-        .version = RuffnecKk::OverlayHost::ApiVersion2,
-        .imguiAbiFingerprint =
-            RuffnecKk::OverlayHost::ImGuiAbiFingerprint,
-        .registerClient = RegisterD3D12ImGuiClientV2,
-        .unregisterClient = UnregisterD3D12ImGuiClientV2,
-    };
-    if (!HostApiAvailable.load(std::memory_order_acquire)
-        || requestedVersion != api.version
-        || callerStructSize < api.structSize) {
-        return nullptr;
-    }
-    return &api;
-}
 
 } // namespace RuffnecKk::MapSense
 
@@ -6435,7 +6295,7 @@ constexpr D2RL::PluginInfo PluginInfo{
     .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-mapsense",
     .name = "RuffnecKk MapSense",
-    .version = "2.4.1",
+    .version = "2.5.0",
     .author = "RuffnecKk",
     .description = "Reveals maps, marks monsters, and draws navigation guidance.",
     .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -6474,7 +6334,6 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         ~std::uint64_t{0}, std::memory_order_release);
     Operational.store(false, std::memory_order_release);
     FeaturesEnabled.store(false, std::memory_order_release);
-    HostApiAvailable.store(false, std::memory_order_release);
     GameplayReady.store(false, std::memory_order_release);
     MenuExpanded.store(false, std::memory_order_release);
     MarkerAvailable.store(false, std::memory_order_release);
@@ -6483,8 +6342,6 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     SessionEpoch.store(1, std::memory_order_release);
     CurrentSessionGeneration.store(0U, std::memory_order_release);
     LastDynamicNavigationRefreshTick.store(0U, std::memory_order_release);
-    LastNativeUiPanelRefreshRequestTick.store(0U, std::memory_order_release);
-    NativeUiPanelRefreshQueued.store(false, std::memory_order_release);
     DataCatalog.store({}, std::memory_order_release);
     {
         QueueLockGuard lock;
@@ -6497,12 +6354,6 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         PendingConfigSave.clear();
         PendingPreferenceSave = false;
         ConfigSaveDrainScheduled = false;
-    }
-    {
-        std::scoped_lock lock(HostUiTaskMutex);
-        PendingHostUiTask = nullptr;
-        PendingHostUiTaskData = nullptr;
-        HostUiTaskScheduled = false;
     }
     CancelPendingNavigationRefresh(true);
     ResetRevealReplayProcessState();
@@ -6650,35 +6501,12 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     const auto nativeUiTelemetryAvailable = InitializeNativeUiState(context);
     if (!nativeUiTelemetryAvailable) {
         context->LogWarn(
-            "MapSense: native panel-state fingerprint is unavailable; MapSense map pixels will fail closed while the launcher remains available.");
+            "MapSense: D2RLoader's PanelService has no UI state; MapSense map pixels will fail closed while the launcher remains available.");
     }
     MenuExpanded.store(false, std::memory_order_release);
-    HostApiAvailable.store(true, std::memory_order_release);
-    if (GiveMapSenseRendererPriority()
-        == RendererHandoffResult::Failed) {
-        HostApiAvailable.store(false, std::memory_order_release);
-        SetNativeAutomapLevelObservedCallback(nullptr, nullptr);
-        ShutdownRevealReplayTimer();
-        ShutdownNavigationRefreshTimer();
-        ShutdownNativeAutomapMarker();
-        ShutdownNativeAutomapPoi();
-        ShutdownNavigationResolver();
-        ShutdownNavigationEngine();
-        StopImGuiHost();
-        ShutdownNativeUiState();
-        ShutdownRevealEngine();
-        UnregisterServices();
-        PoiAvailable.store(false, std::memory_order_release);
-        PoiRuntimeAvailable.store(false, std::memory_order_release);
-        DataCatalog.store({}, std::memory_order_release);
-        context->LogError(
-            "MapSense: renderer startup was refused to prevent competing DirectX 12 owners.");
-        return false;
-    }
     ConfigureD2RAutomapFont(context);
     ConfigureAutomapSpriteAtlas();
     if (!StartImGuiHost()) {
-        HostApiAvailable.store(false, std::memory_order_release);
         SetNativeAutomapLevelObservedCallback(nullptr, nullptr);
         ShutdownRevealReplayTimer();
         ShutdownNavigationRefreshTimer();
@@ -6694,7 +6522,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         PoiRuntimeAvailable.store(false, std::memory_order_release);
         DataCatalog.store({}, std::memory_order_release);
         context->LogError(
-            "MapSense: the in-frame DirectX 12/ImGui host could not start or schedule a retry.");
+            "MapSense: the in-frame DirectX 12/ImGui host could not start.");
         return false;
     }
 
@@ -6748,14 +6576,14 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     if (GroundItemTooltip::Initialize(context)) {
         GroundItemTooltip::SetPreference(Settings.enabled && Settings.groundItemTooltips);
     } else {
-        context->LogWarn("MapSense: ground item tooltips are unavailable because their native checks did not pass.");
+        context->LogWarn("MapSense: ground item tooltips are unavailable because their native checks did not pass or D2RLoader's UnitService or ItemService lacks a call they need.");
     }
     Operational.store(true, std::memory_order_release);
     char loadedMessage[384]{};
     std::snprintf(
         loadedMessage,
         sizeof(loadedMessage),
-        "RuffnecKk MapSense 2.4.1 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
+        "RuffnecKk MapSense 2.5.0 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
         poiRuntimeAvailable ? "pending-localization" : "unavailable",
         externalLabelsAvailable ? "active" : "unavailable",
         markerAvailable ? "active" : "unavailable",
@@ -6776,15 +6604,12 @@ D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
     GroundItemTooltip::SetGameplayActive(false);
     Operational.store(false, std::memory_order_release);
     FeaturesEnabled.store(false, std::memory_order_release);
-    HostApiAvailable.store(false, std::memory_order_release);
     GameplayReady.store(false, std::memory_order_release);
     MarkerAvailable.store(false, std::memory_order_release);
     PoiRuntimeAvailable.store(false, std::memory_order_release);
     PoiAvailable.store(false, std::memory_order_release);
     CurrentSessionGeneration.store(0U, std::memory_order_release);
     LastDynamicNavigationRefreshTick.store(0U, std::memory_order_release);
-    LastNativeUiPanelRefreshRequestTick.store(0U, std::memory_order_release);
-    NativeUiPanelRefreshQueued.store(false, std::memory_order_release);
     SessionEpoch.fetch_add(1, std::memory_order_acq_rel);
     SetRevealLevelInitializedCallback(nullptr, nullptr);
     SetNativeAutomapLevelObservedCallback(nullptr, nullptr);
@@ -6812,12 +6637,6 @@ D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
         PendingConfigSave.clear();
         PendingPreferenceSave = false;
         ConfigSaveDrainScheduled = false;
-    }
-    {
-        std::scoped_lock lock(HostUiTaskMutex);
-        PendingHostUiTask = nullptr;
-        PendingHostUiTaskData = nullptr;
-        HostUiTaskScheduled = false;
     }
     ShutdownRevealEngine();
     UnregisterServices();

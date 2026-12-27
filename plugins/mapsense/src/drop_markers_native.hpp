@@ -26,8 +26,9 @@ auto InitializeDropMarkers(
     const D2RL::ThreadService* threads) noexcept -> bool;
 void ShutdownDropMarkers() noexcept;
 
-// Reads weapons, armor and misc from the first active directory that holds
-// each, and publishes the rune list. Returns the number of runes.
+// Reads the runes from the game's loaded tables and the other items from the
+// first active directory that holds each TXT file, then publishes the list.
+// Returns the number of rows.
 auto LoadDropMarkersRows(
     std::span<const std::filesystem::path> excelDirectories) noexcept
     -> std::size_t;

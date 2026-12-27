@@ -7,6 +7,7 @@
 #include "mapsense_data_catalog.hpp"
 #include "native_automap_poi.hpp"
 #include "reveal_engine.hpp"
+#include "unit_reads.hpp"
 
 #include <D2RLPlugin/api.h>
 
@@ -28,25 +29,10 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-const std::uintptr_t& GetLocalDataContextRva = GameSites::Rva(GameSites::Table::GetLocalDataContext);
-const std::uintptr_t& GetLocalPlayerRva = GameSites::Rva(GameSites::Table::GetLocalPlayer);
 const std::uintptr_t& GetDrlgRoomFromActiveRoomRva = GameSites::Rva(GameSites::Table::ActiveRoomGetDrlgRoom);
 const std::uintptr_t& GetCollisionGridRva = GameSites::Rva(GameSites::Table::CollisionGridGetter);
-const std::uintptr_t& GetFirstUnitInRoomRva = GameSites::Rva(GameSites::Table::GetFirstUnitInRoom);
-const std::uintptr_t& IsRoomInTownRva = GameSites::Rva(GameSites::Table::IsRoomInTown);
-const std::uintptr_t& GetUnitDataContextRva = GameSites::Rva(GameSites::Table::GetUnitDataContext);
-const std::uintptr_t& GetUnitClientCoordXRva = GameSites::Rva(GameSites::Table::GetUnitClientX);
-const std::uintptr_t& GetUnitClientCoordYRva = GameSites::Rva(GameSites::Table::GetUnitClientY);
-const std::uintptr_t& GetUnitRoomRva = GameSites::Rva(GameSites::Table::GetUnitRoom);
-const std::uintptr_t& GetNextUnitInRoomRva = GameSites::Rva(GameSites::Table::GetNextUnitInRoom);
-const std::uintptr_t& GetUnitTypeRva = GameSites::Rva(GameSites::Table::GetUnitType);
-const std::uintptr_t& GetHoradricStaffTombLevelIdRva = GameSites::Rva(GameSites::Table::GetHoradricStaffTombLevelId);
-const std::uintptr_t& GetQuestStateRva = GameSites::Rva(GameSites::Table::GetQuestState);
-const std::uintptr_t& ClientQuestRecordPointerRva = GameSites::Rva(GameSites::Table::ClientQuestRecordPointer);
 const std::uintptr_t& GetDrlgRoomLevelIdRva = GameSites::Rva(GameSites::Table::GetDrlgRoomLevelId);
 const std::uintptr_t& GetLevelVisRva = GameSites::Rva(GameSites::Table::GetLevelVis);
-const std::uintptr_t& GetObjectsTxtRecordCountRva = GameSites::Rva(GameSites::Table::GetObjectsTxtRecordCount);
-const std::uintptr_t& GetObjectsTxtRecordRva = GameSites::Rva(GameSites::Table::GetObjectsTxtRecord);
 const std::uintptr_t& GetLevelWarpRva = GameSites::Rva(GameSites::Table::GetLevelWarp);
 const std::uintptr_t& FindWaypointRoomAndCoordinatesRva = GameSites::Rva(GameSites::Table::FindWaypointRoomAndCoordinates);
 
@@ -78,7 +64,6 @@ constexpr std::size_t RoomTileDestinationRoomOffset = 0x00;
 constexpr std::size_t RoomTileNextOffset = 0x08;
 constexpr std::size_t RoomTileLvlWarpOffset = 0x20;
 constexpr std::size_t LvlWarpSourceIdOffset = 0x2C;
-constexpr std::size_t ObjectsTxtSubClassOffset = 0x127;
 constexpr std::size_t CollisionGridOriginXOffset = 0x00;
 constexpr std::size_t CollisionGridOriginYOffset = 0x04;
 constexpr std::size_t CollisionGridWidthOffset = 0x08;
@@ -89,7 +74,7 @@ constexpr std::uint32_t PresetObject = 2U;
 constexpr std::uint32_t PresetMonster = 1U;
 constexpr std::uint32_t PresetLevelExit = 5U;
 constexpr std::int32_t UnitObject = 2;
-constexpr std::uint8_t ObjectsTxtWaypointSubClass = 0x40U;
+constexpr std::uint32_t ObjectsTxtWaypointSubClass = 0x40U;
 constexpr std::int32_t SubtilesPerGameTile =
     Detail::NavigationSubtilesPerGameTile;
 constexpr std::int32_t MaximumSupportedLevelId = 65'535;
@@ -98,16 +83,13 @@ constexpr std::int32_t MonasteryGateLevelId = 26;
 constexpr std::int32_t MonasteryAnchorOffsetTileX = 27;
 constexpr std::int32_t MonasteryAnchorOffsetTileY = 13;
 constexpr std::int32_t CanyonOfTheMagiLevelId = 46;
-constexpr std::int32_t FirstTalRashaTombLevelId = 66;
-constexpr std::int32_t LastTalRashaTombLevelId = 72;
-constexpr std::int32_t ActTwoQuestSixStateFlag = 14;
-constexpr std::int32_t QuestRewardGrantedFlag = 0;
+constexpr std::uint32_t ActTwoQuestSixState = 14U;
+constexpr std::uint32_t QuestRewardGrantedBit = 0U;
 constexpr std::size_t MaximumRoomsPerLevel = 4'096U;
 constexpr std::size_t MaximumPresetsPerRoom = 8'192U;
 constexpr std::size_t MaximumRoomTilesPerRoom = 1'024U;
 constexpr std::size_t MaximumNearRoomsPerRoom = 64U;
 constexpr std::size_t MaximumWaypointPresetsPerRoom = 64U;
-constexpr std::size_t MaximumUnitsPerRoom = 16'384U;
 constexpr std::size_t MaximumLevelsPerDrlg = 512U;
 static_assert(MaximumAutomapWaypointLabels == MaximumLevelsPerDrlg);
 constexpr std::size_t MaximumOutdoorBoundarySpans = 16'384U;
@@ -118,25 +100,9 @@ static_assert(
         * MaximumOutdoorBoundarySpans * 2U
     <= 2U * 1'024U * 1'024U);
 
-using GetLocalDataContextFn = std::int32_t(__fastcall*)() noexcept;
-using GetLocalPlayerFn = void*(__fastcall*)(std::int32_t) noexcept;
 using GetDrlgRoomFromActiveRoomFn = void*(__fastcall*)(void*) noexcept;
 using GetCollisionGridFn = void*(__fastcall*)(void*) noexcept;
-using GetFirstUnitInRoomFn = void*(__fastcall*)(void*) noexcept;
-using IsRoomInTownFn = std::int32_t(__fastcall*)(void* activeRoom) noexcept;
-using GetUnitDataContextFn = std::uint8_t(__fastcall*)(
-    const void* unit) noexcept;
-using GetUnitClientCoordFn = std::int32_t(__fastcall*)(void*) noexcept;
-using GetUnitRoomFn = void*(__fastcall*)(void*) noexcept;
-using GetNextUnitInRoomFn = void*(__fastcall*)(void*) noexcept;
-using GetUnitTypeFn = std::int32_t(__fastcall*)(void*) noexcept;
 using GetDrlgRoomLevelIdFn = std::int32_t(__fastcall*)(void*) noexcept;
-using GetHoradricStaffTombLevelIdFn = std::int32_t(__fastcall*)(
-    void*) noexcept;
-using GetQuestStateFn = std::int32_t(__fastcall*)(
-    void* questRecord,
-    std::int32_t quest,
-    std::int32_t state) noexcept;
 using GetLevelVisFn = std::int32_t*(__fastcall*)(
     std::uint8_t dataContext,
     void* level) noexcept;
@@ -144,11 +110,6 @@ using GetLevelWarpFn = std::int32_t(__fastcall*)(
     std::uint8_t dataContext,
     void* level,
     std::uint8_t slot) noexcept;
-using GetObjectsTxtRecordCountFn = std::int32_t(__fastcall*)(
-    std::uint8_t dataContext) noexcept;
-using GetObjectsTxtRecordFn = std::uint8_t*(__fastcall*)(
-    std::uint8_t dataContext,
-    std::int32_t recordId) noexcept;
 using FindWaypointRoomAndCoordinatesFn = void*(__fastcall*)(
     std::uint8_t dataContext,
     void* level,
@@ -198,6 +159,7 @@ struct CandidateBatch final {
     std::uint64_t nativeRoomTileCount{};
     std::uint64_t exactRoomTileCount{};
     std::uint64_t pendingRoomTileRoomCount{};
+    bool activeRoomSeen{};
     std::uint64_t requestedTargetLevelCount{};
     std::uint64_t initializedTargetLevelCount{};
     std::uint64_t pendingTargetLevelCount{};
@@ -216,25 +178,11 @@ struct CandidateBatch final {
 
 const D2RL::PluginContext* Context{};
 std::uint8_t* Base{};
-GetLocalDataContextFn GetLocalDataContext{};
-GetLocalPlayerFn GetLocalPlayer{};
 GetDrlgRoomFromActiveRoomFn GetDrlgRoomFromActiveRoom{};
 GetCollisionGridFn GetCollisionGrid{};
-GetFirstUnitInRoomFn GetFirstUnitInRoom{};
-IsRoomInTownFn IsRoomInTown{};
-GetUnitDataContextFn GetUnitDataContext{};
-GetUnitClientCoordFn GetUnitClientCoordX{};
-GetUnitClientCoordFn GetUnitClientCoordY{};
-GetUnitRoomFn GetUnitRoom{};
-GetNextUnitInRoomFn GetNextUnitInRoom{};
-GetUnitTypeFn GetUnitType{};
 GetDrlgRoomLevelIdFn GetDrlgRoomLevelId{};
-GetHoradricStaffTombLevelIdFn GetHoradricStaffTombLevelId{};
-GetQuestStateFn GetQuestState{};
 GetLevelVisFn GetLevelVis{};
 GetLevelWarpFn GetLevelWarp{};
-GetObjectsTxtRecordCountFn GetObjectsTxtRecordCount{};
-GetObjectsTxtRecordFn GetObjectsTxtRecord{};
 FindWaypointRoomAndCoordinatesFn FindWaypointRoomAndCoordinates{};
 std::atomic_bool Active{};
 std::atomic_bool Diagnostics{};
@@ -1307,74 +1255,62 @@ void AppendSpecialChestPreset(
     return !batch.traversalLimited;
 }
 
-[[nodiscard]] auto ResolveDynamicProgressionObjectsUnchecked(
-        std::uint8_t dataContext,
-        std::uint8_t* activeRoom,
+struct DynamicProgressionWalk final {
+    std::int32_t levelId{UnknownNavigationLevelId};
+    CandidateBatch* batch{};
+    bool valid{true};
+};
+
+auto __cdecl CollectDynamicProgressionObject(
+        const D2RL::PluginContext*,
+        const D2RL::Units::UnitInfo* info,
+        void* userData) noexcept -> D2RL::Units::Visit {
+    auto& walk = *static_cast<DynamicProgressionWalk*>(userData);
+    if (info->levelId != static_cast<std::uint32_t>(walk.levelId)) {
+        return D2RL::Units::Visit::Continue;
+    }
+    const auto classId = static_cast<std::int32_t>(info->identity.classId);
+    const auto targetLevelId = DynamicMainProgressionTargetFor(walk.levelId, classId);
+    if (!targetLevelId.has_value()) return D2RL::Units::Visit::Continue;
+    const auto client = Detail::ClientFromPreciseSubtile(info->preciseX, info->preciseY);
+    NavigationNativePoint subtile{};
+    if (!ConvertNavigationClientToSubtileCoordinates(client.x, client.y, subtile)) {
+        walk.valid = false;
+        return D2RL::Units::Visit::Stop;
+    }
+    UpsertExitCandidate(
+        *walk.batch,
+        Detail::NavigationExitSelection{
+            .candidate = NavigationExitCandidate{
+                .destinationId = MakeDestinationId(
+                    static_cast<std::uint32_t>(UnitObject),
+                    classId,
+                    subtile.x,
+                    subtile.y),
+                .targetLevelId = *targetLevelId,
+                .subtileX = subtile.x,
+                .subtileY = subtile.y,
+                .exactClientX = client.x,
+                .exactClientY = client.y,
+                .useExactClientCoordinates = true,
+            },
+            .evidence = Detail::NavigationExitEvidence::RuntimeObject,
+        });
+    if (walk.batch->traversalLimited) return D2RL::Units::Visit::Stop;
+    return D2RL::Units::Visit::Continue;
+}
+
+// The exits that are objects, such as a quest portal. They exist only in active rooms, so a level
+// without one is not walked; ResolveRoomTileExitsUnchecked counts its rooms as pending. Call it
+// after every room of the level was read.
+[[nodiscard]] auto ResolveDynamicProgressionObjects(
         std::int32_t currentLevelId,
         CandidateBatch& batch) noexcept -> bool {
-    if (!HasDynamicMainProgressionTargetFor(currentLevelId)) return true;
-    if (!IsAlignedPointer(activeRoom)) return false;
-
-    auto* unit = static_cast<std::uint8_t*>(
-        GetFirstUnitInRoom(activeRoom));
-    std::size_t unitCount{};
-    while (unit != nullptr && unitCount < MaximumUnitsPerRoom) {
-        if (!IsAlignedPointer(unit)) return false;
-        auto* const nextUnit = static_cast<std::uint8_t*>(
-            GetNextUnitInRoom(unit));
-        if (nextUnit == unit) {
-            batch.traversalLimited = true;
-            return false;
-        }
-
-        if (GetUnitType(unit) == UnitObject) {
-            const auto classId = ReadNativeUnitClassId(unit);
-            const auto targetLevelId = DynamicMainProgressionTargetFor(
-                currentLevelId,
-                classId);
-            if (targetLevelId.has_value()
-                && GetUnitDataContext(unit) == dataContext
-                && GetUnitRoom(unit) == activeRoom) {
-                const auto exactClientX = GetUnitClientCoordX(unit);
-                const auto exactClientY = GetUnitClientCoordY(unit);
-                NavigationNativePoint subtile{};
-                if (!ConvertNavigationClientToSubtileCoordinates(
-                        exactClientX,
-                        exactClientY,
-                        subtile)) {
-                    return false;
-                }
-                UpsertExitCandidate(
-                    batch,
-                    Detail::NavigationExitSelection{
-                        .candidate = NavigationExitCandidate{
-                            .destinationId = MakeDestinationId(
-                                static_cast<std::uint32_t>(UnitObject),
-                                classId,
-                                subtile.x,
-                                subtile.y),
-                            .targetLevelId = *targetLevelId,
-                            .subtileX = subtile.x,
-                            .subtileY = subtile.y,
-                            .exactClientX = exactClientX,
-                            .exactClientY = exactClientY,
-                            .useExactClientCoordinates = true,
-                        },
-                        .evidence =
-                            Detail::NavigationExitEvidence::RuntimeObject,
-                    });
-                if (batch.traversalLimited) return false;
-            }
-        }
-
-        unit = nextUnit;
-        ++unitCount;
-    }
-    if (unit != nullptr) {
-        batch.traversalLimited = true;
-        return false;
-    }
-    return true;
+    if (!batch.activeRoomSeen || !HasDynamicMainProgressionTargetFor(currentLevelId)) return true;
+    DynamicProgressionWalk walk{.levelId = currentLevelId, .batch = &batch};
+    return UnitReads::ForEach(
+            D2RL::Units::KindObject, CollectDynamicProgressionObject, &walk)
+        && walk.valid && !batch.traversalLimited;
 }
 
 void FinalizeExitCandidates(CandidateBatch& batch) noexcept {
@@ -1575,8 +1511,9 @@ enum class VisibilityTargetResolution : std::uint8_t {
         // already-linked PresetUnit chains. A missing chain is deliberately
         // pending rather than a proved no-waypoint result, so the owner catalog
         // cannot be replaced by an empty entry.
-        const auto objectRecordCount = GetObjectsTxtRecordCount(dataContext);
-        if (objectRecordCount <= 0 || objectRecordCount > 1'000'000) {
+        UnitReads::ObjectRows objects{};
+        if (!UnitReads::Objects(objects) || objects.count == 0U
+                || objects.count > 1'000'000U) {
             return false;
         }
         auto* room = *reinterpret_cast<std::uint8_t**>(
@@ -1628,16 +1565,18 @@ enum class VisibilityTargetResolution : std::uint8_t {
                     const auto relativeY = *reinterpret_cast<const std::int32_t*>(
                         preset + PresetRelativeYOffset);
                     if (presetType == PresetObject
-                        && classId >= 0 && classId < objectRecordCount
+                        && classId >= 0 && static_cast<std::uint32_t>(classId) < objects.count
                         && IsPresetWithinRoom(
                             roomRectangle.width,
                             roomRectangle.height,
                             relativeX,
                             relativeY)) {
-                        auto* const record = GetObjectsTxtRecord(dataContext, classId);
-                        if (record == nullptr) return false;
-                        if ((record[ObjectsTxtSubClassOffset]
-                                & ObjectsTxtWaypointSubClass) != 0U) {
+                        std::uint32_t subClass{};
+                        if (!UnitReads::ObjectSubClass(
+                                objects, static_cast<std::uint32_t>(classId), subClass)) {
+                            return false;
+                        }
+                        if ((subClass & ObjectsTxtWaypointSubClass) != 0U) {
                             Detail::NavigationWaypointPresetCandidate candidate{};
                             if (!CheckedGameTileCoordinate(
                                     roomRectangle.tileX,
@@ -1742,8 +1681,9 @@ enum class VisibilityTargetResolution : std::uint8_t {
         || roomRectangle.levelId != levelId) {
         return false;
     }
-    const auto objectRecordCount = GetObjectsTxtRecordCount(dataContext);
-    if (objectRecordCount <= 0 || objectRecordCount > 1'000'000) {
+    UnitReads::ObjectRows objects{};
+    if (!UnitReads::Objects(objects) || objects.count == 0U
+            || objects.count > 1'000'000U) {
         return false;
     }
 
@@ -1771,18 +1711,18 @@ enum class VisibilityTargetResolution : std::uint8_t {
         const auto relativeY = *reinterpret_cast<const std::int32_t*>(
             preset + PresetRelativeYOffset);
         if (presetType == PresetObject
-            && classId >= 0 && classId < objectRecordCount
+            && classId >= 0 && static_cast<std::uint32_t>(classId) < objects.count
             && IsPresetWithinRoom(
                 roomRectangle.width,
                 roomRectangle.height,
                 relativeX,
                 relativeY)) {
-            auto* const record = GetObjectsTxtRecord(dataContext, classId);
-            // ObjectsTxt is a packed 0x168-byte table. A valid record is not
-            // required to keep pointer-size alignment.
-            if (record == nullptr) return false;
-            if ((record[ObjectsTxtSubClassOffset]
-                    & ObjectsTxtWaypointSubClass) != 0U) {
+            std::uint32_t subClass{};
+            if (!UnitReads::ObjectSubClass(
+                    objects, static_cast<std::uint32_t>(classId), subClass)) {
+                return false;
+            }
+            if ((subClass & ObjectsTxtWaypointSubClass) != 0U) {
                 std::int32_t candidateNativeTileX{};
                 std::int32_t candidateNativeTileY{};
                 std::int32_t subtileX{};
@@ -1913,13 +1853,7 @@ enum class VisibilityTargetResolution : std::uint8_t {
             || GetDrlgRoomFromActiveRoom(activeRoom) != room) {
             return false;
         }
-        if (!ResolveDynamicProgressionObjectsUnchecked(
-                dataContext,
-                activeRoom,
-                currentLevelId,
-                batch)) {
-            return false;
-        }
+        batch.activeRoomSeen = true;
     }
 
     Detail::NavigationRoomRectangle sourceRectangle{};
@@ -2354,29 +2288,19 @@ enum class VisibilityTargetResolution : std::uint8_t {
         const ClientLevelView& current,
         CandidateBatch& batch) noexcept -> bool {
     if (current.levelId != CanyonOfTheMagiLevelId) return true;
-    if (Base == nullptr || GetHoradricStaffTombLevelId == nullptr
-        || GetQuestState == nullptr || !IsAlignedPointer(current.drlg)) {
-        return false;
-    }
-
-    const auto tombLevelId = GetHoradricStaffTombLevelId(current.drlg);
-    if (tombLevelId < FirstTalRashaTombLevelId
-        || tombLevelId > LastTalRashaTombLevelId) {
-        batch.pendingCorrectTomb = true;
-        return true;
-    }
+    // ResolveClientLevel accepted the seed, so the roll of the game gives the same tomb.
+    const auto tombLevelId = DeriveCorrectTombLevelId(current.mapSeed);
     batch.correctTombLevelId = tombLevelId;
 
-    void* const questRecord = *reinterpret_cast<void**>(
-        Base + ClientQuestRecordPointerRva);
-    if (!IsAlignedPointer(questRecord)) {
+    // No value means the quest record is not readable yet, which is not "not granted".
+    const auto rewardGranted = UnitReads::LocalQuestFlag(
+        ActTwoQuestSixState,
+        QuestRewardGrantedBit);
+    if (!rewardGranted) {
         batch.pendingCorrectTomb = true;
         return true;
     }
-    batch.durielRewardGranted = GetQuestState(
-        questRecord,
-        ActTwoQuestSixStateFlag,
-        QuestRewardGrantedFlag) != 0;
+    batch.durielRewardGranted = *rewardGranted;
     batch.hasCorrectTombState = true;
 
     ++batch.requestedTargetLevelCount;
@@ -2423,24 +2347,11 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
         CandidateBatch& batch) noexcept -> bool {
     bool sehResult{};
     if (!RuffnecKk::SehCall([&] {
-            if (GetLocalDataContext == nullptr || GetLocalPlayer == nullptr
-                || GetDrlgRoomFromActiveRoom == nullptr
+            if (GetDrlgRoomFromActiveRoom == nullptr
                 || GetCollisionGrid == nullptr
-                || GetFirstUnitInRoom == nullptr
-                || IsRoomInTown == nullptr
-                || GetUnitDataContext == nullptr
-                || GetUnitClientCoordX == nullptr
-                || GetUnitClientCoordY == nullptr
-                || GetUnitRoom == nullptr
-                || GetNextUnitInRoom == nullptr
-                || GetUnitType == nullptr
                 || GetDrlgRoomLevelId == nullptr
-                || GetHoradricStaffTombLevelId == nullptr
-                || GetQuestState == nullptr
                 || GetLevelVis == nullptr
                 || GetLevelWarp == nullptr
-                || GetObjectsTxtRecordCount == nullptr
-                || GetObjectsTxtRecord == nullptr
                 || FindWaypointRoomAndCoordinates == nullptr) {
                 { sehResult = false; return; }
             }
@@ -2449,11 +2360,8 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
                 || current.dataContext >= 8U) {
                 { sehResult = false; return; }
             }
-            auto* const activeRoom = static_cast<std::uint8_t*>(
-                current.activeRoom);
             auto* const level = static_cast<std::uint8_t*>(current.level);
-            if (!IsAlignedPointer(activeRoom)
-                || !IsAlignedPointer(level)
+            if (!IsAlignedPointer(level)
                 || !IsAlignedPointer(current.drlg)) {
                 { sehResult = false; return; }
             }
@@ -2464,10 +2372,16 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
                 { sehResult = false; return; }
             }
             batch.levelId = levelId;
-            batch.inTown = IsRoomInTown(activeRoom) != 0;
+            // The town flag must belong to the level resolved above. During a level change the two
+            // can differ for a moment; the refresh then fails and is retried.
+            D2RL::Units::UnitInfo player{};
+            if (!UnitReads::LocalPlayer(player)
+                || player.levelId != static_cast<std::uint32_t>(levelId)) {
+                { sehResult = false; return; }
+            }
+            batch.inTown = (player.flags & D2RL::Units::UnitInTown) != 0U;
 
             if (!batch.inTown) {
-                // Correct-tomb selection retains its existing quest-state witness.
                 // Mod routes are prepared below from the loaded direct Vis links.
                 if (!PrepareCanyonCorrectTombUnchecked(current, batch)) {
                     { sehResult = false; return; }
@@ -2526,7 +2440,10 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
                 ++batch.roomCount;
             }
             if (room != nullptr) batch.traversalLimited = true;
-            if (batch.traversalLimited) { sehResult = false; return; }
+            if (batch.traversalLimited
+                || !ResolveDynamicProgressionObjects(levelId, batch)) {
+                { sehResult = false; return; }
+            }
             FinalizeExitCandidates(batch);
             FinalizeCanyonCorrectTomb(batch);
             { sehResult = true; return; }
@@ -2699,7 +2616,8 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
                         room + DrlgRoomNextOffset);
                     ++roomCount;
                 }
-                if (room != nullptr || batch.traversalLimited) {
+                if (room != nullptr || batch.traversalLimited
+                        || !ResolveDynamicProgressionObjects(sourceLevelId, batch)) {
                     { sehResult = false; return; }
                 }
                 const auto pendingExits = batch.pendingCollisionRoomCount != 0U
@@ -2825,7 +2743,10 @@ void FinalizeCanyonCorrectTomb(CandidateBatch& batch) noexcept {
                     room + DrlgRoomNextOffset);
                 ++roomCount;
             }
-            if (room != nullptr || batch.traversalLimited) { sehResult = false; return; }
+            if (room != nullptr || batch.traversalLimited
+                || !ResolveDynamicProgressionObjects(sourceLevelId, batch)) {
+                { sehResult = false; return; }
+            }
             pendingWaypoint = batch.pendingWaypoint;
             pendingExits = batch.pendingCollisionRoomCount != 0U
                 || batch.pendingRoomTileRoomCount != 0U
@@ -3187,31 +3108,21 @@ auto InitializeNavigationResolver(
         Base = nullptr;
         return false;
     }
-    GetLocalDataContext = At<GetLocalDataContextFn>(GetLocalDataContextRva);
-    GetLocalPlayer = At<GetLocalPlayerFn>(GetLocalPlayerRva);
+    if (!UnitReads::Bind(context) || !UnitReads::BindWorld(context)
+            || !UnitReads::BindTables(context)) {
+        context->LogWarn(
+            "MapSense: D2RLoader's UnitService, WorldService or DataTableService lacks a call navigation needs; navigation stays off.");
+        Context = nullptr;
+        Base = nullptr;
+        return false;
+    }
     GetDrlgRoomFromActiveRoom = At<GetDrlgRoomFromActiveRoomFn>(
         GetDrlgRoomFromActiveRoomRva);
     GetCollisionGrid = At<GetCollisionGridFn>(GetCollisionGridRva);
-    GetFirstUnitInRoom = At<GetFirstUnitInRoomFn>(
-        GetFirstUnitInRoomRva);
-    IsRoomInTown = At<IsRoomInTownFn>(IsRoomInTownRva);
-    GetUnitDataContext = At<GetUnitDataContextFn>(GetUnitDataContextRva);
-    GetUnitClientCoordX = At<GetUnitClientCoordFn>(GetUnitClientCoordXRva);
-    GetUnitClientCoordY = At<GetUnitClientCoordFn>(GetUnitClientCoordYRva);
-    GetUnitRoom = At<GetUnitRoomFn>(GetUnitRoomRva);
-    GetNextUnitInRoom = At<GetNextUnitInRoomFn>(GetNextUnitInRoomRva);
-    GetUnitType = At<GetUnitTypeFn>(GetUnitTypeRva);
     GetDrlgRoomLevelId = At<GetDrlgRoomLevelIdFn>(
         GetDrlgRoomLevelIdRva);
-    GetHoradricStaffTombLevelId = At<GetHoradricStaffTombLevelIdFn>(
-        GetHoradricStaffTombLevelIdRva);
-    GetQuestState = At<GetQuestStateFn>(GetQuestStateRva);
     GetLevelVis = At<GetLevelVisFn>(GetLevelVisRva);
     GetLevelWarp = At<GetLevelWarpFn>(GetLevelWarpRva);
-    GetObjectsTxtRecordCount = At<GetObjectsTxtRecordCountFn>(
-        GetObjectsTxtRecordCountRva);
-    GetObjectsTxtRecord = At<GetObjectsTxtRecordFn>(
-        GetObjectsTxtRecordRva);
     FindWaypointRoomAndCoordinates =
         At<FindWaypointRoomAndCoordinatesFn>(
             FindWaypointRoomAndCoordinatesRva);
@@ -3231,25 +3142,11 @@ auto BindNavigationResolverCatalog(
 void ShutdownNavigationResolver() noexcept {
     Active.store(false, std::memory_order_release);
     ResolverCatalog.store(nullptr, std::memory_order_release);
-    GetLocalDataContext = nullptr;
-    GetLocalPlayer = nullptr;
     GetDrlgRoomFromActiveRoom = nullptr;
     GetCollisionGrid = nullptr;
-    GetFirstUnitInRoom = nullptr;
-    IsRoomInTown = nullptr;
-    GetUnitDataContext = nullptr;
-    GetUnitClientCoordX = nullptr;
-    GetUnitClientCoordY = nullptr;
-    GetUnitRoom = nullptr;
-    GetNextUnitInRoom = nullptr;
-    GetUnitType = nullptr;
     GetDrlgRoomLevelId = nullptr;
-    GetHoradricStaffTombLevelId = nullptr;
-    GetQuestState = nullptr;
     GetLevelVis = nullptr;
     GetLevelWarp = nullptr;
-    GetObjectsTxtRecordCount = nullptr;
-    GetObjectsTxtRecord = nullptr;
     FindWaypointRoomAndCoordinates = nullptr;
     Base = nullptr;
     Context = nullptr;

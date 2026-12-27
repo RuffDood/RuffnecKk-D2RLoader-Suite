@@ -1426,7 +1426,7 @@ auto DropdownEntryAtScreenPoint(LONG x, LONG y,
 auto DropdownHitPoint(POINT screen, POINT& point) noexcept -> bool {
     point = screen;
     if (!DropdownRectInClientSpace.load(std::memory_order_acquire)) return true;
-    HWND window = RuffnecKk::MapSense::GetD3D12ImGuiHostStatus().gameWindow;
+    HWND window = RuffnecKk::MapSense::GetD3D12ImGuiGameWindow();
     if (window == nullptr || !IsWindow(window)) {
         window = GetForegroundWindow();
         DWORD processId{};
