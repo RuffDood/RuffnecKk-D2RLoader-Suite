@@ -1,0 +1,27 @@
+#include <D2RLPlugin/resource.h>
+#include <D2RLPlugin/version.h>
+
+D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_ABI_VERSION) }
+
+1 VERSIONINFO
+FILEVERSION 0,2,0,0
+PRODUCTVERSION 0,2,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904B0"
+    BEGIN
+      VALUE "CompanyName", "RuffnecKk"
+      VALUE "FileDescription", "Lets Impale, Sacrifice and Smite deal critical hits."
+      VALUE "FileVersion", "0.2.0"
+      VALUE "InternalName", "ruffneckk-expanded-critical-strike"
+      VALUE "OriginalFilename", "d2rl-ruffneckk-expanded-critical-strike.dll"
+      VALUE "ProductName", "Expanded Critical Strike"
+      VALUE "ProductVersion", "0.2.0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0409, 1200
+  END
+END

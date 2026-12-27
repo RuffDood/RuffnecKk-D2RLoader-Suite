@@ -18,7 +18,8 @@
       "ruffneckk-remote-stash": "9345b9508b2448189fc41c97d7c31cbce07a0311",
       "ruffneckk-bulk-skill-point-allocation": "9345b9508b2448189fc41c97d7c31cbce07a0311",
       "ruffneckk-charm-aura-trigger-fix": "9345b9508b2448189fc41c97d7c31cbce07a0311",
-      "ruffneckk-item-durability": "9345b9508b2448189fc41c97d7c31cbce07a0311"
+      "ruffneckk-item-durability": "9345b9508b2448189fc41c97d7c31cbce07a0311",
+      "ruffneckk-expanded-critical-strike": "9345b9508b2448189fc41c97d7c31cbce07a0311"
     },
     "loaderArchiveSha256": "923B4933476A8649B7D7C4B50286C0E7FC64CE013B561A446C152A41868C4EDB",
     "d2rCoreSha256": "013B047612BFF0EB564891037508FD43D03AFDFB20BFEB9B5BC683B36559FFC6"
@@ -849,6 +850,13 @@
       "source": "plugins/charm-aura-trigger-fix/src/plugin.cpp",
       "fixedWrites": [],
       "noFixedWritesReason": "Uses PluginSDK services only: the resurrect listener, the inventory, item, stat and skill services. It installs no hook, calls no game address and patches no image bytes.",
+      "dynamicAllocations": []
+    },
+    {
+      "id": "ruffneckk-expanded-critical-strike",
+      "source": "plugins/expanded-critical-strike/src/plugin.cpp",
+      "fixedWrites": [],
+      "noFixedWritesReason": "Uses PluginSDK services only: the damage build, damage and hit listeners, and the stat and unit services. It installs no hook, calls no game address and patches no image bytes.",
       "dynamicAllocations": []
     }
   ],
