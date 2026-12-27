@@ -171,8 +171,8 @@ struct D3D12ImGuiHostStatus {
 
 // Configure a player-owned D2R font before host initialization. The host
 // copies the path and preloads the bytes before the first render callback.
-// Passing nullptr clears the optional font and preserves the localized system
-// fallback used by the menu and unsupported scripts.
+// With nullptr, or a file that does not load, the host reads the font from the
+// game's archives. The localized system font stays the last fallback.
 void SetD3D12ImGuiAutomapFontPath(const wchar_t* path) noexcept;
 // Configures the strict MSP1 companion package before renderer startup.
 // Missing or invalid data disables only the atlas underlay.

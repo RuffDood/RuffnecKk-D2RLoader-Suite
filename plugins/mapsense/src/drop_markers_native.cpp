@@ -23,7 +23,6 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
-#include <fstream>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -686,14 +685,6 @@ auto CheckBytes(std::uintptr_t rva,
         rva, expected.data(), static_cast<std::uint32_t>(expected.size()));
 }
 
-auto ReadWholeFile(const std::filesystem::path& path, std::string& text) -> bool {
-    std::ifstream stream(path, std::ios::binary);
-    if (!stream) return false;
-    text.assign(std::istreambuf_iterator<char>(stream),
-                std::istreambuf_iterator<char>());
-    return true;
-}
-
 auto LocalizedName(const std::string& key, const std::string& fallback)
         -> std::string {
     RuffnecKk::Localization::Service service;
@@ -922,14 +913,17 @@ auto DropMarkersPillarAvailability() noexcept -> DropPillarAvailability {
 }
 
 auto LoadDropMarkersRows(
-        std::span<const std::filesystem::path> excelDirectories) noexcept
+        std::span<const std::filesystem::path> modDirectories,
+        std::span<const std::filesystem::path> vanillaDirectories) noexcept
         -> std::size_t {
     try {
+        std::size_t vanillaTables = 0;
         const auto read = [&](const char* name, std::string& text) {
-            for (const auto& directory : excelDirectories) {
-                if (ReadWholeFile(directory / name, text)) return true;
-            }
-            return false;
+            const auto source = ReadDropTable(
+                modDirectories, vanillaDirectories, name, text);
+            if (source == DropTableSource::Vanilla) ++vanillaTables;
+            return source == DropTableSource::Mod
+                || source == DropTableSource::Vanilla;
         };
         // The runes come from the game's loaded tables; the TXT files give the rest.
         std::vector<UnitReads::RuneRow> loadedRunes;
@@ -952,19 +946,19 @@ auto LoadDropMarkersRows(
         std::string uniqueItems;
         std::string setItems;
         std::string sets;
-        const auto itemTexts = read("weapons.txt", weapons) && read("armor.txt", armor)
-            && read("misc.txt", misc);
+        const auto itemTexts = read("weapons", weapons) && read("armor", armor)
+            && read("misc", misc);
         if (!itemTexts && Context != nullptr) {
             Context->LogWarn(runesLoaded
-                ? "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the active tables; only runes are listed."
-                : "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the active tables; the item list is empty.");
+                ? "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the mod or in D2RLoader's vanilla tables; only runes are listed."
+                : "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the mod or in D2RLoader's vanilla tables; the item list is empty.");
         }
         if (!itemTexts && !runesLoaded) return 0U;
         // The tables that only add kind words, uniques and sets may be absent.
-        (void)read("itemtypes.txt", itemTypes);
-        (void)read("uniqueitems.txt", uniqueItems);
-        (void)read("setitems.txt", setItems);
-        (void)read("sets.txt", sets);
+        (void)read("itemtypes", itemTypes);
+        (void)read("uniqueitems", uniqueItems);
+        (void)read("setitems", setItems);
+        (void)read("sets", sets);
         std::optional<std::vector<DropRow>> parsed;
         if (itemTexts) {
             parsed = ParseDropCatalogue(DropTables{
@@ -1023,6 +1017,12 @@ auto LoadDropMarkersRows(
                 list->size(), counts[0], counts[1], counts[2], itemCounts[2],
                 counts[3], itemCounts[3]);
             Context->LogInfo(text);
+            if (vanillaTables != 0U) {
+                std::snprintf(text, sizeof(text),
+                    "MapSense drops: %zu of 7 item tables are vanilla; the active mod, if any, does not replace them.",
+                    vanillaTables);
+                Context->LogInfo(text);
+            }
         }
         return list->size();
     } catch (...) {

@@ -1,5 +1,6 @@
 #include "d3d12_imgui_host.hpp"
 #include "automap_sprite_package.hpp"
+#include "game_file.hpp"
 #include "ui_localization.hpp"
 #include "localized_fonts.hpp"
 
@@ -527,9 +528,29 @@ D3D12ImGuiTextureView AutomapSpriteTextureView{};
     }
 }
 
+// Reads Exocet from the game's archives, for a game without a mod or a mod
+// without the font. False when the archives do not give it (yet).
+[[nodiscard]] auto LoadGameAutomapFont(
+        const D2RL::PluginContext* context,
+        std::string& error) noexcept -> bool {
+    try {
+        if (!ReadGameFile(context,
+                "data/hd/ui/fonts/exocetblizzardot-medium.otf",
+                MaximumMapSenseSystemFontBytes,
+                MapSenseAutomapFontBytes, error)) {
+            return false;
+        }
+        LogInfo("MapSense: D2R Exocet font read from the game's archives.");
+        return true;
+    } catch (...) {
+        MapSenseAutomapFontBytes.clear();
+        return false;
+    }
+}
+
 // Run before the render listener is registered. Renderer initialization runs in
-// the render callback, so that path only consumes these immutable bytes and
-// never performs filesystem I/O.
+// the render callback, so that path only consumes these immutable bytes. Its
+// one read is Exocet from the archives, when they were not open yet here.
 void PreloadLocalizedMapSenseFonts() noexcept {
     static_cast<void>(LoadAutomapFontFile(
         MapSenseAutomapFontPath,
@@ -747,8 +768,8 @@ void LogMapSenseMenuScaleSelection(float scale) noexcept {
     if (written > 0) LogInfo(message.data());
 }
 
-// D2R ships Exocet in the active mod package. Load it from that player-owned
-// path instead of redistributing the font. It remains a separate atlas font:
+// Exocet comes from the active mod package or from the game's own archives, so
+// the plugin does not redistribute the font. It remains a separate atlas font:
 // any label containing a glyph absent from Exocet keeps the fully localized
 // Windows fallback above. The Western settings menu merges the same bytes.
 [[nodiscard]] auto AddAutomapMapSenseFont(ImFontAtlas& atlas) noexcept
@@ -1661,6 +1682,13 @@ void LogRendererInitTiming(
         // D2R remains the sole cursor owner.
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
         ImGui::GetPlatformIO().Platform_SetImeDataFn = StoreCaret;
+        if (MapSenseAutomapFontBytes.empty()) {
+            std::string error;
+            if (!LoadGameAutomapFont(Callbacks.context, error)) {
+                LogWarning(("MapSense: D2R Exocet font is unavailable: "
+                    + error).c_str());
+            }
+        }
         auto* const sharedFont =
             AddLocalizedMapSenseFont(*io.Fonts, MapSenseDefaultFontSize);
         if (sharedFont == nullptr) {
@@ -1677,11 +1705,10 @@ void LogRendererInitTiming(
                 "MapSense: renderer initialization failed while adding its selectable settings-menu fonts.");
         }
         MapSenseAutomapFont = AddAutomapMapSenseFont(*io.Fonts);
-        if (!MapSenseAutomapFontPath.empty()
-            && MapSenseAutomapFont == nullptr) {
+        if (MapSenseAutomapFont == nullptr) {
             LogWarning("MapSense: D2R Exocet font could not be loaded; automap labels use the localized system fallback.");
-        } else if (MapSenseAutomapFont != nullptr) {
-            LogInfo("MapSense: automap labels use D2R's Exocet font from the active mod package.");
+        } else {
+            LogInfo("MapSense: automap labels use D2R's Exocet font.");
         }
         ImGui::StyleColorsDark();
         if (!CreateBackendLocked()) {
@@ -2068,6 +2095,10 @@ auto InitializeD3D12ImGuiHost(
         return false;
     }
     PreloadLocalizedMapSenseFonts();
+    if (MapSenseAutomapFontBytes.empty()) {
+        std::string error;
+        static_cast<void>(LoadGameAutomapFont(callbacks.context, error));
+    }
     {
         std::scoped_lock lock(HostMutex);
         Callbacks = callbacks;

@@ -1,5 +1,7 @@
 #include "native_dropdown_art.hpp"
 
+#include "../game_file.hpp"
+
 #include <D2RLPlugin/api.h>
 
 #include <algorithm>
@@ -24,7 +26,7 @@ struct Frame {
     std::vector<std::uint8_t> pixels{};
 };
 
-auto ReadU16(const std::string& data, std::size_t offset) noexcept
+auto ReadU16(const std::vector<std::uint8_t>& data, std::size_t offset) noexcept
         -> std::uint16_t {
     return static_cast<std::uint16_t>(
         static_cast<std::uint8_t>(data[offset])
@@ -32,7 +34,7 @@ auto ReadU16(const std::string& data, std::size_t offset) noexcept
             static_cast<std::uint8_t>(data[offset + 1])) << 8U));
 }
 
-auto ReadU32(const std::string& data, std::size_t offset) noexcept
+auto ReadU32(const std::vector<std::uint8_t>& data, std::size_t offset) noexcept
         -> std::uint32_t {
     std::uint32_t value{};
     for (std::size_t index = 0; index < 4; ++index) {
@@ -51,61 +53,11 @@ void WriteUnsigned(std::vector<std::uint8_t>& bytes, std::size_t offset,
     }
 }
 
-auto ReadArchiveFile(const D2RL::PluginContext* context,
-        const char* path, std::string& bytes, std::string& error) -> bool {
-    using D2RL::Resources::Result;
-    const D2RL::ResourceService* files{};
-    if (context == nullptr
-            || context->QueryService(&files)
-                != D2RL::ServiceQueryResult::Success
-            || !D2RL::HasResourceServiceField(
-                files, D2RL::ResourceServiceCloseGameFileFieldEnd)
-            || files->openGameFile == nullptr
-            || files->getGameFileSize == nullptr
-            || files->readGameFile == nullptr
-            || files->closeGameFile == nullptr) {
-        error = "D2RLoader's ResourceService cannot read game files";
-        return false;
-    }
-
-    D2RL::Resources::GameFileHandle file{
-        D2RL::Resources::InvalidGameFileHandle};
-    const auto opened = files->openGameFile(context, path, &file);
-    if (opened != Result::Success) {
-        error = std::string("could not open game file (result=")
-            + std::to_string(static_cast<unsigned>(opened)) + "): " + path;
-        return false;
-    }
-
-    std::uint64_t size{};
-    bool success = files->getGameFileSize(context, file, &size)
-            == Result::Success
-        && size >= SpriteHeaderSize && size <= MaximumArchiveFileBytes;
-    if (success) {
-        try {
-            bytes.resize(static_cast<std::size_t>(size));
-        } catch (...) {
-            (void)files->closeGameFile(context, file);
-            throw;
-        }
-        std::uint32_t read{};
-        success = files->readGameFile(context, file, 0U, bytes.data(),
-                static_cast<std::uint32_t>(size), &read) == Result::Success
-            && read == size;
-    }
-    (void)files->closeGameFile(context, file);
-    if (!success) {
-        bytes.clear();
-        error = std::string("could not read game file: ") + path;
-    }
-    return success;
-}
-
-auto DecodeFrames(const std::string& bytes, std::uint32_t expectedWidth,
+auto DecodeFrames(const std::vector<std::uint8_t>& bytes, std::uint32_t expectedWidth,
         std::uint32_t expectedHeight, std::uint32_t expectedCount,
         std::vector<Frame>& frames) -> bool {
     frames.clear();
-    if (bytes.size() < SpriteHeaderSize || bytes.compare(0, 4, "SpA1") != 0
+    if (bytes.size() < SpriteHeaderSize || std::memcmp(bytes.data(), "SpA1", 4U) != 0
             || ReadU16(bytes, 4) != 31) {
         return false;
     }
@@ -307,8 +259,9 @@ auto Compose(const std::array<std::string, 3>& paths,
         std::string& error) -> bool {
     std::array<std::vector<Frame>, 3> pieces{};
     for (std::size_t index = 0; index < paths.size(); ++index) {
-        std::string bytes;
-        if (!ReadArchiveFile(context, paths[index].c_str(), bytes, error)) {
+        std::vector<std::uint8_t> bytes;
+        if (!RuffnecKk::MapSense::ReadGameFile(context, paths[index].c_str(),
+                MaximumArchiveFileBytes, bytes, error)) {
             return false;
         }
         if (!DecodeFrames(bytes, widths[index], height, 4, pieces[index])) {
