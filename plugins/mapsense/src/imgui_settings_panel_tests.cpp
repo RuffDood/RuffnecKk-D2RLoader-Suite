@@ -1,9 +1,11 @@
 #include "imgui_settings_panel.hpp"
+#include "map_occluders.hpp"
 #include "ui_localization.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h>
 
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <string>
@@ -41,6 +43,75 @@ void CheckCollapsedSections() {
     for (const auto section : Sections) {
         CHECK(Panel()->StateStorage.GetInt(Panel()->GetID(UiText(section)), 0) == 0);
     }
+}
+
+// Map symbols are cut out of the ground labels and tooltips on screen.
+void CheckMapOccluders() {
+    using namespace MapOccluders;
+    Registry registry;
+    std::vector<Rectangle> found;
+    registry.Publish(7U, {0.0F, 0.0F, 10.0F, 10.0F}, 1000U);
+    registry.Publish(7U, {5.0F, 0.0F, 15.0F, 10.0F}, 1010U); // moved
+    registry.Publish(TooltipKey, {50.0F, 50.0F, 90.0F, 90.0F}, 1010U);
+    registry.Publish(8U, {5.0F, 5.0F, 5.0F, 9.0F}, 1010U); // empty
+    registry.Collect(found, 1050U);
+    CHECK(found.size() == 2U && found[0].left == 5.0F);
+    registry.Collect(found, 1010U + LifetimeMilliseconds + 1U);
+    CHECK(found.empty());
+
+    // Each point is visible exactly once, or not at all under an occluder.
+    const std::vector<Rectangle> holes{{20.0F, 20.0F, 60.0F, 40.0F}, {50.0F, 30.0F, 120.0F, 70.0F}};
+    std::vector<Rectangle> parts;
+    VisibleParts({0.0F, 0.0F, 100.0F, 100.0F}, holes, parts);
+    const auto count = [](const std::vector<Rectangle>& all, float x, float y) {
+        return std::count_if(all.begin(), all.end(), [&](const Rectangle& r) {
+            return x >= r.left && x < r.right && y >= r.top && y < r.bottom;
+        });
+    };
+    for (float y = 0.5F; y < 100.0F; ++y) {
+        for (float x = 0.5F; x < 100.0F; ++x) {
+            if (count(parts, x, y) != (count(holes, x, y) == 0 ? 1 : 0)) {
+                CHECK(!"visible parts");
+                return;
+            }
+        }
+    }
+
+    // Drawing from before the map keeps its clip; map drawing loses the label's area.
+    ImGui::NewFrame();
+    auto& list = *ImGui::GetForegroundDrawList();
+    list.AddRectFilled({30.0F, 25.0F}, {40.0F, 35.0F}, IM_COL32_WHITE);
+    const auto first = list.IdxBuffer.Size;
+    list.AddRectFilled({10.0F, 10.0F}, {70.0F, 60.0F}, IM_COL32_WHITE);
+    const auto last = list.IdxBuffer.Size;
+    auto occluders = holes;
+    occluders.push_back({300.0F, 300.0F, 320.0F, 320.0F}); // covers no symbol
+    CutDrawing(list, first, occluders);
+    CHECK(occluders.size() == 2U);
+    list.AddRectFilled({30.0F, 25.0F}, {40.0F, 35.0F}, IM_COL32_WHITE); // drawn above
+    int before{};
+    int map{};
+    int after{};
+    for (const auto& command : list.CmdBuffer) {
+        if (command.ElemCount == 0U) continue;
+        const Rectangle clip{command.ClipRect.x, command.ClipRect.y,
+            command.ClipRect.z, command.ClipRect.w};
+        const auto begin = static_cast<int>(command.IdxOffset);
+        const auto covered = Overlap(clip, holes[0]) || Overlap(clip, holes[1]);
+        if (begin < first) {
+            ++before;
+            CHECK(covered && begin + static_cast<int>(command.ElemCount) == first);
+        } else if (begin < last) {
+            ++map;
+            CHECK(!covered && begin == first
+                && begin + static_cast<int>(command.ElemCount) == last);
+        } else {
+            ++after;
+            CHECK(covered);
+        }
+    }
+    CHECK(before == 1 && map > 1 && after == 1);
+    ImGui::Render();
 }
 
 // The Drop Markers list (#1173) drawn and clicked with no screen: the probe
@@ -127,11 +198,11 @@ void CheckDropMarkersList() {
     menu.Frame();
     menu.Frame();
     for (const auto* id : {"r30", "rin", "amu", "key", "u/rin", "s/amu"}) {
-        for (int column = 0; column < 5; ++column) {
+        for (int column = 0; column < 6; ++column) {
             CHECK(menu.Cell(id, column) != nullptr);
         }
     }
-    for (int column = 1; column < 5; ++column) CHECK(menu.Cell("", column) != nullptr);
+    for (int column = 1; column < 6; ++column) CHECK(menu.Cell("", column) != nullptr);
     CHECK(menu.Cell("u/rin", 0) != nullptr);
 
     // Ticking the Pop-up Text of a base row ticks every item behind it.
@@ -162,6 +233,10 @@ void CheckDropMarkersList() {
     CHECK(IsDropTicked(menu.drops, DropColumn::ChatLine, "key")
           && IsDropTicked(menu.drops, DropColumn::Popup, "key")
           && IsDropTicked(menu.drops, DropColumn::Pillar, "key"));
+    CHECK(IsDropTicked(menu.drops, DropColumn::Marker, "key"));
+    CHECK(menu.Click("key", 5));
+    CHECK(!IsDropTicked(menu.drops, DropColumn::Marker, "key"));
+    CHECK(menu.Click("key", 5));
     CHECK(menu.Click("key", 2));
     CHECK(!IsDropTicked(menu.drops, DropColumn::ChatLine, "key"));
     CHECK(RowAllTick(menu.drops, menu.rows[3]) == DropTick::Partial);
@@ -273,7 +348,7 @@ void CheckNameItemsSwitch() {
     menu.Frame();
     CHECK(menu.Cell("u/rin", 2) == nullptr && menu.Cell("s/amu", 2) == nullptr);
     for (const auto* id : {"u:Stone of Jordan", "u:Nagelring", "s:Angelic Wings"}) {
-        for (int column = 0; column < 5; ++column) {
+        for (int column = 0; column < 6; ++column) {
             CHECK(menu.Cell(id, column) != nullptr);
         }
     }
@@ -420,6 +495,7 @@ int main() {
     CheckCollapsedSections();
     CheckDropMarkersList();
     CheckNameItemsSwitch();
+    CheckMapOccluders();
     ImGui::DestroyContext();
     return Failures == 0 ? 0 : 1;
 }

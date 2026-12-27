@@ -466,6 +466,36 @@ struct MenuOptions {
     float positionY{0.04F};
 };
 
+// The automap marker of a ticked item on the ground, one style per kind of row.
+enum class DropMarkerShape : std::uint8_t {
+    X,
+    PlayerCross,
+    Dot,
+    Triangle,
+    Diamond,
+    Star,
+    Hexagon,
+};
+
+inline constexpr std::array<DropMarkerShape, 7> DropMarkerShapes{
+    DropMarkerShape::X, DropMarkerShape::PlayerCross, DropMarkerShape::Dot,
+    DropMarkerShape::Triangle, DropMarkerShape::Diamond, DropMarkerShape::Star,
+    DropMarkerShape::Hexagon};
+
+struct DropMarkerStyle {
+    DropMarkerShape shape{DropMarkerShape::Diamond};
+    RgbaColor color{};
+    float size{14.0F};
+};
+
+// The colors are the ones the Drop Markers list gives each kind.
+struct DropMarkerStyles {
+    DropMarkerStyle rune{DropMarkerShape::Diamond, {1.0F, 0.659F, 0.0F, 1.0F}, 16.0F};
+    DropMarkerStyle misc{DropMarkerShape::Dot, {0.922F, 0.922F, 0.922F, 1.0F}, 12.0F};
+    DropMarkerStyle unique{DropMarkerShape::Star, {0.780F, 0.702F, 0.467F, 1.0F}, 18.0F};
+    DropMarkerStyle set{DropMarkerShape::Triangle, {0.0F, 0.863F, 0.0F, 1.0F}, 16.0F};
+};
+
 // Drop Markers (#1170, #1171, #1172, #1173). `[drops]` maps an item key (the
 // item code, or "u:" or "s:" and the name of a unique or set item) to its Chat
 // line tick, `[drops.popup]` to its Pop-up tick and `[drops.pillar]` to its
@@ -483,6 +513,9 @@ struct DropsOptions {
     std::map<std::string, bool, std::less<>> chatLine{};
     std::map<std::string, bool, std::less<>> popup{};
     std::map<std::string, bool, std::less<>> pillar{};
+    // `[drops.marker]` ticks and `[drops.marker_style.<kind>]` looks.
+    std::map<std::string, bool, std::less<>> marker{};
+    DropMarkerStyles markerStyles{};
 };
 
 // The `[drops]` key of DropsOptions::nameItems. It is longer than any item
@@ -554,6 +587,23 @@ inline void SetDropPillar(
         std::string_view code,
         bool enabled) {
     drops.pillar.insert_or_assign(std::string(code), enabled);
+}
+
+// The Map Marker tick shares the same default: Pul to Zod on.
+[[nodiscard]] inline auto IsDropMarkerEnabled(
+        const DropsOptions& drops,
+        std::string_view code) noexcept -> bool {
+    const auto found = drops.marker.find(code);
+    return found == drops.marker.end()
+        ? DropChatLineDefault(code)
+        : found->second;
+}
+
+inline void SetDropMarker(
+        DropsOptions& drops,
+        std::string_view code,
+        bool enabled) {
+    drops.marker.insert_or_assign(std::string(code), enabled);
 }
 
 // A drop key is an item code (one to four ASCII letters or digits, as in the
@@ -810,6 +860,40 @@ inline auto ReadOptionalMonsterMarkerShape(
             "MapSense marker shape must be a string: " + std::string(key));
     }
     return ParseMonsterMarkerShape(*value);
+}
+
+inline constexpr std::array<std::string_view, DropMarkerShapes.size()> DropMarkerShapeNames{
+    "x", "player_cross", "dot", "triangle", "diamond", "star", "hexagon"};
+
+inline auto DropMarkerShapeToString(DropMarkerShape shape) noexcept -> std::string_view {
+    const auto index = static_cast<std::size_t>(shape);
+    return index < DropMarkerShapeNames.size() ? DropMarkerShapeNames[index] : "diamond";
+}
+
+inline auto ParseDropMarkerShape(std::string_view text) -> DropMarkerShape {
+    for (std::size_t index = 0U; index < DropMarkerShapeNames.size(); ++index) {
+        if (DropMarkerShapeNames[index] == text) return DropMarkerShapes[index];
+    }
+    throw std::runtime_error(
+        "MapSense item marker shapes must use x, player_cross, dot, triangle, diamond, star, or hexagon");
+}
+
+inline auto ReadDropMarkerStyle(
+        const toml::table& styles,
+        std::string_view key,
+        DropMarkerStyle fallback) -> DropMarkerStyle {
+    const auto* style = ReadOptionalTable(styles, key);
+    if (style == nullptr) return fallback;
+    RejectUnknownKeys(*style, {"shape", "color", "size"}, key);
+    if (const auto* node = style->get("shape")) {
+        const auto text = node->value<std::string>();
+        if (!text) throw std::runtime_error("MapSense item marker shape must be a string");
+        fallback.shape = ParseDropMarkerShape(*text);
+    }
+    fallback.color = ReadOptionalColor(*style, "color", fallback.color);
+    fallback.size = ReadOptionalFloat(*style, "size", fallback.size,
+        MinimumMonsterMarkerSize, MaximumMonsterMarkerSize);
+    return fallback;
 }
 
 inline auto ImmunityDisplayStyleToString(
@@ -1777,9 +1861,23 @@ inline auto ParseConfig(const toml::table& root) -> Config {
                 config.drops.nameItems = node.value<bool>().value_or(false);
                 continue;
             }
-            if (code == "popup" || code == "pillar") {
-                auto& ticks = code == "popup"
-                    ? config.drops.popup : config.drops.pillar;
+            if (code == "marker_style") {
+                const auto* const styles = node.as_table();
+                if (styles == nullptr) {
+                    throw std::runtime_error(
+                        "MapSense key has the wrong type: drops." + code);
+                }
+                RejectUnknownKeys(*styles, {"rune", "misc", "unique", "set"}, code);
+                auto& looks = config.drops.markerStyles;
+                looks.rune = ReadDropMarkerStyle(*styles, "rune", looks.rune);
+                looks.misc = ReadDropMarkerStyle(*styles, "misc", looks.misc);
+                looks.unique = ReadDropMarkerStyle(*styles, "unique", looks.unique);
+                looks.set = ReadDropMarkerStyle(*styles, "set", looks.set);
+                continue;
+            }
+            if (code == "popup" || code == "pillar" || code == "marker") {
+                auto& ticks = code == "popup" ? config.drops.popup
+                    : code == "pillar" ? config.drops.pillar : config.drops.marker;
                 const auto* const table = node.as_table();
                 if (table == nullptr) {
                     throw std::runtime_error(
@@ -2199,6 +2297,29 @@ inline auto SerializeConfig(const Config& config) -> std::string {
             output << "\"" << code << "\" = " << enabled << "\n";
         }
     }
+    output
+        << "\n"
+        << "[drops.marker]\n"
+        << "# Automap marker tick per item code (shown while the item lies on the\n"
+        << "# ground), same defaults as the chat line.\n";
+    for (const auto& [code, enabled] : config.drops.marker) {
+        if (IsValidDropItemCode(code)) {
+            output << "\"" << code << "\" = " << enabled << "\n";
+        }
+    }
+    output
+        << "\n"
+        << "# Automap marker looks: x, player_cross, dot, triangle, diamond, star or hexagon.\n";
+    const auto writeMarkerStyle = [&](std::string_view kind, const DropMarkerStyle& style) {
+        output << "[drops.marker_style." << kind << "]\n"
+               << "shape = \"" << DropMarkerShapeToString(style.shape) << "\"\n"
+               << "color = \"" << ColorToHex(style.color) << "\"\n"
+               << "size = " << style.size << "\n";
+    };
+    writeMarkerStyle("rune", config.drops.markerStyles.rune);
+    writeMarkerStyle("misc", config.drops.markerStyles.misc);
+    writeMarkerStyle("unique", config.drops.markerStyles.unique);
+    writeMarkerStyle("set", config.drops.markerStyles.set);
     output
         << "\n"
         << "[menu]\n"
