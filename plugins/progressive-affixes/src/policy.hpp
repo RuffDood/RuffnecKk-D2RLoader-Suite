@@ -54,9 +54,24 @@ struct WeightedCategory {
     std::vector<WeightedStep> steps;
 };
 
+// The columns of an [affix_tiers] row.
+constexpr std::size_t AffixTierQualities = 3; // magic, rare, crafted
+
+// Weighting of the tier reroll per quality from an item level up, in hundredths
+// of a percent. 0 = vanilla.
+struct AffixTierStep {
+    std::int32_t minimumItemLevel{};
+    std::array<std::uint32_t, AffixTierQualities> weights{};
+};
+
 struct Config {
     bool enabled{};
     bool diagnostics{};
+    // false (the default): the reroll is not installed, whatever the rows say.
+    bool affixTiersEnabled{};
+    std::vector<AffixTierStep> affixTiers; // by item level, lowest first
+    // false: the row's percentage is the chance, whatever tier was picked first.
+    bool dynamicRerollPercentage{true};
     std::vector<MagicCategory> magic;
     std::vector<WeightedCategory> rare;
     std::vector<WeightedCategory> crafted;
@@ -370,6 +385,7 @@ private:
         None,
         Plugin,
         Diagnostics,
+        AffixTiers,
         SimpleMagic,
         SimpleRareJewels,
         SimpleRegularRare,
@@ -393,6 +409,7 @@ private:
     bool advancedSeen_{};
     bool pluginSeen_{};
     bool diagnosticsTableSeen_{};
+    bool affixTiersSeen_{};
     std::optional<bool> legacyDiagnostics_;
     std::optional<bool> tableDiagnostics_;
     std::unordered_set<std::string> seen_;
@@ -434,6 +451,14 @@ private:
             }
             diagnosticsTableSeen_ = true;
             section_ = Section::Diagnostics;
+            return;
+        }
+
+        // Belongs to both formats, so it does not count as a simple table.
+        if (name == "affix_tiers") {
+            if (affixTiersSeen_) throw std::invalid_argument("unknown or duplicate table: " + name);
+            affixTiersSeen_ = true;
+            section_ = Section::AffixTiers;
             return;
         }
 
@@ -487,6 +512,7 @@ private:
         switch (section_) {
         case Section::Plugin: return "plugin." + key;
         case Section::Diagnostics: return "diagnostics." + key;
+        case Section::AffixTiers: return "affix_tiers." + key;
         case Section::SimpleMagic: return "magic." + key;
         case Section::SimpleRareJewels: return "rare_jewels." + key;
         case Section::SimpleRegularRare: return "regular_rare_items." + key;
@@ -538,6 +564,11 @@ private:
             }
             tableDiagnostics_ = ParseBoolean(value);
             break;
+        case Section::AffixTiers:
+            if (key == "enabled") config_.affixTiersEnabled = ParseBoolean(value);
+            else if (key == "dynamic_reroll_percentage") config_.dynamicRerollPercentage = ParseBoolean(value);
+            else ParseAffixTierStep(key, value);
+            break;
         case Section::SimpleMagic:
             if (key == "weapons_and_armor") simpleMagic_.weaponsAndArmor = ParseInteger(value);
             else if (key == "jewels_rings_and_amulets") simpleMagic_.jewelsRingsAndAmulets = ParseInteger(value);
@@ -578,6 +609,28 @@ private:
         default:
             throw std::invalid_argument("assignments must belong to a supported table");
         }
+    }
+
+    void ParseAffixTierStep(const std::string& key, const std::string& value) {
+        constexpr std::string_view prefix = "from_level_";
+        if (!key.starts_with(prefix) || key.size() == prefix.size()) {
+            throw std::invalid_argument("unknown affix_tiers setting: " + key);
+        }
+        auto& steps = config_.affixTiers;
+        if (steps.size() >= MaxStepsPerCategory) throw std::invalid_argument("too many affix_tiers steps");
+        const auto level = ParseInteger(std::string_view(key).substr(prefix.size()));
+        if (level < 1 || level > 255) throw std::invalid_argument("affix_tiers levels must be within 1..255");
+        const auto weights = ParsePercentageArray(value);
+        if (weights.size() != AffixTierQualities) {
+            throw std::invalid_argument("affix_tiers rows are [magic, rare, crafted]");
+        }
+        const auto after = std::find_if(steps.begin(), steps.end(), [&](const auto& step) {
+            return step.minimumItemLevel >= level;
+        });
+        if (after != steps.end() && after->minimumItemLevel == level) {
+            throw std::invalid_argument("duplicate affix_tiers level: " + key);
+        }
+        steps.insert(after, AffixTierStep{level, {weights[0], weights[1], weights[2]}});
     }
 
     static void ParseSimpleWeightedStep(
@@ -798,6 +851,21 @@ inline const Step* FindStep(const std::vector<Step>& steps, std::int32_t itemLev
         selected = &step;
     }
     return selected;
+}
+
+// 0 below the first row, and for a quality the rows do not raise.
+inline std::uint32_t AffixTierWeight(
+        const std::vector<AffixTierStep>& steps,
+        std::size_t quality,
+        std::int32_t itemLevel) noexcept {
+    const auto* step = FindStep(steps, itemLevel);
+    return step && quality < AffixTierQualities ? step->weights[quality] : 0;
+}
+
+inline bool AnyAffixTiers(const std::vector<AffixTierStep>& steps) noexcept {
+    return std::any_of(steps.begin(), steps.end(), [](const auto& step) {
+        return std::any_of(step.weights.begin(), step.weights.end(), [](auto weight) { return weight != 0; });
+    });
 }
 
 inline std::uint32_t TotalWeight(const WeightedStep& step) noexcept {

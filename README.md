@@ -40,7 +40,7 @@ or tests that belong to that component. The table highlights several of those pl
 | Ethereal Item Rules | Controls which items can become ethereal and how often. | Chance, excluded item types, Set items, and Indestructible items. |
 | Item Durability | Adjusts durability loss and can give bows durability. | Loss resistance, ethereal durability, and bow durability. |
 | Larzuk Sockets | Allows tweaking Larzuk's socket reward by difficulty and item quality. | Minimum and maximum sockets rewarded (by quality). |
-| Progressive Affixes | Controls how many affixes Magic, Rare, and Crafted items receive. | Automatic or progressive item-level rules. |
+| Progressive Affixes | Controls how many affixes Magic, Rare, and Crafted items receive, and how likely their higher tiers are. | Automatic or progressive item-level rules. |
 | Repair Costs Cap | Limits repair prices and can add permanent durability wear. | Gold cap and wear chance. |
 | Enhanced Damage Min/Max Fix | Fixes off-weapon Enhanced Damage with flat damage bonuses. | No extra options. |
 | Burn Damage Fix | Restores Burn damage, applies fire resistance and mastery, and adds a burning overlay. | No extra options. |

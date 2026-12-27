@@ -1,6 +1,7 @@
 #include "policy.hpp"
 #include "rare_patch.hpp"
 #include "relay.hpp"
+#include "tier_reroll.hpp"
 
 #include <algorithm>
 #include <array>
@@ -11,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 using namespace RuffnecKk::ProgressiveAffixes;
 
@@ -50,6 +52,207 @@ void CheckDistribution(
     Check(actual == expected);
 }
 
+PropertyInfo Property(std::initializer_list<std::pair<int, int>> slots) {
+    PropertyInfo info;
+    info.stats.fill(-1);
+    std::size_t slot{};
+    for (const auto& [function, stat] : slots) {
+        info.functions[slot] = static_cast<std::uint8_t>(function);
+        info.stats[slot++] = stat;
+    }
+    return info;
+}
+
+AffixRecord Affix(std::int32_t group, AffixProperty first, AffixProperty second = {-1, 0, 0, 0}) {
+    AffixRecord affix{};
+    affix.group = group;
+    affix.properties = {first, second, AffixProperty{-1, 0, 0, 0}};
+    return affix;
+}
+
+void CheckTiers() {
+    // 0 life, 1-2 attack speed, 3 poison, 4-5 class skills, 6 enhanced damage,
+    // 7 fire range, 8-9 fire minimum and maximum, 10 charged skill
+    const std::vector<PropertyInfo> properties{
+        Property({{1, 7}}),
+        Property({{8, 93}}),
+        Property({{8, 93}}),
+        Property({{15, 57}, {16, 58}, {17, 59}}),
+        Property({{21, 83}}),
+        Property({{21, 83}}),
+        Property({{7, -1}}),
+        Property({{15, 48}, {16, 49}}),
+        Property({{1, 48}}),
+        Property({{1, 49}}),
+        Property({{19, 204}}),
+    };
+    const auto lookup = [&](std::int32_t code) -> const PropertyInfo* {
+        return code >= 0 && static_cast<std::size_t>(code) < properties.size()
+            ? &properties[static_cast<std::size_t>(code)]
+            : nullptr;
+    };
+    const auto family = [&](const AffixRecord& affix) {
+        Family result;
+        Check(MakeFamily(affix, lookup, result));
+        return result;
+    };
+    Check(family(Affix(1, {0, 0, 1, 5})) == family(Affix(1, {0, 0, 81, 100})));
+    Check(family(Affix(1, {0, 0, 1, 5})) != family(Affix(2, {0, 0, 1, 5})));
+    Check(family(Affix(7, {1, 0, 10, 10})) == family(Affix(7, {2, 0, 30, 30})));
+    Check(family(Affix(9, {4, 0, 1, 1})) != family(Affix(9, {5, 0, 1, 1})));
+    Check(family(Affix(3, {10, 36, 20, 1})) == family(Affix(3, {10, 36, 40, 5})));
+    Check(family(Affix(3, {10, 36, 20, 1})) != family(Affix(3, {10, 47, 20, 1})));
+    Check(family(Affix(4, {6, 0, 10, 20})) != family(Affix(4, {0, 0, 10, 20})));
+    Check(family(Affix(5, {7, 0, 1, 3})) == family(Affix(5, {8, 0, 1, 1}, {9, 0, 3, 3})));
+    Family unknown;
+    Check(!MakeFamily(Affix(1, {99, 0, 1, 1}), lookup, unknown));
+
+    const auto rank = [&](const AffixRecord& affix) { return MakeRank(affix, lookup); };
+    Check(rank(Affix(1, {0, 0, 31, 40})) > rank(Affix(1, {0, 0, 11, 20})));
+    // Requirement reductions are negative: the larger reduction is better.
+    Check(rank(Affix(1, {0, 0, -30, -30})) > rank(Affix(1, {0, 0, -20, -20})));
+    // Per-level properties keep their size in the parameter.
+    Check(rank(Affix(1, {0, 6, 0, 0})) > rank(Affix(1, {0, 4, 0, 0})));
+    // A lower poison rate over a longer time can be the better affix.
+    Check(rank(Affix(6, {3, 150, 100, 100})) > rank(Affix(6, {3, 50, 120, 120})));
+    Check(rank(Affix(5, {8, 0, 1, 1}, {9, 0, 3, 3})) == rank(Affix(5, {7, 0, 1, 3})));
+
+    // Four tiers with weights 4/3/2/1; two rows share the second tier.
+    const std::vector<TierCandidate> candidates{
+        {10, 4, {1}}, {11, 2, {2}}, {12, 1, {2}}, {13, 2, {3}}, {14, 1, {4}},
+    };
+    const auto reroll = [&](std::uint32_t picked, std::uint32_t weighting,
+                            std::initializer_list<std::uint32_t> values, std::size_t calls) {
+        std::vector<std::uint32_t> queue(values);
+        std::size_t used{};
+        const auto result = RerollTier(candidates, picked, weighting, [&](std::uint32_t range) {
+            Check(used < queue.size() && queue[used] < range);
+            return queue[used++];
+        });
+        Check(used == calls);
+        return result;
+    };
+    Check(reroll(10, 0, {}, 0) == 10);
+    Check(reroll(14, FullWeighting, {}, 0) == 14);
+    Check(reroll(99, FullWeighting, {}, 0) == 99);
+    // Four tiers at 50%, out of 30000: the lowest rolls again 75% of the time,
+    // the second 58.33% and the third 41.67%.
+    Check(reroll(10, 5000, {22'499, 9}, 2) == 14);
+    Check(reroll(10, 5000, {22'500}, 1) == 10);
+    Check(reroll(11, 5000, {17'499, 9}, 2) == 14);
+    Check(reroll(11, 5000, {17'500}, 1) == 11);
+    Check(reroll(13, 5000, {12'499, 9}, 2) == 14);
+    Check(reroll(13, 5000, {12'500}, 1) == 13);
+    // A weighting above 100% counts as 100%.
+    Check(reroll(13, 2 * FullWeighting, {29'999, 9}, 2) == 14);
+    // A second roll that is not better keeps the first, the same tier included.
+    Check(reroll(13, FullWeighting, {0, 0}, 2) == 13);
+    Check(reroll(11, FullWeighting, {0, 6}, 2) == 11);
+
+    // The exact odds at full weighting over every pair of rolls.
+    std::array<std::uint32_t, 4> counts{};
+    const std::vector<TierCandidate> even{{0, 1, {1}}, {1, 1, {2}}, {2, 1, {3}}, {3, 1, {4}}};
+    for (std::uint32_t first = 0; first < 4; ++first) {
+        for (std::uint32_t chance = 0; chance < 4; ++chance) {
+            for (std::uint32_t second = 0; second < 4; ++second) {
+                bool decided{};
+                ++counts[RerollTier(even, first, FullWeighting, [&](std::uint32_t range) {
+                    if (decided) return second;
+                    decided = true;
+                    return chance * range / 4;
+                })];
+            }
+        }
+    }
+    // Full weighting is the better of two rolls, with or without the lean.
+    Check(counts == std::array<std::uint32_t, 4>{4, 12, 20, 28});
+    counts = {};
+    for (std::uint32_t first = 0; first < 4; ++first) {
+        for (std::uint32_t chance = 0; chance < 4; ++chance) {
+            for (std::uint32_t second = 0; second < 4; ++second) {
+                bool decided{};
+                ++counts[RerollTier(even, first, FullWeighting, [&](std::uint32_t range) {
+                    if (decided) return second;
+                    decided = true;
+                    return chance * range / 4;
+                }, false)];
+            }
+        }
+    }
+    Check(counts == std::array<std::uint32_t, 4>{4, 12, 20, 28});
+    // Without the lean the third tier rolls again half the time at 50%.
+    std::uint32_t call{};
+    Check(RerollTier(candidates, 13, 5000, [&](std::uint32_t range) {
+        return call++ == 0 ? range / 2 - 1 : 9;
+    }, false) == 14);
+
+    Check(IsRequestedRow(786, 785, 1));
+    Check(!IsRequestedRow(912, 785, 1));
+    Check(!IsRequestedRow(1, 0, 0));
+    Check(!IsRequestedRow(1, 0, -1));
+
+    AffixRecord row = Affix(1, {0, 0, 1, 1});
+    row.spawnable = 1;
+    row.frequency = 3;
+    row.level = 20;
+    row.forClass = 255;
+    AffixRoll roll{.affixLevel = 20};
+    Check(CanRoll(row, roll));
+    Check(AffixWeight(row, roll) == 3);
+    roll.magicLevel = 3;
+    Check(AffixWeight(row, roll) == 60);
+    roll.needsRare = true;
+    Check(!CanRoll(row, roll));
+    row.rare = 1;
+    Check(CanRoll(row, roll));
+    row.maxLevel = 19;
+    Check(!CanRoll(row, roll));
+    Check(AffixLevel(1, 1, 0) == 1);
+    Check(AffixLevel(50, 20, 0) == 40);
+    Check(AffixLevel(99, 1, 0) == 99);
+}
+
+void CheckTierConfig(const Config& shipped) {
+    // The shipped rows rise with the item level and with magic < rare < crafted.
+    Check(!shipped.affixTiersEnabled);
+    Check(shipped.affixTiers.size() == 4);
+    Check(shipped.dynamicRerollPercentage);
+    std::array<std::uint32_t, AffixTierQualities> previous{};
+    for (const auto& step : shipped.affixTiers) {
+        for (std::size_t quality = 0; quality < AffixTierQualities; ++quality) {
+            Check(step.weights[quality] > previous[quality]);
+            if (quality != 0) Check(step.weights[quality] > step.weights[quality - 1]);
+        }
+        previous = step.weights;
+    }
+
+    const std::string table = "[plugin]\nenabled = false\n[affix_tiers]\n";
+    // Rows are ordered by level, however the file lists them.
+    const auto set = Parse(table + "from_level_45 = [20, 12.5, 100]\nfrom_level_10 = [0, 1, 0]\n");
+    Check(AnyAffixTiers(set.affixTiers));
+    Check(AffixTierWeight(set.affixTiers, 0, 9) == 0);
+    Check(AffixTierWeight(set.affixTiers, 1, 9) == 0);
+    Check(AffixTierWeight(set.affixTiers, 1, 10) == 100);
+    Check(AffixTierWeight(set.affixTiers, 0, 44) == 0);
+    Check(AffixTierWeight(set.affixTiers, 0, 45) == 2000);
+    Check(AffixTierWeight(set.affixTiers, 1, 99) == 1250);
+    Check(AffixTierWeight(set.affixTiers, 2, 99) == 10000);
+    Check(!AnyAffixTiers(Parse("[plugin]\nenabled = false\n").affixTiers));
+    Check(!AnyAffixTiers(Parse(table + "from_level_1 = [0, 0, 0]\n").affixTiers));
+    Check(Throws(table + "from_level_1 = [101, 0, 0]\n"));
+    Check(Throws(table + "from_level_1 = [1, 2]\n"));
+    Check(Throws(table + "from_level_0 = [1, 2, 3]\n"));
+    Check(Throws(table + "from_level_1 = [1, 2, 3]\nfrom_level_01 = [1, 2, 3]\n"));
+    Check(Throws(table + "magic = 50\n"));
+    Check(!Parse(table + "from_level_1 = [1, 2, 3]\n").affixTiersEnabled);
+    Check(Parse(table + "enabled = true\n").affixTiersEnabled);
+    Check(Throws(table + "enabled = 1\n"));
+    Check(Parse(table).dynamicRerollPercentage);
+    Check(!Parse(table + "dynamic_reroll_percentage = false\n").dynamicRerollPercentage);
+    Check(Throws(table + "dynamic_reroll_percentage = 1\n"));
+    Check(Throws(table + "[affix_tiers]\n"));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -62,6 +265,8 @@ int main(int argc, char** argv) {
     Check(config.magic.size() == 4);
     Check(config.rare.size() == 2);
     Check(config.crafted.size() == 1);
+    CheckTierConfig(config);
+    CheckTiers();
 
     Check(config.magic[0].name == "weapons_and_armor");
     Check(config.magic[0].steps[0].minimumItemLevel == 65);

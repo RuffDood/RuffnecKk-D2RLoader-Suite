@@ -1,5 +1,14 @@
 # Changelog
 
+## Progressive Affixes 0.4.0 - Unreleased
+
+- Works on D2RLoader 1.4.2. Stays on SDK 0.5.0
+- New: `[affix_tiers]` makes the higher tiers of an affix more likely for Magic, Rare and Crafted items. After D2R picks an affix, a second roll within the same stat can happen and the better value is kept.
+- With `dynamic_reroll_percentage = true` (the default), the chance is higher for low tiers and lower for high ones. This smooths out the reroll chance and dramatically reduces the chance of truly bad items.
+- Off by default: set `enabled = true` under `[affix_tiers]` to turn it on.
+- Affixes fixed by a recipe and automagic affixes are not rerolled.
+- Each `from_level_N` row is `[magic, rare, crafted]` and applies from that item level. 0 keeps the vanilla odds.
+
 ## MapSense 2.5.0 - Unreleased
 
 - D2RLoader now draws the map additions and the MapSense menu, and passes on mouse and keyboard input. MapSense no longer hooks DirectX.

@@ -661,13 +661,31 @@
           "rva": "0x58BC90",
           "size": 30,
           "kind": "sdk-patch-bytes"
+        },
+        {
+          "rva": "0x58AE00",
+          "size": 5,
+          "kind": "sdk-inline-hook",
+          "condition": "an affix_tiers weighting above 0"
+        },
+        {
+          "rva": "0x58BD3B",
+          "size": 5,
+          "kind": "sdk-patch-bytes",
+          "condition": "an affix_tiers weighting above 0"
+        },
+        {
+          "rva": "0x58BDBC",
+          "size": 5,
+          "kind": "sdk-patch-bytes",
+          "condition": "an affix_tiers weighting above 0"
         }
       ],
       "dynamicAllocations": [
         {
           "kind": "rel32-relay-page",
           "allocation": "one system page near the affix generation sites",
-          "usedBytes": 128
+          "usedBytes": 160
         }
       ]
     },
