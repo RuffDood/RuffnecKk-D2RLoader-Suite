@@ -7,6 +7,7 @@
 // installs no hook, calls no drop routine and sends no packet, so another
 // player's client and the host never see it; MapSense stays optional for them.
 
+#include "automap_projection.hpp"
 #include "drop_markers.hpp"
 #include "mapsense_config.hpp"
 
@@ -51,6 +52,23 @@ void PublishDropMarkersTicks(const DropsOptions& drops) noexcept;
 void BeginDropMarkersGame() noexcept;
 // The local player is in a game (true) or the game was left (false).
 void SetDropMarkersActive(bool active) noexcept;
+
+// One ticked item on the ground, on the automap in native coordinates.
+struct DropAutomapMarker final {
+    std::int32_t x{};
+    std::int32_t y{};
+    std::int32_t nativeWidth{};
+    std::int32_t nativeHeight{};
+    DropRowKind kind{};
+};
+
+// Projects the ticked ground items of the last scan. UI thread, once per automap pass.
+void ProjectDropMarkers(const AutomapFrame& frame) noexcept;
+// Whether a scan found a ticked item, so the automap pass has something to project.
+[[nodiscard]] auto HasDropMarkersOnGround() noexcept -> bool;
+// The markers of the last automap pass; empty once that pass is too old. Render thread.
+void AcquireDropAutomapMarkers(std::vector<DropAutomapMarker>& markers) noexcept;
+[[nodiscard]] auto WantsDropAutomapMarkersFrame() noexcept -> bool;
 
 // True while a pop-up line is pending or fading; the renderer then submits a
 // frame even with the menu closed.

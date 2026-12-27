@@ -1,5 +1,16 @@
 # Changelog
 
+## MapSense 2.6.0 - Unreleased
+
+- Ground Item Tooltips show only while Ctrl is held, with the mouse on the item or on its name.
+- Ground Item Tooltips show the game's own item tooltip, with its colors, font and icons. The plain text box stays as the fallback, for example in legacy graphics.
+- Ground Item Tooltips have their own section in the menu. The saved choice is kept.
+- New: Drop Markers can put a marker on the automap while an item lies on the ground. Tick it per item in the Map Marker column; Pul to Zod are ticked from the start.
+- Set the marker's shape, color and size separately for runes, other items, unique items and set items. Shapes: X, cross, dot, triangle, diamond, star and hexagon.
+- MapSense's map symbols and names no longer cover item labels and item tooltips.
+- Known: an item that a loot filter hides keeps its marker, as with Light Beams.
+- MapSense 2.5.1 and older reject a settings file saved by 2.6.0. Keep a copy before updating if you may go back.
+
 ## MapSense 2.5.1 - Unreleased
 
 - Fixed: Drop Markers showed a digit before item names that a mod colors, such as "8 Ber Rune dropped" on pd2rX.

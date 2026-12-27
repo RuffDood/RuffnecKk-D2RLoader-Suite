@@ -20,9 +20,10 @@ enum class DropColumn : std::uint8_t {
     ChatLine,
     Popup,
     Pillar,
+    Marker,
 };
 
-inline constexpr std::size_t DropColumnCount = 3U;
+inline constexpr std::size_t DropColumnCount = 4U;
 
 // A group of ticks: none on, some on, or all on.
 enum class DropTick : std::uint8_t {
@@ -39,6 +40,7 @@ enum class DropTick : std::uint8_t {
     case DropColumn::ChatLine: return IsDropChatLineEnabled(drops, key);
     case DropColumn::Popup: return IsDropPopupEnabled(drops, key);
     case DropColumn::Pillar: return IsDropPillarEnabled(drops, key);
+    case DropColumn::Marker: return IsDropMarkerEnabled(drops, key);
     }
     return false;
 }
@@ -52,6 +54,7 @@ inline void SetDropTicked(
     case DropColumn::ChatLine: SetDropChatLine(drops, key, enabled); break;
     case DropColumn::Popup: SetDropPopup(drops, key, enabled); break;
     case DropColumn::Pillar: SetDropPillar(drops, key, enabled); break;
+    case DropColumn::Marker: SetDropMarker(drops, key, enabled); break;
     }
 }
 
@@ -106,19 +109,21 @@ struct DropColumns final {
     bool chatLine{true};
     bool popup{true};
     bool pillar{true};
+    bool marker{true};
 
     [[nodiscard]] constexpr auto Has(DropColumn column) const noexcept -> bool {
         switch (column) {
         case DropColumn::ChatLine: return chatLine;
         case DropColumn::Popup: return popup;
         case DropColumn::Pillar: return pillar;
+        case DropColumn::Marker: return marker;
         }
         return false;
     }
 };
 
 inline constexpr DropColumn AllDropColumns[DropColumnCount]{
-    DropColumn::ChatLine, DropColumn::Popup, DropColumn::Pillar};
+    DropColumn::ChatLine, DropColumn::Popup, DropColumn::Pillar, DropColumn::Marker};
 
 // All: on when every signal of the row is on, partly on when only some are.
 [[nodiscard]] inline auto RowAllTick(

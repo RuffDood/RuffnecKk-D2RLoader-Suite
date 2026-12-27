@@ -386,6 +386,7 @@ std::atomic<D3D12ImGuiLogCallback> WarningLogger{};
 // Input state, all under HostMutex. Coordinates are target pixels; the loader
 // reports the pointer in client pixels.
 D3D12ImGuiPanelBounds PanelBounds{};
+std::atomic_bool PointerOverMenu{};
 bool AwaitingFirstBounds{};
 std::uint32_t OwnedMouseButtons{};
 ImVec2 ClientToTarget{1.0F, 1.0F};
@@ -1772,6 +1773,10 @@ void RenderPanelFrameLocked(const Graphics::RenderFrame& frame,
     if (!open) bounds = {};
     MenuOpen.store(open, std::memory_order_release);
     PanelBounds = bounds;
+    PointerOverMenu.store(open && bounds.visible
+        && io.MousePos.x >= bounds.left && io.MousePos.x < bounds.right
+        && io.MousePos.y >= bounds.top && io.MousePos.y < bounds.bottom,
+        std::memory_order_release);
     AwaitingFirstBounds = false;
     const bool focused = (window.flags & static_cast<std::uint32_t>(
         Input::GameWindowFlags::Focused)) != 0U;
@@ -2154,6 +2159,20 @@ auto GetD3D12ImGuiHostStatus() noexcept -> D3D12ImGuiHostStatus {
 
 auto GetD3D12ImGuiGameWindow() noexcept -> HWND {
     return PublishedGameWindow.load(std::memory_order_acquire);
+}
+
+auto IsPointerOverD3D12ImGuiMenu() noexcept -> bool {
+    return MenuOpen.load(std::memory_order_acquire)
+        && PointerOverMenu.load(std::memory_order_acquire);
+}
+
+auto IsD3D12ImGuiControlHeld() noexcept -> bool {
+    if (InputApi == nullptr) return false;
+    Input::InputState state{};
+    state.structSize = Input::InputStateSize;
+    return InputApi->getInputState(Callbacks.context, &state)
+            == Input::Result::Success
+        && Input::IsKeyHeld(state, VK_CONTROL);
 }
 
 } // namespace RuffnecKk::MapSense
