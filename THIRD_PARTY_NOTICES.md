@@ -129,14 +129,14 @@ at `third_party/notices/MINHOOK-LICENSE.txt` (SHA-256
 
 ## toml++ 3.4.0
 
-MapSense, Shared Waypoints and Bulk Skill Point Allocation use the header-only
+MapSense, Shared Waypoints, Bulk Skill Point Allocation and Expanded Critical Strike use the header-only
 [toml++](https://github.com/marzer/tomlplusplus) library for configuration parsing:
 
 - tag: `v3.4.0`;
 - commit: `30172438cee64926dc41fdd9c11fb3ba5b2ba9de`;
 - license: MIT, copyright Mark Gillard;
-- public artifacts: `d2rl-ruffneckk-mapsense.dll`, `d2rl-ruffneckk-shared-waypoints.dll` and
-  `d2rl-ruffneckk-bulk-skill-point-allocation.dll`.
+- public artifacts: `d2rl-ruffneckk-mapsense.dll`, `d2rl-ruffneckk-shared-waypoints.dll`,
+  `d2rl-ruffneckk-bulk-skill-point-allocation.dll` and `d2rl-ruffneckk-expanded-critical-strike.dll`.
 
 The complete upstream license is retained at
 `third_party/notices/TOMLPLUSPLUS-LICENSE.txt` (SHA-256

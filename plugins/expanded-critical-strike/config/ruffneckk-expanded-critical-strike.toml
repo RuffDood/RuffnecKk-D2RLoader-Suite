@@ -1,0 +1,12 @@
+# Expanded Critical Strike configuration.
+# Restart the game after changing these settings.
+[skills]
+# Let each skill deal Critical Strike and Deadly Strike damage.
+impale = true
+sacrifice = true
+smite = true
+
+[sacrifice]
+# true: a critical hit also raises the life Sacrifice costs you.
+# false: the life cost is calculated from the damage without the critical bonus.
+critical_affects_self_damage = true

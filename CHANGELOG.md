@@ -1,5 +1,12 @@
 # Changelog
 
+## Expanded Critical Strike 0.2.0 - Unreleased
+
+- New plugin: Impale, Sacrifice and Smite can deal Critical Strike and Deadly Strike damage. One success doubles the physical damage once.
+- Each skill has its own switch. `critical_affects_self_damage = false` keeps a critical hit from raising Sacrifice's life cost.
+- Not tested in game yet: TCP/IP games.
+- Requires D2RLoader 1.4.2 or later.
+
 ## MapSense 2.5.1 - Unreleased
 
 - Fixed: Drop Markers showed a digit before item names that a mod colors, such as "8 Ber Rune dropped" on pd2rX.
