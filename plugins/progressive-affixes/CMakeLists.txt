@@ -2,7 +2,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
     project(RuffnecKkProgressiveAffixes LANGUAGES CXX RC)
     include(CTest)
-    add_subdirectory(../../third_party/PluginSDK-v5 "${CMAKE_BINARY_DIR}/_deps/PluginSDK-v5")
+    add_subdirectory(../../third_party/PluginSDK-v0.6.0 "${CMAKE_BINARY_DIR}/_deps/PluginSDK-v0.6.0")
     add_subdirectory(../../common "${CMAKE_BINARY_DIR}/_deps/common")
 endif()
 
@@ -23,7 +23,7 @@ add_library(ruffneckk_progressive_affixes SHARED
 )
 
 target_include_directories(ruffneckk_progressive_affixes PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(ruffneckk_progressive_affixes PRIVATE RuffnecKk::CommonV5)
+target_link_libraries(ruffneckk_progressive_affixes PRIVATE RuffnecKk::CommonV060)
 target_compile_features(ruffneckk_progressive_affixes PRIVATE cxx_std_20)
 if(MSVC)
     target_compile_options(ruffneckk_progressive_affixes PRIVATE /EHsc)
@@ -47,5 +47,22 @@ if(BUILD_TESTING)
         NAME ruffneckk.progressive-affixes.policy
         COMMAND ruffneckk_progressive_affixes_tests
             "${CMAKE_CURRENT_SOURCE_DIR}/config/ruffneckk-progressive-affixes.toml"
+    )
+
+    # The plugin itself against stand-in SDK services and the game's own bytes
+    add_executable(ruffneckk_progressive_affixes_plugin_tests tests/plugin_tests.cpp)
+    target_link_libraries(ruffneckk_progressive_affixes_plugin_tests PRIVATE RuffnecKk::CommonV060)
+    target_compile_features(ruffneckk_progressive_affixes_plugin_tests PRIVATE cxx_std_20)
+    target_compile_definitions(ruffneckk_progressive_affixes_plugin_tests PRIVATE NOMINMAX)
+    target_include_directories(ruffneckk_progressive_affixes_plugin_tests PRIVATE
+        src
+        "${CMAKE_CURRENT_BINARY_DIR}/generated"
+    )
+    if(MSVC)
+        target_compile_options(ruffneckk_progressive_affixes_plugin_tests PRIVATE /EHsc)
+    endif()
+    add_test(
+        NAME ruffneckk.progressive-affixes.plugin
+        COMMAND ruffneckk_progressive_affixes_plugin_tests
     )
 endif()

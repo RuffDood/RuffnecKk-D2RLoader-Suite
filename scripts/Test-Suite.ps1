@@ -22,7 +22,6 @@ $sdkV5Commit = '8d6bf3633554800f0f870d9ae84fc1935ce223a3'
 $expectedSdkV5Components = @(
     'ruffneckk-mass-identify'
     'ruffneckk-instant-mercenary-auras'
-    'ruffneckk-progressive-affixes'
 )
 $sdkV060Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'
 $expectedSdkV060Components = @(
@@ -32,6 +31,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-remote-stash'
     'ruffneckk-bulk-skill-point-allocation'
     'ruffneckk-charm-aura-trigger-fix'
+    'ruffneckk-progressive-affixes'
     'ruffneckk-item-durability'
 )
 
