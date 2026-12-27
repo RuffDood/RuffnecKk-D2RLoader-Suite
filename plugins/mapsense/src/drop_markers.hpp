@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <set>
@@ -477,6 +478,31 @@ struct BaseItem final {
     group(tables.uniqueItems, false);
     group(tables.setItems, true);
     return rows;
+}
+
+// The rune row of an item code. The tables' `namestr` of a rune is its code.
+[[nodiscard]] inline auto MakeRuneRow(
+        std::string code, std::string name, std::uint32_t classId) -> DropRow {
+    DropRow row;
+    row.code = std::move(code);
+    row.nameKey = row.code;
+    row.name = std::move(name);
+    row.classId = classId;
+    row.kind = DropRowKind::Rune;
+    row.kindText = "rune";
+    row.items.push_back({row.code, row.nameKey, row.name, {}, {}, 0U});
+    return row;
+}
+
+// Puts the runes of the loaded tables in place of the runes read from TXT. A
+// code the settings file cannot hold as a key is left out.
+inline void ReplaceRunes(std::vector<DropRow>& rows, std::vector<DropRow> runes) {
+    std::erase_if(runes, [](const DropRow& row) {
+        return !DropMarkersDetail::IsItemCode(row.code);
+    });
+    std::erase_if(rows, [](const DropRow& row) { return row.kind == DropRowKind::Rune; });
+    rows.insert(rows.begin(), std::make_move_iterator(runes.begin()),
+        std::make_move_iterator(runes.end()));
 }
 
 // Plain text: ChatCommandService.postLocalLine prints the line verbatim in its

@@ -8,9 +8,11 @@
 // game_features_tests.cpp checks this map against the game dumps.
 //
 // Why each dependency is there (the code paths that use those sites):
-// - automap_pass: MapSense's automap hook (RenderAutomapUnit) and its per-frame player pass
-//   (player, level id, town, client position, automap projection). Monster and missile markers,
-//   the POI/object collection and the navigation projection all run inside that pass.
+// - automap_pass: MapSense's automap hook (RenderAutomapUnit). Monster and missile markers, the
+//   POI/object collection and the navigation projection all run inside its per-frame player pass.
+//   Units, items, stats, table rows, the difficulty, the town flag, the quest record, shrine types
+//   and automap positions come from D2RLoader's services (unit_reads.cpp, automap_projection.cpp),
+//   not from game sites.
 // - level_view / rooms / atlas: the reveal engine's current-level view and level-init hook, its
 //   room materialization, and its automap layer publication.
 // - Labels and Reveal Map also need the POI runtime (the atlas provider starts only with it) and
@@ -32,12 +34,9 @@ enum class User : int {
     MonsterMarkers,
     MissileMarkers,
     Navigation,      // navigation targets, Direct and GPS lines
-    PanelState,      // native panel occlusion
     SeedPicker,      // map seed selector hooks
-    SeedDropdownArt, // the seed picker's native dropdown art
     SFillLocation,   // sFillLocation diagnostic suppression
     ItemTooltip,     // ground item tooltip
-    CollisionProbe,  // GPS collision probe (diagnostic builds)
     Count
 };
 
@@ -56,17 +55,13 @@ inline constexpr UserInfo kUser[static_cast<int>(User::Count)] = {
     {"automap labels", Bit(Table::Feature_level_view) | Bit(Table::Feature_atlas)
         | Bit(Table::Feature_automap_pass) | Bit(Table::Feature_poi) | Bit(Table::Feature_seed_selector)},
     {"objects and POI", Bit(Table::Feature_automap_pass) | Bit(Table::Feature_poi)},
-    {"monster markers", Bit(Table::Feature_automap_pass) | Bit(Table::Feature_monsters)},
-    {"missile markers", Bit(Table::Feature_automap_pass) | Bit(Table::Feature_missiles)},
+    {"monster markers", Bit(Table::Feature_automap_pass)},
+    {"missile markers", Bit(Table::Feature_automap_pass)},
     {"navigation", Bit(Table::Feature_automap_pass) | Bit(Table::Feature_navigation)
         | Bit(Table::Feature_level_view) | Bit(Table::Feature_rooms)},
-    {"native panel state", Bit(Table::Feature_ui_state)},
     {"map seed picker", Bit(Table::Feature_seed_selector)},
-    {"seed dropdown art", Bit(Table::Feature_seed_selector) | Bit(Table::Feature_dropdown_art)},
     {"sFillLocation suppression", Bit(Table::Feature_sfilllocation)},
     {"ground item tooltip", Bit(Table::Feature_item_tooltip)},
-    {"GPS collision probe", Bit(Table::Feature_collision_probe) | Bit(Table::Feature_level_view)
-        | Bit(Table::Feature_rooms)},
 };
 
 // missing: bit n = table feature n has a site that was not found (game_patterns::MissingFeatures).

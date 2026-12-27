@@ -1,5 +1,6 @@
 #pragma once
 
+#include "unit_reads.hpp"
 #include "overlay_scene.hpp"
 #include "navigation_engine.hpp"
 
@@ -32,8 +33,6 @@ enum class MonsterImmunity : std::uint8_t {
 
 namespace Detail {
 
-inline constexpr std::uint8_t NativeDataContextCount = 4U;
-inline constexpr std::uint64_t MaximumMonStatsRecordCount = 65'536U;
 inline constexpr std::uint32_t LocalPlayerModeDeath = 0U;
 inline constexpr std::uint32_t LocalPlayerModeDead = 17U;
 
@@ -45,32 +44,6 @@ inline constexpr std::uint32_t LocalPlayerModeDead = 17U;
     return mode != LocalPlayerModeDeath && mode != LocalPlayerModeDead;
 }
 
-// D2R's MonStats getter asserts before it can return null for an invalid
-// context or class id. Keep the complete preflight pure so every native call
-// is demonstrably inside the compiled table selected by the local player.
-[[nodiscard]] constexpr auto IsMonStatsLookupSafe(
-        std::uint8_t localDataContext,
-        std::uint8_t unitDataContext,
-        std::int32_t classId,
-        std::uint64_t recordCount) noexcept -> bool {
-    return localDataContext < NativeDataContextCount
-        && unitDataContext == localDataContext
-        && classId >= 0
-        && recordCount > 0U
-        && recordCount <= MaximumMonStatsRecordCount
-        && static_cast<std::uint64_t>(classId) < recordCount;
-}
-
-inline constexpr std::uint8_t SuperUniqueRankFlag = 0x02;
-inline constexpr std::uint8_t ChampionRankFlag = 0x04;
-inline constexpr std::uint8_t UniqueRankFlag = 0x08;
-inline constexpr std::uint8_t MinionRankFlag = 0x10;
-inline constexpr std::uint32_t UnitIsMercenaryFlag = 1U << 9U;
-inline constexpr std::uint32_t UnitIsAsyncFlag = 1U << 21U;
-inline constexpr std::uint32_t MonStatsNpcFlag = 1U << 8U;
-inline constexpr std::uint32_t MonStatsInteractFlag = 1U << 9U;
-inline constexpr std::uint32_t MonStatsInTownFlag = 1U << 10U;
-inline constexpr std::uint32_t MonStatsKillableFlag = 1U << 15U;
 inline constexpr std::int32_t EvilAlignment = 0;
 
 // D2 DynamicPath coordinates are unsigned world subtiles. Keep diagnostic
@@ -110,17 +83,9 @@ enum class WorldSubtileDistanceBand : std::uint8_t {
     return WorldSubtileDistanceBand::Beyond220;
 }
 
-[[nodiscard]] constexpr auto IsEnemyMarkerUnitEligible(
-        std::uint32_t unitFlags) noexcept -> bool {
-    return (unitFlags & (UnitIsMercenaryFlag | UnitIsAsyncFlag)) == 0U;
-}
-
 [[nodiscard]] constexpr auto IsEnemyMarkerClassEligible(
-        std::uint32_t monStatsFlags) noexcept -> bool {
-    return (monStatsFlags & MonStatsKillableFlag) != 0U
-        && (monStatsFlags & (MonStatsNpcFlag
-            | MonStatsInteractFlag
-            | MonStatsInTownFlag)) == 0U;
+        const MonsterClassFlags& flags) noexcept -> bool {
+    return flags.killable && !flags.npc && !flags.interact && !flags.inTown;
 }
 
 [[nodiscard]] constexpr auto IsEnemyMarkerAlignmentEligible(
@@ -150,13 +115,13 @@ enum class WorldSubtileDistanceBand : std::uint8_t {
 }
 
 [[nodiscard]] constexpr auto ClassifyMonsterRankFlags(
-        std::uint8_t flags) noexcept -> MonsterRank {
-    if ((flags & SuperUniqueRankFlag) != 0U) {
+        std::uint32_t typeFlags) noexcept -> MonsterRank {
+    if ((typeFlags & D2RL::Units::MonsterSuperUnique) != 0U) {
         return MonsterRank::SuperUnique;
     }
-    if ((flags & ChampionRankFlag) != 0U) return MonsterRank::Champion;
-    if ((flags & UniqueRankFlag) != 0U) return MonsterRank::Unique;
-    if ((flags & MinionRankFlag) != 0U) return MonsterRank::Minion;
+    if ((typeFlags & D2RL::Units::MonsterChampion) != 0U) return MonsterRank::Champion;
+    if ((typeFlags & D2RL::Units::MonsterUnique) != 0U) return MonsterRank::Unique;
+    if ((typeFlags & D2RL::Units::MonsterMinion) != 0U) return MonsterRank::Minion;
     return MonsterRank::Normal;
 }
 
@@ -328,7 +293,6 @@ struct NativeAutomapMarkerCounters final {
     std::uint64_t trackedCurrent{};
     std::uint64_t trackedIdsResolved{};
     std::uint64_t trackedIdsMissing{};
-    std::uint64_t monsterBucketsVisited{};
     std::uint64_t monsterTraversalLimits{};
     std::uint64_t unitsObserved{};
     std::uint64_t monstersObserved{};
@@ -375,7 +339,6 @@ struct NativeNavigationObservationCounters final {
     std::uint64_t localPlayerPasses{};
     std::uint64_t deadPlayerPasses{};
     std::uint64_t observationAttempts{};
-    std::uint64_t missingDependencies{};
     std::uint64_t levelReadFailures{};
     std::uint64_t viewportFailures{};
     std::uint64_t coordinatedPasses{};
@@ -429,7 +392,7 @@ void InvalidateNativeAutomapLocalPlayerFrame() noexcept;
 [[nodiscard]] auto IsNativeAutomapLocalPlayerFrameAlive() noexcept -> bool;
 [[nodiscard]] auto GetNativeNavigationObservationCounters() noexcept
     -> NativeNavigationObservationCounters;
-// The monster scan's game code was found (markers can be collected); the automap pass itself
+// The monster scan's services were found (markers can be collected); the automap pass itself
 // (objects, POI, missiles, navigation projection) is available whenever
 // InitializeNativeAutomapMarker succeeded.
 [[nodiscard]] auto IsNativeAutomapMonsterScanAvailable() noexcept -> bool;

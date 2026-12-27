@@ -1,5 +1,7 @@
 #pragma once
 
+#include "unit_reads.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -747,7 +749,7 @@ private:
 // operation that requested the view; callers must never retain them.
 struct ClientLevelView final {
     std::uint8_t dataContext{};
-    // Validated client DRLG difficulty: 0 Normal, 1 Nightmare, 2 Hell.
+    // Difficulty of the current game: 0 Normal, 1 Nightmare, 2 Hell.
     std::uint8_t difficulty{};
     std::int32_t levelId{};
     // The original game seed stored by DRLG allocation, and the one-step LCG
@@ -755,7 +757,6 @@ struct ClientLevelView final {
     // only when this pair matches the governed native seed contract.
     std::uint32_t mapSeed{};
     std::uint32_t drlgStartSeed{};
-    void* activeRoom{};
     void* drlg{};
     void* level{};
 };
@@ -769,6 +770,77 @@ inline constexpr std::uint32_t DrlgSeedHighWord = 0x29AU;
         static_cast<std::uint64_t>(mapSeed) * DrlgSeedMultiplier
         + DrlgSeedHighWord);
 }
+
+inline constexpr std::int32_t FirstTalRashaTombLevelId = 66;
+inline constexpr std::uint32_t TalRashaTombCount = 7U;
+
+// The tomb that takes the Horadric Staff, as the game rolls it from the map seed when it creates
+// the Act 2 map (seed initializer, 0x326E89 to 0x326F90 in the reference image): after the first
+// roll, two rolls name the correct tomb and another one, repeated while both are the same.
+[[nodiscard]] constexpr auto DeriveCorrectTombLevelId(
+        std::uint32_t mapSeed) noexcept -> std::int32_t {
+    auto seed = std::uint64_t{mapSeed} * DrlgSeedMultiplier + DrlgSeedHighWord;
+    const auto roll = [&seed]() constexpr noexcept {
+        seed = (seed & 0xFFFF'FFFFU) * DrlgSeedMultiplier + (seed >> 32U);
+        return static_cast<std::uint32_t>(seed) % TalRashaTombCount;
+    };
+    for (;;) {
+        const auto correct = roll();
+        if (correct != roll()) {
+            return FirstTalRashaTombLevelId + static_cast<std::int32_t>(correct);
+        }
+    }
+}
+
+// The client DRLG recorded by the InitLevel hook, and the data context it came with.
+struct ClientDrlgRef final {
+    void* drlg{};
+    std::uint8_t dataContext{};
+    std::uint64_t recordedAt{}; // GetTickCount64
+};
+
+// Longest gap between GameLeft and GameJoined that still counts as Recreate Game. D2RLoader sends
+// both back to back then; leaving through the menu takes far longer.
+inline constexpr std::uint64_t RecreateGameJoinLimitMilliseconds = 1'000U;
+
+// Recreate Game builds the new town before D2RLoader reports GameLeft, and InitLevel does not run
+// again until the player changes level. GameLeft therefore sets the recorded map aside, and a
+// GameJoined right behind it takes that map back unless a newer one was recorded.
+// Not thread-safe: the caller locks.
+class ClientDrlgSlot final {
+public:
+    void Record(ClientDrlgRef map) noexcept {
+        current_ = map;
+        setAside_ = {};
+    }
+
+    void Leave(std::uint64_t nowMilliseconds) noexcept {
+        setAside_ = current_;
+        current_ = {};
+        leftAt_ = nowMilliseconds;
+    }
+
+    // True when the map set aside by Leave was taken back.
+    auto Join(std::uint64_t nowMilliseconds) noexcept -> bool {
+        bool takenBack{};
+        if (current_.drlg == nullptr && setAside_.drlg != nullptr
+            && nowMilliseconds - leftAt_ <= RecreateGameJoinLimitMilliseconds) {
+            current_ = setAside_;
+            takenBack = true;
+        }
+        setAside_ = {};
+        return takenBack;
+    }
+
+    void Clear() noexcept { *this = {}; }
+
+    [[nodiscard]] auto Current() const noexcept -> ClientDrlgRef { return current_; }
+
+private:
+    ClientDrlgRef current_{};
+    ClientDrlgRef setAside_{};
+    std::uint64_t leftAt_{};
+};
 
 using RevealLevelInitializedCallback = void(*)(
     std::uint8_t dataContext,
@@ -789,6 +861,11 @@ void SetRevealLevelInitializedCallback(
 // The plugin coordinator invalidates them on a validated difficulty change.
 void BeginRevealSession() noexcept;
 void ResetRevealSession() noexcept;
+// GameLeft and GameJoined for the generated client map (ClientDrlgSlot).
+void LeaveRevealSession(std::uint64_t nowMilliseconds) noexcept;
+void JoinRevealSession(std::uint64_t nowMilliseconds) noexcept;
+// False when no client map was recorded for this game, so no level can resolve.
+[[nodiscard]] auto HasClientMap() noexcept -> bool;
 
 auto RevealCurrentZone() noexcept -> RevealOutcome;
 // The non-public GPS build alone uses Reveal Map as an explicit capture
@@ -819,10 +896,11 @@ auto DisableRevealAll() noexcept -> RevealOutcome;
 // never creates, switches, retains or restores an automap owner. No ActiveRoom,
 // Unit or monster table is touched.
 // Publish coordinate-space metadata for labels without starting terrain work.
+// NotReady: a layer could not be read yet, so the call must run again.
 [[nodiscard]] auto PublishNativeAutomapLabelLayers(
         const ExternalAtlasGeometrySnapshot& snapshot,
         const ClientLevelView& current,
-        std::int32_t resolvedAct) noexcept -> bool;
+        std::int32_t resolvedAct) noexcept -> UnitReads::ReadResult;
 [[nodiscard]] auto BeginNativeAutomapAtlasPublication(
     std::uint64_t sessionGeneration,
     std::shared_ptr<const ExternalAtlasGeometrySnapshot> snapshot,

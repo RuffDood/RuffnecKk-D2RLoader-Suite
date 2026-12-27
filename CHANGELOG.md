@@ -1,13 +1,14 @@
 # Changelog
 
-## Charm Aura Trigger Fix 1.8.0 - Unreleased
+## MapSense 2.5.0 - Unreleased
 
-- The plugin is back, for D2RLoader 1.4.2. Suite 1.4.1 had retired it.
-- After you die and restart in town, the auras of your charms start again at their own level. A skill that a charm gives stays on its mouse button.
-- Everything now goes through PluginSDK 0.6.0. The three hooks and all fixed game addresses are gone.
-- Removed: the restart of charm auras at every zone change, and of worn items at the corpse. In tests on 1.4.2 the game kept or restarted those auras by itself.
-- Fixed: the default settings file has a valid multiplayer `match` list, so the loader no longer logs a warning.
-- Limit: if one item has several auras, the game still runs only one of them.
+- D2RLoader now draws the map additions and the MapSense menu, and passes on mouse and keyboard input. MapSense no longer hooks DirectX.
+- Units, stats, items, quests, game tables, open panels and the size of the picture come from PluginSDK 0.6.0 services. MapSense looks up 65 places in the game's code instead of 129, so a game update can break fewer features.
+- Fixed: after Recreate Game, Reveal Map did nothing until you changed level.
+- `mapsense status` also writes its lines to the plugin log.
+- Works next to Floating Damage 2.0 or alone, under any file name. Removed: the draw interface that other plugins could use.
+- Settings and controls stay as they were in 2.4.1.
+- Known, as in 2.4.1: no label, line or marker shows in legacy graphics with black bars, or with a panel open on both sides.
 - Requires D2RLoader 1.4.2 or later.
 
 ## Bulk Skill Point Allocation 2.0.0 - Unreleased
@@ -36,6 +37,16 @@
 - New plugin: in Hell, chests in a terrorized zone, sparkling chests included, use the loot of the best Act 5 chests, so they can drop every rune up to Zod. In the base game, Act 1 chests stop at Vex.
 - The odds stay those of the mod you play. Normal and Nightmare chests, quest chests and chests with their own loot table keep their loot.
 - No settings. In a TCP/IP game only the host needs it.
+- Requires D2RLoader 1.4.2 or later.
+
+## Charm Aura Trigger Fix 1.8.0 - Unreleased
+
+- The plugin is back, for D2RLoader 1.4.2. Suite 1.4.1 had retired it.
+- After you die and restart in town, the auras of your charms start again at their own level. A skill that a charm gives stays on its mouse button.
+- Everything now goes through PluginSDK 0.6.0. The three hooks and all fixed game addresses are gone.
+- Removed: the restart of charm auras at every zone change, and of worn items at the corpse. In tests on 1.4.2 the game kept or restarted those auras by itself.
+- Fixed: the default settings file has a valid multiplayer `match` list, so the loader no longer logs a warning.
+- Limit: if one item has several auras, the game still runs only one of them.
 - Requires D2RLoader 1.4.2 or later.
 
 ## Floating Damage 2.0.0+v142.1 - Unreleased

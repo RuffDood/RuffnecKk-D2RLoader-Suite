@@ -2,28 +2,22 @@
 
 #include <D2RLPlugin/api.h>
 
-#include <array>
-#include <cstddef>
 #include <cstdint>
 
 namespace RuffnecKk::MapSense {
 
-inline constexpr std::size_t NativeUiStateCount = 32U;
-inline constexpr std::size_t NativeUiNewStatsButtonState = 6U;
-inline constexpr std::size_t NativeUiNewSkillsButtonState = 7U;
-inline constexpr std::size_t NativeUiQuestPanelState = 14U;
-inline constexpr std::size_t NativeUiQuestLogButtonState = 17U;
-inline constexpr std::uint64_t NativeUiPanelVisibilityLifetimeMilliseconds =
-    500U;
+// Bit positions of MapSense's own panel mask. They keep the numbers of D2R's
+// native interface states, so the bits below compare with older logs. Other
+// native states (HUD buttons and so on) no longer appear.
+inline constexpr std::uint32_t NativeUiQuestPanelState = 14U;
 inline constexpr std::uint32_t NativeUiGameStateMask =
     std::uint32_t{1U} << 0U;
 inline constexpr std::uint32_t NativeUiAutomapStateMask =
     std::uint32_t{1U} << 10U;
 
-// MapSense-owned map pixels may be submitted only while D2R proves that both
-// the gameplay world and its native automap are active. Loading screens clear
-// at least one of these states, so stale render caches cannot bleed across a
-// waypoint or act transition.
+// MapSense-owned map pixels may be submitted only while PanelService reports
+// both a game and the open automap. A level change can keep both set, so this
+// is not a loading-screen guard.
 [[nodiscard]] constexpr auto IsNativeGameplayAutomapFrame(
         std::uint32_t activeMask) noexcept -> bool {
     constexpr auto requiredMask = NativeUiGameStateMask
@@ -69,26 +63,10 @@ struct NativeUiMapHorizontalClip final {
     NativeUiMapPanelCoverage coverage{NativeUiMapPanelCoverage::None};
 };
 
-// These are the non-panel states proven by live D2R 3.3 snapshots or by the
-// governed native UI enum. They may coexist with the automap without hiding
-// MapSense pixels.
-inline constexpr std::uint32_t NativeUiWorldHudStateMask =
-    NativeUiGameStateMask
-    | (std::uint32_t{1U} << NativeUiNewStatsButtonState)
-    | (std::uint32_t{1U} << NativeUiNewSkillsButtonState)
-    | NativeUiAutomapStateMask
-    | (std::uint32_t{1U} << 12U)
-    | (std::uint32_t{1U} << NativeUiQuestLogButtonState)
-    | (std::uint32_t{1U} << 18U)
-    | (std::uint32_t{1U} << 20U)
-    | (std::uint32_t{1U} << 26U)
-    | (std::uint32_t{1U} << 28U)
-    | (std::uint32_t{1U} << 29U);
-
 // The stash (BankExpansionLayout, pd2rX's Compendium included) asserts state
 // 0x18 beside Player Inventory: live pd2rX and My Reimagined runs log
 // active-mask 0x21100403 on OpenPanel BankExpansionLayout (BRODIABLO/Diablo#1162).
-inline constexpr std::size_t NativeUiStashPanelState = 24U;
+inline constexpr std::uint32_t NativeUiStashPanelState = 24U;
 
 inline constexpr std::uint32_t NativeUiLeftPanelStateMask =
     (std::uint32_t{1U} << 2U)  // Character Stats
@@ -109,23 +87,44 @@ inline constexpr std::uint32_t NativeUiKnownPanelStateMask =
     | NativeUiRightPanelStateMask
     | NativeUiFullPanelStateMask;
 
-inline constexpr std::uint32_t NativeUiKnownStateMask =
-    NativeUiWorldHudStateMask | NativeUiKnownPanelStateMask;
-
-// The native table reports active interface states, not whether each state is
-// a panel. A valid bit outside the proven masks is therefore diagnostic-only:
-// treating it as a full-screen panel would make every new HUD notification
-// suppress MapSense until a user reports it.
-[[nodiscard]] constexpr auto IsKnownNativeUiPanelState(
-        std::size_t state) noexcept -> bool {
-    return state < NativeUiStateCount
-        && (NativeUiKnownPanelStateMask
-            & (std::uint32_t{1U} << state)) != 0U;
+// Every other stock panel is diagnostic-only: treating one as a full-screen
+// panel without proof would make MapSense disappear behind it.
+[[nodiscard]] constexpr auto StockPanelBit(
+        D2RL::Panels::StockPanel panel) noexcept -> std::uint64_t {
+    return std::uint64_t{1U} << static_cast<std::uint32_t>(panel);
 }
 
-[[nodiscard]] constexpr auto NativeUiUnknownStateMask(
-        std::uint32_t activeMask) noexcept -> std::uint32_t {
-    return activeMask & ~NativeUiKnownStateMask;
+inline constexpr std::uint64_t NativeUiMappedStockPanels =
+    StockPanelBit(D2RL::Panels::StockPanel::PlayerInventory)
+    | StockPanelBit(D2RL::Panels::StockPanel::CharacterSheet)
+    | StockPanelBit(D2RL::Panels::StockPanel::SkillTree)
+    | StockPanelBit(D2RL::Panels::StockPanel::Stash)
+    | StockPanelBit(D2RL::Panels::StockPanel::QuestLog)
+    | StockPanelBit(D2RL::Panels::StockPanel::Automap);
+
+[[nodiscard]] constexpr auto NativeUiOtherStockPanels(
+        std::uint64_t openStockPanels) noexcept -> std::uint64_t {
+    return openStockPanels & ~NativeUiMappedStockPanels;
+}
+
+// Translates PanelService's published UI state to MapSense's mask.
+[[nodiscard]] constexpr auto NativeUiStateMask(
+        D2RL::Panels::UiMode mode,
+        std::uint64_t openStockPanels) noexcept -> std::uint32_t {
+    using D2RL::Panels::StockPanel;
+    const auto bit = [openStockPanels](
+            StockPanel panel, std::uint32_t state) constexpr noexcept {
+        return (openStockPanels & StockPanelBit(panel)) != 0U
+            ? std::uint32_t{1U} << state
+            : std::uint32_t{};
+    };
+    return (mode == D2RL::Panels::UiMode::Game ? NativeUiGameStateMask : 0U)
+        | bit(StockPanel::PlayerInventory, 1U)
+        | bit(StockPanel::CharacterSheet, 2U)
+        | bit(StockPanel::SkillTree, 4U)
+        | bit(StockPanel::Automap, 10U)
+        | bit(StockPanel::QuestLog, NativeUiQuestPanelState)
+        | bit(StockPanel::Stash, NativeUiStashPanelState);
 }
 
 [[nodiscard]] constexpr auto ClassifyNativeUiMapPanelCoverage(
@@ -142,28 +141,15 @@ inline constexpr std::uint32_t NativeUiKnownStateMask =
     return NativeUiMapPanelCoverage::None;
 }
 
-// Quest Log is exceptional in D2R 3.3: its top-level widget remains visible
-// while interface-state 0x0E is not kept asserted, and the local-player
-// automap pass stops refreshing. A recent UI-thread visibility observation may
-// therefore retain the last value-only projection, but only while the native
-// automap is still asserted and no incompatible panel is active.
+// While the Quest Log is open, D2R's local-player automap pass stops
+// refreshing. The last value-only projection may be kept then, but only while
+// the automap is still open and no panel covers the other half.
 [[nodiscard]] constexpr auto ShouldRetainNativeAutomapProjectionForQuest(
-        std::uint32_t activeMask,
-        bool questVisibilityKnown,
-        bool questPanelVisible,
-        std::uint64_t questVisibilityTick,
-        std::uint64_t currentTick) noexcept -> bool {
-    if (!questVisibilityKnown || !questPanelVisible
-        || questVisibilityTick == 0U || currentTick < questVisibilityTick
-        || currentTick - questVisibilityTick
-            > NativeUiPanelVisibilityLifetimeMilliseconds
-        || (activeMask & (std::uint32_t{1U} << 10U)) == 0U) {
-        return false;
-    }
-    const auto effectiveMask = activeMask
-        | (std::uint32_t{1U} << NativeUiQuestPanelState);
-    return ClassifyNativeUiMapPanelCoverage(effectiveMask)
-        == NativeUiMapPanelCoverage::Left;
+        std::uint32_t activeMask) noexcept -> bool {
+    return (activeMask & NativeUiAutomapStateMask) != 0U
+        && (activeMask & (std::uint32_t{1U} << NativeUiQuestPanelState)) != 0U
+        && ClassifyNativeUiMapPanelCoverage(activeMask)
+            == NativeUiMapPanelCoverage::Left;
 }
 
 // D2R's HD in-game side panels use a governed 2560x1440 layout space. The
@@ -225,52 +211,23 @@ inline constexpr std::uint32_t NativeUiKnownStateMask =
     return true;
 }
 
-[[nodiscard]] constexpr auto NativeUiStateMask(
-        const std::array<std::uint8_t, NativeUiStateCount>& states) noexcept
-        -> std::uint32_t {
-    std::uint32_t mask{};
-    for (std::size_t state = 0U; state < states.size(); ++state) {
-        if (states[state] != 0U) {
-            mask |= std::uint32_t{1U} << state;
-        }
-    }
-    return mask;
-}
-
-[[nodiscard]] constexpr auto NativeUiBlockingPanelMask(
-        const std::array<std::uint8_t, NativeUiStateCount>& states) noexcept
-        -> std::uint32_t {
-    return NativeUiStateMask(states) & NativeUiKnownPanelStateMask;
-}
-
 struct NativeUiStateStatus final {
     bool active{};
-    bool questVisibilityKnown{};
-    bool questPanelVisible{};
     bool retainAutomapProjection{};
     std::uint32_t activeMask{};
     std::uint32_t blockingPanelMask{};
-    std::uint32_t unknownStateMask{};
+    // PanelService StockPanel bits that MapSense does not clip for.
+    std::uint64_t otherStockPanels{};
     std::uint64_t readFailures{};
-    std::uint64_t questVisibilityReadFailures{};
 };
 
+// Queries PanelService. Without getUiState, MapSense draws no map pixels.
 [[nodiscard]] auto InitializeNativeUiState(
     const D2RL::PluginContext* context) noexcept -> bool;
 void ShutdownNativeUiState() noexcept;
-// Must be called through D2RLoader's UI-thread dispatcher. It resolves the
-// current Quest Log root by native layout name, copies only its visibility bit,
-// and never retains the returned widget pointer.
-[[nodiscard]] auto RefreshNativeUiPanelVisibilityOnUiThread() noexcept -> bool;
-void ResetNativeUiPanelVisibility() noexcept;
-
-// Returns true on every read/fingerprint failure. This is diagnostic telemetry
-// only; renderer safety is enforced by the copied native automap viewport.
-[[nodiscard]] auto HasBlockingNativeUiPanel() noexcept -> bool;
-// Reads one current, copied UI-state snapshot. It never returns a borrowed D2R
-// pointer. A failure is fail-closed for MapSense map pixels only.
+// Copies D2RLoader's last published UI state. Any thread. A failure is
+// fail-closed for MapSense map pixels only.
 [[nodiscard]] auto AcquireNativeUiStateStatus(
     NativeUiStateStatus& status) noexcept -> bool;
-[[nodiscard]] auto GetNativeUiStateStatus() noexcept -> NativeUiStateStatus;
 
 } // namespace RuffnecKk::MapSense

@@ -2,6 +2,7 @@
 #include "game_sites.hpp"
 #include "reveal_engine.hpp"
 #include "local_provider_windows.hpp"
+#include "unit_reads.hpp"
 
 #include "external_label_provider.hpp"
 #include "gps_collision_foreign_neighbour_policy.hpp"
@@ -35,8 +36,6 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-const std::uintptr_t& GetLocalDataContextRva = GameSites::Rva(GameSites::Table::GetLocalDataContext);
-const std::uintptr_t& GetLocalPlayerRva = GameSites::Rva(GameSites::Table::GetLocalPlayer);
 const std::uintptr_t& InitLevelRva = GameSites::Rva(GameSites::Table::InitLevel);
 const std::uintptr_t& GetLevelRva = GameSites::Rva(GameSites::Table::GetLevel);
 const std::uintptr_t& CreateActiveRoomRva = GameSites::Rva(GameSites::Table::CreateActiveRoom);
@@ -46,15 +45,11 @@ const std::uintptr_t& InitializeStaticRoomRva = GameSites::Rva(GameSites::Table:
 const std::uintptr_t& AddStaticRoomTilesRva = GameSites::Rva(GameSites::Table::AddStaticRoomTiles);
 const std::uintptr_t& LoadRoomTileLibrariesRva = GameSites::Rva(GameSites::Table::LoadRoomTileLibraries);
 const std::uintptr_t& ReleaseStaticRoomRva = GameSites::Rva(GameSites::Table::ReleaseStaticRoom);
-const std::uintptr_t& PathGetRoomRva = GameSites::Rva(GameSites::Table::PathGetRoom);
 const std::uintptr_t& StandardAutomapCallbackRva = GameSites::Rva(GameSites::Table::StandardAutomapCallback);
-const std::uintptr_t& GetLevelDefRecordRva = GameSites::Rva(GameSites::Table::GetLevelDefRecord);
 const std::uintptr_t& CurrentAutomapLayerOwnerRva = GameSites::Rva(GameSites::Table::CurrentAutomapLayerOwner);
 const std::uintptr_t& InsertAutomapCellRva = GameSites::Rva(GameSites::Table::InsertAutomapCell);
 const std::uintptr_t& FindAutomapCellRva = GameSites::Rva(GameSites::Table::FindAutomapCell);
 
-constexpr std::size_t UnitTypeOffset = 0x00;
-constexpr std::size_t UnitDynamicPathOffset = 0x38;
 constexpr std::size_t ActiveRoomDrlgRoomOffset = 0x18;
 constexpr std::size_t ActiveRoomCollisionGridOffset = 0x38;
 constexpr std::size_t DrlgRoomActiveRoomOffset = 0x58;
@@ -73,12 +68,10 @@ constexpr std::size_t RoomFlagsOffset = 0x50;
 constexpr std::size_t RoomActiveRoomOffset = 0x58;
 constexpr std::size_t RoomTypeOffset = 0x74;
 constexpr std::size_t RoomPresetUnitOffset = 0x98;
-constexpr std::size_t DrlgDifficultyOffset = 0x830;
 constexpr std::size_t DrlgAutomapCallbackOffset = 0x838;
 constexpr std::size_t DrlgMapSeedOffset = 0x840;
 constexpr std::size_t DrlgStartSeedOffset = 0x860;
 constexpr std::uint32_t MaximumRoomsPerLevel = 4096;
-constexpr std::size_t LevelDefAutomapLayerOffset = 0x08U;
 constexpr std::size_t AutomapLayerIdOffset = 0x00U;
 constexpr std::size_t AutomapLayerFloorTreeOffset = 0x08U;
 constexpr std::size_t AutomapLayerWallTreeOffset = 0x30U;
@@ -87,18 +80,12 @@ constexpr std::uint32_t MaximumNativeAtlasCellsPerPump = 16'384U;
 constexpr std::size_t MaximumNativeAtlasWitnessesPerTree = 8U;
 constexpr std::uint8_t MaximumNativeAtlasWitnessPasses = 3U;
 
-using GetLocalDataContextFn = std::int32_t(__fastcall*)() noexcept;
-using GetLocalPlayerFn = void*(__fastcall*)(std::int32_t) noexcept;
 using InitLevelFn = void(__fastcall*)(std::uint8_t, void*);
 using GetLevelFn = void*(__fastcall*)(std::uint8_t, void*, std::uint32_t);
 using CreateActiveRoomFn = void*(__fastcall*)(std::uint8_t, void*);
 using PrepareStaticRoomFn = void(__fastcall*)(std::uint8_t, void*);
 using ReleaseStaticRoomFn = void(__fastcall*)(void*, std::int32_t);
-using PathGetRoomFn = void*(__fastcall*)(void*) noexcept;
 using RevealActiveRoomFn = void(__fastcall*)(void*);
-using GetLevelDefRecordFn = void*(__fastcall*)(
-    std::uint8_t,
-    std::int32_t) noexcept;
 struct NativeAutomapCellKey final {
     std::uint16_t tag{};
     std::int16_t frame{};
@@ -181,8 +168,6 @@ struct GpsProbeIdentityContext final {
     void* level{};
 };
 #endif
-GetLocalDataContextFn GetLocalDataContext{};
-GetLocalPlayerFn GetLocalPlayer{};
 InitLevelFn InitLevel{};
 InitLevelFn OriginalInitLevel{};
 GetLevelFn GetLevel{};
@@ -193,14 +178,13 @@ PrepareStaticRoomFn InitializeStaticRoom{};
 PrepareStaticRoomFn AddStaticRoomTiles{};
 PrepareStaticRoomFn LoadRoomTileLibraries{};
 ReleaseStaticRoomFn ReleaseStaticRoom{};
-PathGetRoomFn PathGetRoom{};
-GetLevelDefRecordFn GetLevelDefRecord{};
 FindAutomapCellFn FindAutomapCell{};
 InsertAutomapCellFn InsertAutomapCell{};
 D2RL::CoreExports::IsInGameFn IsInGame{};
 D2RL::CoreExports::ExecuteConsoleCommandFn ExecuteConsoleCommand{};
 
-// The reveal engine's capabilities, each on only when its game code was found (game_sites.cpp):
+// The reveal engine's capabilities, each on only when its game code was found (game_sites.cpp)
+// and D2RLoader has the service it reads (UnitService for Active, DataTableService for AtlasActive):
 // Active = the level view and the level-init hook; RoomsActive = room materialization;
 // AtlasActive = automap layer publication (and a known seed initializer); BridgeActive = the
 // D2RCore console command used by Reveal Act.
@@ -221,8 +205,7 @@ std::atomic_bool BridgeActive{};
     return RoomsReady() && AtlasActive.load(std::memory_order_acquire);
 }
 std::atomic_bool RevealAllArmed{};
-void* ActiveClientDrlg{};
-std::uint8_t ActiveClientDataContext{};
+ClientDrlgSlot ActiveClientDrlg{};
 std::atomic_flag ClientDrlgLock = ATOMIC_FLAG_INIT;
 std::atomic_uint64_t LevelsRevealed{};
 std::atomic_uint64_t RoomsRevealed{};
@@ -292,16 +275,20 @@ void SnapshotClientDrlg(
         std::uint8_t& dataContext,
         std::uint8_t*& drlg) noexcept {
     ClientDrlgLockGuard lock;
-    dataContext = ActiveClientDataContext;
-    drlg = static_cast<std::uint8_t*>(ActiveClientDrlg);
+    const auto current = ActiveClientDrlg.Current();
+    dataContext = current.dataContext;
+    drlg = static_cast<std::uint8_t*>(current.drlg);
 }
 
 void StoreClientDrlg(
         std::uint8_t dataContext,
         void* drlg) noexcept {
     ClientDrlgLockGuard lock;
-    ActiveClientDataContext = dataContext;
-    ActiveClientDrlg = drlg;
+    ActiveClientDrlg.Record({
+        .drlg = drlg,
+        .dataContext = dataContext,
+        .recordedAt = GetTickCount64(),
+    });
 }
 
 template <typename Function>
@@ -313,36 +300,26 @@ auto At(std::uintptr_t rva) noexcept -> Function {
 [[nodiscard]] auto ResolveNativeAutomapLayer(
         std::uint8_t dataContext,
         std::int32_t levelId,
-        std::int32_t& output) noexcept -> bool {
-    output = -1;
-    if (GetLevelDefRecord == nullptr || levelId <= 0) return false;
-    bool sehResult{};
-    if (!RuffnecKk::SehCall([&] {
-            auto* const record = static_cast<const std::uint8_t*>(
-                GetLevelDefRecord(dataContext, levelId));
-            if (record == nullptr) { sehResult = false; return; }
-            const auto layer = *reinterpret_cast<const std::int32_t*>(
-                record + LevelDefAutomapLayerOffset);
-            if (layer < 0) { sehResult = false; return; }
-            output = layer;
-            { sehResult = true; return; }
-        })) {
-        output = -1;
-        return false;
-    }
-    return sehResult;
+        std::int32_t& output) noexcept -> UnitReads::ReadResult {
+    // The data context that the game built the map with is the table bank.
+    return UnitReads::AutomapLayer(
+        static_cast<D2RL::DataTables::Bank>(dataContext), levelId, output);
 }
 
+// Value: levels is complete. None: a level that must have a layer has none, or a level is listed
+// twice. NotReady: a layer could not be read, so the build must run again later.
 [[nodiscard]] auto BuildNativeLabelLayers(
         const ExternalAtlasGeometrySnapshot& snapshot,
         const ClientLevelView& current,
-        std::vector<NativeAutomapLevelLayer>& levels) -> bool {
+        std::vector<NativeAutomapLevelLayer>& levels) -> UnitReads::ReadResult {
     levels.reserve(
         snapshot.visibleLevelIds.size());
     for (const auto levelId : snapshot.visibleLevelIds) {
         std::int32_t nativeLayer{};
-        if (levelId <= 0 || !ResolveNativeAutomapLayer(
-                current.dataContext, levelId, nativeLayer)) {
+        const auto read = ResolveNativeAutomapLayer(
+            current.dataContext, levelId, nativeLayer);
+        if (read == UnitReads::ReadResult::NotReady) return read;
+        if (read == UnitReads::ReadResult::None) {
             const bool required = levelId == current.levelId
                 || std::find_if(
                     snapshot.geometry->levels.begin(),
@@ -353,7 +330,7 @@ auto At(std::uintptr_t rva) noexcept -> Function {
                         return level.levelId == levelId;
                     }) != snapshot.geometry->levels.end();
             if (!required) continue;
-            return false;
+            return UnitReads::ReadResult::None;
         }
         levels.push_back({
             .levelId = levelId,
@@ -373,7 +350,8 @@ auto At(std::uintptr_t rva) noexcept -> Function {
             [](const NativeAutomapLevelLayer& left,
                     const NativeAutomapLevelLayer& right) noexcept {
                 return left.levelId == right.levelId;
-            }) == levels.end();
+            }) == levels.end()
+        ? UnitReads::ReadResult::Value : UnitReads::ReadResult::None;
 }
 
 [[nodiscard]] auto RemainingNativeAtlasCellsLocked() noexcept
@@ -738,8 +716,9 @@ void RecordMaximumNativeTreeCellCount(
             geometry.act,
             geometry.scopeLevelId,
             current.levelId)
-        || !ResolveNativeAutomapLayer(
-            current.dataContext, current.levelId, currentLayer)) {
+        || ResolveNativeAutomapLayer(
+            current.dataContext, current.levelId, currentLayer)
+            != UnitReads::ReadResult::Value) {
         return NativeAutomapAtlasPublicationStatus::Stale;
     }
     if (currentLayer != NativeAtlasPublication.activeLayer) {
@@ -930,45 +909,22 @@ auto ResolveClientLevel(ClientLevelView& output) noexcept -> bool {
     std::uint8_t clientDataContext{};
     std::uint8_t* clientDrlg{};
     SnapshotClientDrlg(clientDataContext, clientDrlg);
+    if (clientDrlg == nullptr || GetLevel == nullptr || InitLevel == nullptr || Base == nullptr) {
+        return false;
+    }
+    D2RL::Units::UnitInfo player{};
+    if (!UnitReads::LocalPlayer(player) || player.levelId == 0U) return false;
+    const auto currentLevelId = static_cast<std::uint32_t>(player.levelId);
+    const auto difficulty = UnitReads::Difficulty();
+    if (!difficulty) return false;
     bool sehResult{};
     if (!RuffnecKk::SehCall([&] {
-            if (GetLocalDataContext == nullptr || GetLocalPlayer == nullptr
-                || PathGetRoom == nullptr || GetLevel == nullptr
-                || InitLevel == nullptr || Base == nullptr) {
-                { sehResult = false; return; }
-            }
-
-            const std::int32_t context = GetLocalDataContext();
-            if (context < 0 || context >= 8) { sehResult = false; return; }
-            auto* const player = static_cast<std::uint8_t*>(GetLocalPlayer(context));
-            if (player == nullptr
-                || *reinterpret_cast<std::uint32_t*>(player + UnitTypeOffset) != 0) {
-                { sehResult = false; return; }
-            }
-            void* const path = *reinterpret_cast<void**>(
-                player + UnitDynamicPathOffset);
-            if (path == nullptr) { sehResult = false; return; }
-            auto* const activeRoom = static_cast<std::uint8_t*>(PathGetRoom(path));
-            if (activeRoom == nullptr) { sehResult = false; return; }
-            auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
-                activeRoom + ActiveRoomDrlgRoomOffset);
-            if (drlgRoom == nullptr) { sehResult = false; return; }
-            auto* const serverLevel = *reinterpret_cast<std::uint8_t**>(
-                drlgRoom + DrlgRoomLevelOffset);
-            if (serverLevel == nullptr) { sehResult = false; return; }
-            const auto currentLevelId = *reinterpret_cast<std::uint32_t*>(
-                serverLevel + LevelIdOffset);
-
-            if (clientDrlg == nullptr) { sehResult = false; return; }
             const auto callback = *reinterpret_cast<RevealActiveRoomFn*>(
                 clientDrlg + DrlgAutomapCallbackOffset);
             if (reinterpret_cast<void*>(callback)
                 != Base + StandardAutomapCallbackRva) {
                 { sehResult = false; return; }
             }
-            const auto difficulty = *reinterpret_cast<const std::uint8_t*>(
-                clientDrlg + DrlgDifficultyOffset);
-            if (difficulty > 2U) { sehResult = false; return; }
             const auto mapSeed = *reinterpret_cast<const std::uint32_t*>(
                 clientDrlg + DrlgMapSeedOffset);
             const auto drlgStartSeed = *reinterpret_cast<const std::uint32_t*>(
@@ -984,11 +940,10 @@ auto ResolveClientLevel(ClientLevelView& output) noexcept -> bool {
             }
             output = {
                 .dataContext = clientDataContext,
-                .difficulty = difficulty,
+                .difficulty = *difficulty,
                 .levelId = static_cast<std::int32_t>(currentLevelId),
                 .mapSeed = mapSeed,
                 .drlgStartSeed = drlgStartSeed,
-                .activeRoom = activeRoom,
                 .drlg = clientDrlg,
                 .level = currentLevel,
             };
@@ -1321,9 +1276,17 @@ auto InitializeRevealEngine(
             "MapSense: the DRLG seed initializer is neither MapSense's nor the local provider's; automap publication (Reveal Map, labels) stays off.");
         atlas = false;
     }
+    if (!UnitReads::Bind(context)) {
+        Context->LogWarn(
+            "MapSense: this D2RLoader has no UnitService with the calls MapSense needs; the level view stays off.");
+        level = false;
+    }
+    if (!UnitReads::BindTables(context)) {
+        Context->LogWarn(
+            "MapSense: this D2RLoader has no DataTableService with the calls MapSense needs; automap publication (Reveal Map, labels) stays off.");
+        atlas = false;
+    }
 
-    GetLocalDataContext = At<GetLocalDataContextFn>(GetLocalDataContextRva);
-    GetLocalPlayer = At<GetLocalPlayerFn>(GetLocalPlayerRva);
     InitLevel = At<InitLevelFn>(InitLevelRva);
     GetLevel = At<GetLevelFn>(GetLevelRva);
     CreateActiveRoom = At<CreateActiveRoomFn>(CreateActiveRoomRva);
@@ -1334,8 +1297,6 @@ auto InitializeRevealEngine(
     LoadRoomTileLibraries = At<PrepareStaticRoomFn>(
         LoadRoomTileLibrariesRva);
     ReleaseStaticRoom = At<ReleaseStaticRoomFn>(ReleaseStaticRoomRva);
-    PathGetRoom = At<PathGetRoomFn>(PathGetRoomRva);
-    GetLevelDefRecord = At<GetLevelDefRecordFn>(GetLevelDefRecordRva);
     FindAutomapCell = At<FindAutomapCellFn>(FindAutomapCellRva);
     InsertAutomapCell = At<InsertAutomapCellFn>(InsertAutomapCellRva);
     ResetNativeAutomapAtlasPublication(0U);
@@ -1434,8 +1395,38 @@ void BeginRevealSession() noexcept {
 void ResetRevealSession() noexcept {
     BeginRevealSession();
     ClientDrlgLockGuard lock;
-    ActiveClientDrlg = nullptr;
-    ActiveClientDataContext = 0;
+    ActiveClientDrlg.Clear();
+}
+
+void LeaveRevealSession(std::uint64_t nowMilliseconds) noexcept {
+    BeginRevealSession();
+    ClientDrlgLockGuard lock;
+    ActiveClientDrlg.Leave(nowMilliseconds);
+}
+
+void JoinRevealSession(std::uint64_t nowMilliseconds) noexcept {
+    BeginRevealSession();
+    bool takenBack{};
+    std::uint64_t recordedAt{};
+    {
+        ClientDrlgLockGuard lock;
+        takenBack = ActiveClientDrlg.Join(nowMilliseconds);
+        recordedAt = ActiveClientDrlg.Current().recordedAt;
+    }
+    if (takenBack && Context != nullptr) {
+        char message[160]{};
+        std::snprintf(
+            message,
+            sizeof(message),
+            "MapSense: Recreate Game kept the new client map, recorded %llu ms before the new game joined.",
+            static_cast<unsigned long long>(nowMilliseconds - recordedAt));
+        Context->LogInfo(message);
+    }
+}
+
+auto HasClientMap() noexcept -> bool {
+    ClientDrlgLockGuard lock;
+    return ActiveClientDrlg.Current().drlg != nullptr;
 }
 
 auto RevealCurrentZone() noexcept -> RevealOutcome {
@@ -1492,13 +1483,13 @@ auto ResolveClientLevelById(
 auto PublishNativeAutomapLabelLayers(
         const ExternalAtlasGeometrySnapshot& snapshot,
         const ClientLevelView& current,
-        std::int32_t resolvedAct) noexcept -> bool {
+        std::int32_t resolvedAct) noexcept -> UnitReads::ReadResult {
     if (!AtlasReady()
         || snapshot.sessionGeneration == 0U || snapshot.geometry == nullptr
         || snapshot.seed != current.mapSeed || snapshot.difficulty != current.difficulty
         || snapshot.act != resolvedAct || snapshot.currentLevelId != current.levelId
         || snapshot.visibleLevelIds.empty()) {
-        return false;
+        return UnitReads::ReadResult::None;
     }
     try {
         auto catalog = std::make_shared<NativeAutomapLayerCatalog>();
@@ -1509,15 +1500,16 @@ auto PublishNativeAutomapLabelLayers(
         catalog->geometryScopeLevelId = snapshot.geometry->scopeLevelId;
         catalog->geometryDigest = snapshot.geometry->digest;
         std::int32_t currentLayer{};
-        if (!BuildNativeLabelLayers(snapshot, current, catalog->levels)
-            || !FindNativeAutomapLayer(*catalog, current.levelId, currentLayer)) {
-            return false;
+        const auto labels = BuildNativeLabelLayers(snapshot, current, catalog->levels);
+        if (labels != UnitReads::ReadResult::Value) return labels;
+        if (!FindNativeAutomapLayer(*catalog, current.levelId, currentLayer)) {
+            return UnitReads::ReadResult::None;
         }
         PublishedNativeLayerCatalog.store(std::move(catalog), std::memory_order_release);
         NativeLayerCatalogsPublished.fetch_add(1U, std::memory_order_relaxed);
-        return true;
+        return UnitReads::ReadResult::Value;
     } catch (...) {
-        return false;
+        return UnitReads::ReadResult::None;
     }
 }
 
@@ -1552,8 +1544,12 @@ auto BeginNativeAutomapAtlasPublication(
     }
 
     std::int32_t currentLayer{};
-    if (!ResolveNativeAutomapLayer(
-            current.dataContext, current.levelId, currentLayer)) {
+    const auto currentRead = ResolveNativeAutomapLayer(
+        current.dataContext, current.levelId, currentLayer);
+    if (currentRead == UnitReads::ReadResult::NotReady) {
+        return NativeAutomapAtlasPublicationStatus::Unavailable;
+    }
+    if (currentRead == UnitReads::ReadResult::None) {
         NativeAtlasFailures.fetch_add(1U, std::memory_order_relaxed);
         return NativeAutomapAtlasPublicationStatus::Failed;
     }
@@ -1618,7 +1614,12 @@ auto BeginNativeAutomapAtlasPublication(
     };
 
     try {
-        if (!BuildNativeLabelLayers(*candidate.snapshot, current, candidate.catalogLevels)) {
+        const auto labels = BuildNativeLabelLayers(
+            *candidate.snapshot, current, candidate.catalogLevels);
+        if (labels == UnitReads::ReadResult::NotReady) {
+            return NativeAutomapAtlasPublicationStatus::Unavailable;
+        }
+        if (labels == UnitReads::ReadResult::None) {
             NativeAtlasFailures.fetch_add(1U, std::memory_order_relaxed);
             return NativeAutomapAtlasPublicationStatus::Failed;
         }
@@ -1629,15 +1630,16 @@ auto BeginNativeAutomapAtlasPublication(
                 ++index) {
             const auto& level = candidate.snapshot->geometry->levels[index];
             std::int32_t nativeLayer{};
-            if (level.levelId <= 0
+            const auto read = ResolveNativeAutomapLayer(
+                current.dataContext, level.levelId, nativeLayer);
+            if (read == UnitReads::ReadResult::NotReady) {
+                return NativeAutomapAtlasPublicationStatus::Unavailable;
+            }
+            if (read == UnitReads::ReadResult::None
                 || level.firstCell > candidate.snapshot->geometry->cells.size()
                 || level.cellCount == 0U
                 || level.cellCount > candidate.snapshot->geometry->cells.size()
-                    - level.firstCell
-                || !ResolveNativeAutomapLayer(
-                    current.dataContext,
-                    level.levelId,
-                    nativeLayer)) {
+                    - level.firstCell) {
                 NativeAtlasFailures.fetch_add(
                     1U, std::memory_order_relaxed);
                 return NativeAutomapAtlasPublicationStatus::Failed;
@@ -1703,8 +1705,9 @@ auto QueryNativeAutomapAtlasPublication(
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
     std::int32_t currentLayer{};
-    if (!ResolveNativeAutomapLayer(
-            current.dataContext, current.levelId, currentLayer)) {
+    if (ResolveNativeAutomapLayer(
+            current.dataContext, current.levelId, currentLayer)
+            != UnitReads::ReadResult::Value) {
         return NativeAutomapAtlasPublicationStatus::Unavailable;
     }
     std::scoped_lock lock(NativeAtlasMutex);
