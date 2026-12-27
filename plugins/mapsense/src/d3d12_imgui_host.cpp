@@ -24,6 +24,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <chrono>
 #include <climits>
 #include <cstdio>
@@ -395,6 +396,12 @@ bool CaretVisible{};
 ImVec2 Caret{};
 float CaretHeight{};
 std::array<bool, 6> ShortcutKeysDown{};
+// A MapSense text box is active, or a click in the panel may activate one in
+// the next frames. D2RLoader keeps keys from the game only while a text session
+// is open, so until then OnInput keeps them itself.
+bool TextBoxActive{};
+std::uint32_t PanelClickFrames{};
+std::bitset<256U> OwnedKeys;
 
 D3D12ImGuiHostStatus Status{};
 constexpr std::uint32_t MaximumLoggedDeviceNotices = 40U;
@@ -654,10 +661,13 @@ void PreloadLocalizedMapSenseFonts() noexcept {
                 && MapSenseMenuFonts[index].profile == profile) return true;
     }
     if (MapSenseMenuFontCount >= MapSenseMenuFonts.size()) return false;
-    auto* const font = scale == 1.0F
+    // Exocet draws the Western menu, so that menu never shares the label font.
+    const bool exocet = profile == LocalizedFontProfile::Western
+        && !MapSenseAutomapFontBytes.empty();
+    auto* const font = scale == 1.0F && !exocet
         ? defaultFont
         : AddMapSenseLocalizedFont(atlas, MapSenseFontRanges, MapSenseFontSources(), profile,
-            MapSenseDefaultFontSize * scale, true);
+            MapSenseDefaultFontSize * scale, true, MapSenseAutomapFontBytes);
     if (font == nullptr) return false;
     MapSenseMenuFonts[MapSenseMenuFontCount++] = {scale, font, profile};
     return true;
@@ -738,8 +748,8 @@ void LogMapSenseMenuScaleSelection(float scale) noexcept {
 
 // D2R ships Exocet in the active mod package. Load it from that player-owned
 // path instead of redistributing the font. It remains a separate atlas font:
-// the settings UI and any label containing a glyph absent from Exocet keep the
-// fully localized Windows fallback above.
+// any label containing a glyph absent from Exocet keeps the fully localized
+// Windows fallback above. The Western settings menu merges the same bytes.
 [[nodiscard]] auto AddAutomapMapSenseFont(ImFontAtlas& atlas) noexcept
         -> ImFont* {
     if (MapSenseAutomapFontBytes.empty()) return nullptr;
@@ -1159,6 +1169,39 @@ auto PointInsidePanelLocked(ImVec2 point) noexcept -> bool {
         && point.y >= PanelBounds.top && point.y < PanelBounds.bottom;
 }
 
+// Keys typed into a MapSense box must not reach the game's hotkeys, also when
+// no text session is open: before its first frame, after a focus loss, or when
+// D2RLoader refused it.
+auto OnKeyLocked(const Input::InputEvent& event) noexcept
+        -> Input::InputEventResult {
+    using Kind = Input::InputEventKind;
+    constexpr auto Native = Input::InputEventResult::Native;
+    constexpr auto Consume = Input::InputEventResult::Consume;
+    if (event.kind == Kind::Cancel) {
+        OwnedKeys.reset();
+        return Native;
+    }
+    if (event.code >= OwnedKeys.size()) return Native;
+    if (event.kind == Kind::Up) {
+        if (!OwnedKeys.test(event.code)) return Native;
+        OwnedKeys.reset(event.code);
+        return Consume;
+    }
+    if (event.kind != Kind::Down
+        || !MenuOpen.load(std::memory_order_acquire) || !RendererInitialized
+        || TextSession != Input::InvalidTextSessionHandle
+        || (!TextBoxActive && PanelClickFrames == 0U)) return Native;
+    if (event.code == VK_TAB || event.code == VK_ESCAPE) {
+        // Both leave the box and keep their meaning in the game.
+        ClearImGuiFocus = true;
+        TextBoxActive = false;
+        PanelClickFrames = 0U;
+        return Native;
+    }
+    OwnedKeys.set(event.code);
+    return Consume;
+}
+
 auto __cdecl OnInput(const D2RL::PluginContext*, Input::InputEvent* event,
         void*) noexcept -> Input::InputEventResult {
     using Kind = Input::InputEventKind;
@@ -1174,9 +1217,11 @@ auto __cdecl OnInput(const D2RL::PluginContext*, Input::InputEvent* event,
         if (event->kind == Kind::Down
             && (event->code == VK_TAB || event->code == VK_ESCAPE)
             && Callbacks.ownedOverlayDismissal != nullptr) {
-            Callbacks.ownedOverlayDismissal(Callbacks.userData);
+            Callbacks.ownedOverlayDismissal(event->code == VK_ESCAPE
+                    && TextSession == Input::InvalidTextSessionHandle,
+                Callbacks.userData);
         }
-        return Native;
+        return OnKeyLocked(*event);
     }
     if (event->kind == Kind::Cancel) {
         CancelOwnedMouseButtonsLocked();
@@ -1196,15 +1241,19 @@ auto __cdecl OnInput(const D2RL::PluginContext*, Input::InputEvent* event,
 
     switch (event->kind) {
     case Kind::Down:
-        if (!owned && TextSession != Input::InvalidTextSessionHandle) {
+        if (!owned && (TextBoxActive
+                || TextSession != Input::InvalidTextSessionHandle)) {
             // A click in the world leaves the text box, so the game gets its
             // keys back.
             ClearImGuiFocus = true;
+            TextBoxActive = false;
         }
         if (!owned || event->code < 1U || event->code > 5U) return Native;
         OwnedMouseButtons |= 1U << event->code;
         FeedModifiersLocked(event->modifiers);
         FeedMouseButtonLocked(event->code, true);
+        // ImGui reports an active box one frame after it handles the click.
+        PanelClickFrames = 3U;
         ++Status.menuClicks;
         return result;
     case Kind::Up:
@@ -1255,7 +1304,9 @@ void __cdecl OnWindow(const D2RL::PluginContext*,
         || changed(Input::WindowChange::Minimized)) {
         ++Status.focusLosses;
         CancelOwnedMouseButtonsLocked();
-        ClearImGuiFocus = true;
+        OwnedKeys.reset();
+        // An active text box stays active. Dropping it here would turn the next
+        // keys into game hotkeys while the player still sees the box in use.
         if (ImGuiContextCreated) ImGui::GetIO().AddFocusEvent(false);
     } else if (changed(Input::WindowChange::FocusGained)
         && ImGuiContextCreated) {
@@ -1286,7 +1337,10 @@ void __cdecl OnText(const D2RL::PluginContext*, const Input::TextEvent* event,
     std::scoped_lock lock(HostMutex);
     if (event->kind == Input::TextEventKind::Ended) {
         TextSession = Input::InvalidTextSessionHandle;
-        ClearImGuiFocus = true;
+        // After a focus loss the box stays active, and the render callback opens
+        // a new session when the focus is back.
+        if (event->endReason != Input::TextSessionEndReason::FocusLost)
+            ClearImGuiFocus = true;
         return;
     }
     if (!ImGuiContextCreated) return;
@@ -1477,6 +1531,9 @@ void ReleaseRendererLocked() noexcept {
     LastFrameTime = {};
     OwnedMouseButtons = 0U;
     ShortcutKeysDown = {};
+    TextBoxActive = false;
+    PanelClickFrames = 0U;
+    OwnedKeys.reset();
     CaretVisible = false;
     PanelBounds = {};
     AwaitingFirstBounds = MenuOpen.load(std::memory_order_acquire);
@@ -1718,7 +1775,9 @@ void RenderPanelFrameLocked(const Graphics::RenderFrame& frame,
     AwaitingFirstBounds = false;
     const bool focused = (window.flags & static_cast<std::uint32_t>(
         Input::GameWindowFlags::Focused)) != 0U;
-    const bool wantsText = open && focused && io.WantTextInput;
+    TextBoxActive = open && io.WantTextInput;
+    if (PanelClickFrames != 0U) --PanelClickFrames;
+    const bool wantsText = focused && TextBoxActive;
 
     if (Callbacks.drawOwnedOverlay != nullptr)
         Callbacks.drawOwnedOverlay(Callbacks.userData);

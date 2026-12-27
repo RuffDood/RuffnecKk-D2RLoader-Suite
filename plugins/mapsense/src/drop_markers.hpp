@@ -215,7 +215,8 @@ namespace DropMarkersDetail {
     return text;
 }
 
-// A game string as plain text. pd2rX's item names carry D2 colour codes ("\xC3\xBF" "c8"), icon glyphs of
+// A game string as plain text. pd2rX's item names carry D2 colour codes ("\xC3\xBF" "c8", which D2R's
+// string service returns as U+E07E and the colour character), icon glyphs of
 // the game font (U+E000 to U+F8FF), line breaks, padding and grammar tags such as "[fs]"; none of them
 // draws in the pop-up's font or in the chat line. Empty when nothing readable is left.
 [[nodiscard]] inline auto PlainItemName(std::string_view text) -> std::string {
@@ -224,7 +225,8 @@ namespace DropMarkersDetail {
     for (std::size_t index = 0U; index < text.size();) {
         const auto rest = text.substr(index);
         const auto byte = static_cast<unsigned char>(rest.front());
-        if (rest.starts_with("\xC3\xBF" "c") && rest.size() >= 4U) {
+        if ((rest.starts_with("\xC3\xBF" "c") || rest.starts_with("\xEE\x81\xBE"))
+                && rest.size() >= 4U) {
             index += 4U;
         } else if (rest.size() >= 3U
                 && ((byte == 0xEEU)

@@ -21,6 +21,10 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
+// ImGui sizes a font by its line height. Exocet's is short for its letters, so
+// at the same size it would draw them about a quarter larger than Segoe UI.
+constexpr float WesternLeadSizeRatio = 0.9F;
+
 constexpr ImWchar WesternRanges[]{
     0x0020, 0x024F, 0x0300, 0x052F, 0x1E00, 0x1EFF,
     0x2000, 0x206F, 0x20A0, 0x20CF, 0,
@@ -108,7 +112,8 @@ auto AddSource(ImFontAtlas& atlas, std::span<const std::uint8_t> bytes,
 auto AddMapSenseLocalizedFont(ImFontAtlas& atlas,
         LocalizedFontRangeStorage& rangeStorage,
         const LocalizedFontSources& sources, LocalizedFontProfile profile,
-        float pixelSize, bool menuOnly) -> ImFont* {
+        float pixelSize, bool menuOnly,
+        std::span<const std::uint8_t> westernLead) -> ImFont* {
     if (!std::isfinite(pixelSize) || pixelSize < 1.0F || pixelSize > 72.0F)
         return nullptr;
     if (static_cast<std::size_t>(profile) >= LocalizedFontProfileCount)
@@ -120,10 +125,23 @@ auto AddMapSenseLocalizedFont(ImFontAtlas& atlas,
     // Western glyphs retain their original family. CJK glyphs are deliberately
     // excluded here so the active locale, not Segoe coverage, owns them.
     std::bitset<65'536U> claimed;
+    ImFont* font{};
+    if (profile == LocalizedFontProfile::Western && !westernLead.empty()) {
+        const auto* lead = MissingSourceRanges(westernLead, WesternRanges,
+            claimed, rangeStorage);
+        if (lead != nullptr) {
+            font = AddSource(atlas, westernLead, lead,
+                pixelSize * WesternLeadSizeRatio, false);
+            if (font == nullptr) claimed.reset();
+        }
+    }
     const auto* western = MissingSourceRanges(sources[0], WesternRanges,
         claimed, rangeStorage);
-    auto* font = western == nullptr ? nullptr
-        : AddSource(atlas, sources[0], western, pixelSize, false);
+    if (western != nullptr) {
+        auto* const added =
+            AddSource(atlas, sources[0], western, pixelSize, font != nullptr);
+        if (font == nullptr) font = added;
+    }
     if (font == nullptr) {
         ImFontConfig fallback{};
         fallback.SizePixels = pixelSize;
