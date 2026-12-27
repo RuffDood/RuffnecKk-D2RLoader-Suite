@@ -1,4 +1,4 @@
-# MapSense 2.4.1 (D2RLoader 1.4.2)
+# MapSense 2.5.0 (D2RLoader 1.4.2)
 
 pd2rX installs all four files below.
 
@@ -7,13 +7,12 @@ pd2rX installs all four files below.
 - Build, from the repository root, Visual Studio 2022, x64:
 
 ```
-cmake -S plugins/mapsense -B build/mapsense -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
-cmake --build build/mapsense --config Release
-ctest --test-dir build/mapsense -C Release
+cmake -S . -B build/suite -G "Visual Studio 17 2022" -A x64 -DRUFFNECKK_SUITE_BUILD_PLUGINS=ON -DRUFFNECKK_SUITE_WARNINGS_AS_ERRORS=ON
+cmake --build build/suite --config Release --target ruffneckk_mapsense
 ```
 
-  `ctest`: 27/27, with `RUFFNECKK_MAPSENSE_PD2R_LOOT_FILTER_TEST_DLL` set to the reference `loot-filter.dll` named in
-  `src/pd2r_loot_filter_automap_witness.hpp` (26 without it). A build from another folder gives another hash, because MSVC
+  Source commit `24a6618201fed2287a7b747e9cf2c7dc25469f44`. `ctest` on a build of `plugins/mapsense` alone, which gives the same
+  DLL: 24/24, without the reference `loot-filter.dll` test. A build from another folder gives another hash, because MSVC
   hashes source paths. This file is the checked build, copied byte for byte.
 - Mapgen helper: built with Zig 0.16.0 from `plugins/mapsense/mapgen` in this repository
   (`plugins/mapsense/scripts/build-helper.sh`: libd2 `ac4d735e57fcab6a3c356f810bb256da95a93716` with
@@ -28,7 +27,7 @@ ctest --test-dir build/mapsense -C Release
 
 | File | sha256 |
 | --- | --- |
-| `d2rl-ruffneckk-mapsense.dll` | `a1ca46a6017acea721e60fbebb782d685c1778cef37c0086d8e71be176bca96b` |
+| `d2rl-ruffneckk-mapsense.dll` | `8462965a097871edef581ea55232eff2d3b3a18b256d507ff024c3093cfa9fd9` |
 | `RuffnecKkMapSenseMapgen.exe` | `a53f240cb9752ddfefabf45d0795440f12e61970314f93b79c3791a346da16c6` |
 | `ruffneckk-mapsense.toml` | `11a523883a0e341839d821b9f7b4dd7818f37f3b43ef832506b52aadbe37a60e` |
 | `MapSense-Map-Seed-Selector-MIT.txt` | `0293309f6b5d3626ec313c7edbffa7853461eda399efd27f751f08ef01be6cda` |
