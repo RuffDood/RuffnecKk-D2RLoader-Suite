@@ -26,6 +26,7 @@ set(RUFFNECKK_SUITE_PLUGIN_DIRECTORIES
     playerx-scaling-tweaks
     shared-waypoints
     terror-zone-chests
+    charm-aura-trigger-fix
 )
 
 foreach(plugin_directory IN LISTS RUFFNECKK_SUITE_PLUGIN_DIRECTORIES)

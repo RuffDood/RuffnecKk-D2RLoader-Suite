@@ -54,6 +54,7 @@ or tests that belong to that component. The table highlights several of those pl
 | Doll Explosion | Delays undead Doll death explosions and makes their physical damage configurable. | Monster IDs, timing, radius, and damage formula. |
 | Shared Waypoints | Shares discovered waypoints between offline characters in a compatible mod while respecting act and quest progression. | No extra options. |
 | Terror Zone Chests | In Hell, chests in a terrorized zone can drop every rune, up to Zod. | No extra options. |
+| Charm Aura Trigger Fix | Starts the auras of your charms again after you die and restart in town. | No extra options. |
 
 ### Default hotkeys
 

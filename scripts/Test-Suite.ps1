@@ -30,6 +30,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-floating-damage'
     'ruffneckk-terror-zone-chests'
     'ruffneckk-remote-stash'
+    'ruffneckk-charm-aura-trigger-fix'
 )
 
 if ($hasReleaseAllowlist) {
@@ -540,8 +541,8 @@ foreach ($entry in $pluginEntries) {
         $runtimeSourceText -match 'validating the native foundation' -or
         $runtimeSourceText -match 'native fingerprint accepted' -or
         $runtimeSourceText -match 'complete fail-closed fingerprint'
-    # Floating Damage touches no game code, so it has no fingerprint to check.
-    $hasNativeWork = $slug -ne 'floating-damage'
+    # These plugins touch no game code, so they have no fingerprint to check.
+    $hasNativeWork = $slug -notin 'floating-damage', 'charm-aura-trigger-fix'
     if (-not $hasBuildDiagnostic -or ($hasNativeWork -and -not $hasFingerprintDiagnostic)) {
         $errors.Add("$slug must log the observed build name and gate native work through its fingerprint checks.")
     }
