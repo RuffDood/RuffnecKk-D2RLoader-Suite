@@ -1,23 +1,23 @@
 #include <D2RLPlugin/resource.h>
 #include <D2RLPlugin/version.h>
 
-D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_API_VERSION) }
+D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_ABI_VERSION) }
 
 1 VERSIONINFO
-FILEVERSION 1,7,1,0
-PRODUCTVERSION 1,7,1,0
+FILEVERSION 1,8,0,0
+PRODUCTVERSION 1,8,0,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "RuffnecKk"
-      VALUE "FileDescription", "Reactivates inventory charm auras after death, corpse recovery, and zone changes."
-      VALUE "FileVersion", "1.7.1"
+      VALUE "FileDescription", "Starts the auras of carried charms again after a death."
+      VALUE "FileVersion", "1.8.0"
       VALUE "InternalName", "ruffneckk-charm-aura-trigger-fix"
       VALUE "OriginalFilename", "d2rl-ruffneckk-charm-aura-trigger-fix.dll"
       VALUE "ProductName", "Charm Aura Trigger Fix"
-      VALUE "ProductVersion", "1.7.1"
+      VALUE "ProductVersion", "1.8.0"
     END
   END
   BLOCK "VarFileInfo"

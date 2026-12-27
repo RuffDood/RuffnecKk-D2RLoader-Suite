@@ -31,6 +31,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-terror-zone-chests'
     'ruffneckk-remote-stash'
     'ruffneckk-bulk-skill-point-allocation'
+    'ruffneckk-charm-aura-trigger-fix'
 )
 
 if ($hasReleaseAllowlist) {
@@ -520,7 +521,7 @@ foreach ($entry in $pluginEntries) {
         $runtimeSourceText -match 'native fingerprint accepted' -or
         $runtimeSourceText -match 'complete fail-closed fingerprint'
     # These touch no game code, so they have no fingerprint to check.
-    $hasNativeWork = $slug -notin 'floating-damage', 'bulk-skill-point-allocation'
+    $hasNativeWork = $slug -notin 'floating-damage', 'bulk-skill-point-allocation', 'charm-aura-trigger-fix'
     if (-not $hasBuildDiagnostic -or ($hasNativeWork -and -not $hasFingerprintDiagnostic)) {
         $errors.Add("$slug must log the observed build name and gate native work through its fingerprint checks.")
     }
