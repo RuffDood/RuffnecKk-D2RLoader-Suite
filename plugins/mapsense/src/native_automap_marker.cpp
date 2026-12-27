@@ -1,5 +1,6 @@
 #include "native_automap_marker.hpp"
 #include "automap_projection.hpp"
+#include "drop_markers_native.hpp"
 #include "game_sites.hpp"
 #include "esr_startup_diagnostic.hpp"
 #include "automap_hook_bridge.hpp"
@@ -1015,7 +1016,8 @@ void __fastcall ObserveAutomapUnitAfterNative(void* unit, void*) noexcept {
     LocalPlayerFrameAlive.store(true, std::memory_order_release);
     if (!CollectionEnabled.load(std::memory_order_acquire)) return;
     const bool monsters = MonstersAvailable.load(std::memory_order_acquire);
-    if (!monsters && !IsNativeAutomapMissileCollectorActive()) return;
+    if (!monsters && !IsNativeAutomapMissileCollectorActive()
+        && !HasDropMarkersOnGround()) return;
 
     const auto currentTick = static_cast<std::uint64_t>(GetTickCount64());
     BeginAutomapPulse(currentTick);
@@ -1029,6 +1031,7 @@ void __fastcall ObserveAutomapUnitAfterNative(void* unit, void*) noexcept {
         return;
     }
 
+    if (HasDropMarkersOnGround()) ProjectDropMarkers(scan.automapFrame);
     ObserveNativeAutomapMissilePlayerPass({
         .automapFrame = &scan.automapFrame,
         .playerSubtileX = scan.playerSubtileX,

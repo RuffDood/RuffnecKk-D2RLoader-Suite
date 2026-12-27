@@ -27,6 +27,7 @@ set(RUFFNECKK_SUITE_PLUGIN_DIRECTORIES
     shared-waypoints
     terror-zone-chests
     charm-aura-trigger-fix
+    expanded-critical-strike
 )
 
 foreach(plugin_directory IN LISTS RUFFNECKK_SUITE_PLUGIN_DIRECTORIES)

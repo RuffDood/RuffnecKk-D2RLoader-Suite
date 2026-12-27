@@ -17,6 +17,7 @@
 #include "gps_route_readiness.hpp"
 #endif
 #include "imgui_settings_panel.hpp"
+#include "map_occluders.hpp"
 #include "mapsense_config.hpp"
 #include "mapsense_data_catalog.hpp"
 #include "txt_mode.hpp"
@@ -376,6 +377,7 @@ void SetGpsRouteDiagnosticStatusForRequests(
 std::vector<NativeAutomapMarkerSnapshot> MarkerSnapshots;
 std::vector<NativeAutomapMissileSnapshot> MissileSnapshots;
 std::vector<NativeAutomapPoiSnapshot> PoiSnapshots;
+std::vector<DropAutomapMarker> DropMarkerSnapshots;
 std::atomic<std::shared_ptr<const MapSenseDataCatalog>> DataCatalog{};
 std::array<D2RL::Input::ActionHandle, ActionTokens.size()> ActionHandles{};
 std::array<D2RL::Lifecycle::ListenerHandle, 5> LifecycleHandles{};
@@ -3193,7 +3195,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         message,
         sizeof(message),
-            "RuffnecKk MapSense 2.5.1: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-listeners=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; render-callbacks=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
+            "RuffnecKk MapSense 2.6.0: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-listeners=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; render-callbacks=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
         IsRevealEngineActive() ? "true" : "false",
         IsExternalLabelProviderActive() ? "ready" : "unavailable",
         GameplayReady.load(std::memory_order_acquire) ? "ready" : "inactive",
@@ -4155,6 +4157,7 @@ auto WantsMapSenseOwnedOverlay(void*) noexcept -> bool {
             || (Settings.monsters.enabled
                 && WantsNativeAutomapMarkerFrame(retainCurrentProjection))
             || WantsNativeAutomapMissileFrame()
+            || WantsDropAutomapMarkersFrame()
             || WantsNativeAutomapPoiFrame(retainCurrentProjection)
 #if defined(RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS) \
     && RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS
@@ -5900,14 +5903,58 @@ void DrawNativeMissileSnapshots(
     }
 }
 
-void DrawMapSenseOwnedOverlay(void*) noexcept {
-    // Drop Markers pop-ups (#1171) draw whatever the automap, menu or graphics
-    // mode: they need only the ImGui frame.
-    DrawDropMarkersPopups(
-        ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y,
-        SelectAutomapLabelFont);
-    if (GameplayReady.load(std::memory_order_acquire)
-        && FeaturesEnabled.load(std::memory_order_acquire)) GroundItemTooltip::Draw(Context, ThreadService);
+// Ticked items on the ground. A dark edge keeps a marker readable on any map.
+void DrawDropAutomapMarkers(
+        ImDrawList* drawList,
+        const ImGuiIO& io,
+        float opacity) noexcept {
+    const auto& styles = Settings.drops.markerStyles;
+    for (const auto& marker : DropMarkerSnapshots) {
+        if (marker.nativeWidth <= 0 || marker.nativeHeight <= 0) continue;
+        const ImVec2 center{
+            static_cast<float>(marker.x) * io.DisplaySize.x
+                / static_cast<float>(marker.nativeWidth),
+            static_cast<float>(marker.y) * io.DisplaySize.y
+                / static_cast<float>(marker.nativeHeight)};
+        const auto& style = marker.kind == DropRowKind::Rune ? styles.rune
+            : marker.kind == DropRowKind::UniqueBase ? styles.unique
+            : marker.kind == DropRowKind::SetBase ? styles.set : styles.misc;
+        const auto size = std::clamp(style.size * Settings.overlay.scale,
+            MinimumMonsterMarkerSize, MaximumMonsterMarkerSize);
+        const auto radius = size * 0.5F;
+        const auto color = ToImGuiColor(style.color, opacity);
+        const auto edge = ToImGuiColor(RgbaColor{0.02F, 0.015F, 0.01F, 0.85F}, opacity);
+        if (style.shape == DropMarkerShape::X || style.shape == DropMarkerShape::PlayerCross) {
+            const auto outline = style.shape == DropMarkerShape::X
+                ? BuildCrossOutline(Vec2{center.x, center.y}, radius)
+                : BuildPlayerCrossOutline(Vec2{center.x, center.y}, size);
+            DrawClosedMarkerOutline(drawList, outline, edge, 3.5F);
+            DrawClosedMarkerOutline(drawList, outline, color, 2.0F);
+            continue;
+        }
+        if (style.shape == DropMarkerShape::Dot) {
+            drawList->AddCircleFilled(center, radius + 1.0F, edge);
+            drawList->AddCircleFilled(center, radius, color);
+            continue;
+        }
+        // Points around the centre, the first one straight up; a star alternates two radii.
+        const auto star = style.shape == DropMarkerShape::Star;
+        const int count = star ? 10 : style.shape == DropMarkerShape::Triangle ? 3
+            : style.shape == DropMarkerShape::Diamond ? 4 : 6;
+        std::array<ImVec2, 10> points{};
+        for (int index = 0; index < count; ++index) {
+            const auto angle = -1.5707964F
+                + 6.2831853F * static_cast<float>(index) / static_cast<float>(count);
+            const auto reach = star && index % 2 == 1 ? radius * 0.45F : radius;
+            points[static_cast<std::size_t>(index)] = {
+                center.x + std::cos(angle) * reach, center.y + std::sin(angle) * reach};
+        }
+        drawList->AddConcavePolyFilled(points.data(), count, color);
+        drawList->AddPolyline(points.data(), count, edge, ImDrawFlags_Closed, 1.5F);
+    }
+}
+
+void DrawMapOverlay() noexcept {
     if (!WantsMapSenseOwnedOverlay(nullptr)) return;
 
     NativeUiStateStatus nativeUi{};
@@ -5928,11 +5975,12 @@ void DrawMapSenseOwnedOverlay(void*) noexcept {
         MarkerSnapshots,
         retainCurrentProjection);
     const auto missileCount = AcquireNativeAutomapMissiles(MissileSnapshots);
+    AcquireDropAutomapMarkers(DropMarkerSnapshots);
     const auto poiCount = AcquireNativeAutomapPoiSnapshots(
         PoiSnapshots,
         retainCurrentProjection);
     if (navigationLineCount == 0U && markerCount == 0U
-        && missileCount == 0U && poiCount == 0U
+        && missileCount == 0U && poiCount == 0U && DropMarkerSnapshots.empty()
 #if defined(RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS) \
     && RUFFNECKK_MAPSENSE_ENABLE_GPS_ROUTE_DIAGNOSTICS
         && gpsRouteSegmentCount == 0U
@@ -6010,6 +6058,7 @@ void DrawMapSenseOwnedOverlay(void*) noexcept {
     // Intersect that viewport with the current native UI-state side-panel clip
     // so every MapSense map primitive follows the same visible region. The
     // MapSense launcher/settings menu is drawn independently.
+    const auto firstMapIndex = drawList->IdxBuffer.Size;
     drawList->PushClipRect(clipMinimum, clipMaximum, true);
     // Generated terrain now lives exclusively in D2R's native cell trees.
     // This overlay owns only navigation, POI, missile, monster, immunity,
@@ -6131,6 +6180,8 @@ void DrawMapSenseOwnedOverlay(void*) noexcept {
                 labelMetrics);
         }
     }
+    // Wanted items stay visible above monsters.
+    DrawDropAutomapMarkers(drawList, io, opacity);
     // Exit, waypoint, and shrine labels own the final protected layer. No
     // monster icon, immunity badge, or boss name can paint over these
     // player-facing names.
@@ -6142,6 +6193,29 @@ void DrawMapSenseOwnedOverlay(void*) noexcept {
         labelMetrics,
         AutomapPoiRenderPass::ProtectedLabels);
     drawList->PopClipRect();
+    // Ground labels and tooltips stay above the map, as they do above the game's own automap.
+    try {
+        static std::vector<MapOccluders::Rectangle> occluders; // render thread
+        MapOccluders::ScreenHeight.store(viewport.nativeHeight, std::memory_order_relaxed);
+        MapOccluders::Shared.Collect(occluders, GetTickCount64());
+        for (auto& occluder : occluders) {
+            occluder = {occluder.left * viewportScaleX, occluder.top * viewportScaleY,
+                occluder.right * viewportScaleX, occluder.bottom * viewportScaleY};
+        }
+        MapOccluders::CutDrawing(*drawList, firstMapIndex, occluders);
+    } catch (...) {
+    }
+}
+
+void DrawMapSenseOwnedOverlay(void*) noexcept {
+    DrawMapOverlay();
+    // Drop Markers pop-ups (#1171) draw whatever the automap, menu or graphics
+    // mode: they need only the ImGui frame. They and the plain tooltip come last, above the map.
+    DrawDropMarkersPopups(
+        ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y,
+        SelectAutomapLabelFont);
+    if (GameplayReady.load(std::memory_order_acquire)
+        && FeaturesEnabled.load(std::memory_order_acquire)) GroundItemTooltip::Draw(Context, ThreadService);
 }
 
 void LogRendererInfo(const char* message) noexcept {
@@ -6297,7 +6371,7 @@ constexpr D2RL::PluginInfo PluginInfo{
     .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-mapsense",
     .name = "RuffnecKk MapSense",
-    .version = "2.5.1",
+    .version = "2.6.0",
     .author = "RuffnecKk",
     .description = "Reveals maps, marks monsters, and draws navigation guidance.",
     .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -6585,7 +6659,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     std::snprintf(
         loadedMessage,
         sizeof(loadedMessage),
-        "RuffnecKk MapSense 2.5.1 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
+        "RuffnecKk MapSense 2.6.0 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
         poiRuntimeAvailable ? "pending-localization" : "unavailable",
         externalLabelsAvailable ? "active" : "unavailable",
         markerAvailable ? "active" : "unavailable",

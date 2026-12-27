@@ -185,6 +185,21 @@ enum class UiTextId : std::uint16_t {
     SeedErrorListFull,
     SeedErrorDuplicate,
     SeedErrorSave,
+    // Ground Item Tooltips section, Map Marker column and marker shapes.
+    GroundItemTooltips,
+    GroundItemTooltipsEnable,
+    GroundItemTooltipsHint,
+    DropMapMarker,
+    DropMapMarkerTooltip,
+    DropMarkerStyles,
+    DropMarkerRunes,
+    DropMarkerMisc,
+    DropMarkerUniques,
+    DropMarkerSets,
+    ShapeTriangle,
+    ShapeDiamond,
+    ShapeStar,
+    ShapeHexagon,
     Count,
 };
 

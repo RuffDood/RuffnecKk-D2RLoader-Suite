@@ -113,6 +113,7 @@ struct Entry final {
     bool chatLine{};
     bool popup{};
     bool pillar{};
+    bool marker{};
 };
 
 // Runes and other misc items by item class id; uniques and sets by the row of
@@ -172,6 +173,20 @@ PTP_TIMER PumpTimer{};
 std::atomic_bool Active{};
 std::atomic_bool TickQueued{};
 std::atomic_bool Shutdown{};
+
+// A ticked item on the ground, in subtiles.
+struct GroundMarker final {
+    std::uint32_t x{};
+    std::uint32_t y{};
+    DropRowKind kind{};
+};
+constexpr std::uint64_t AutomapMarkerLifetimeMilliseconds = 250U;
+std::vector<GroundMarker> GroundMarkers; // UI thread
+std::atomic_bool GroundMarkersPresent{};
+std::mutex AutomapMarkersMutex;
+std::vector<DropAutomapMarker> AutomapMarkers; // AutomapMarkersMutex
+std::uint64_t AutomapMarkersTick{};            // AutomapMarkersMutex
+std::size_t LoggedGroundMarkers{};             // UI thread
 
 std::mutex StateMutex;
 DropAnnouncementPolicy Policy;
@@ -574,6 +589,7 @@ void UiTick(const D2RL::PluginContext*, void*) noexcept {
         std::uint32_t playerY = 0;
         const auto havePlayer = ReadLocalPlayerPosition(playerX, playerY);
 
+        std::vector<GroundMarker> groundMarkers;
         std::vector<Announcement> announcements;
         const auto pattern = UiText(UiTextId::DropDroppedLine);
         const auto chatPathAvailable = PostLocalLine != nullptr;
@@ -589,6 +605,15 @@ void UiTick(const D2RL::PluginContext*, void*) noexcept {
                     || sighting.mode == ItemModeSocketed) {
                     Policy.ObserveCarried(sighting.unitId);
                     continue;
+                }
+                if (sighting.mode == ItemModeOnGround && sighting.identified
+                    && entries != nullptr) {
+                    const auto* const marked = ResolveEntry(
+                        *entries, sighting.classId, sighting.quality,
+                        sighting.fileIndex);
+                    if (marked != nullptr && marked->marker) {
+                        groundMarkers.push_back({sighting.x, sighting.y, marked->kind});
+                    }
                 }
                 if (sighting.mode != ItemModeOnGround || !sighting.identified
                     || !havePlayer) {
@@ -626,6 +651,15 @@ void UiTick(const D2RL::PluginContext*, void*) noexcept {
                     Log([](const D2RL::PluginContext* c, const char* t) { c->LogInfo(t); }, log);
                 }
             }
+        }
+        GroundMarkers.swap(groundMarkers);
+        GroundMarkersPresent.store(!GroundMarkers.empty(), std::memory_order_release);
+        if (GroundMarkers.size() != LoggedGroundMarkers) {
+            char log[96]{};
+            std::snprintf(log, sizeof(log), "MapSense drops: map markers on the ground=%zu (was %zu).",
+                GroundMarkers.size(), LoggedGroundMarkers);
+            Log([](const D2RL::PluginContext* c, const char* t) { c->LogInfo(t); }, log);
+            LoggedGroundMarkers = GroundMarkers.size();
         }
         for (const auto& announcement : announcements) Announce(announcement);
     } catch (...) {
@@ -702,6 +736,8 @@ void RebuildTicked() {
                     && IsDropPopupEnabled(CurrentDrops, item.key);
                 entry.pillar = CurrentDrops.enabled
                     && IsDropPillarEnabled(CurrentDrops, item.key);
+                entry.marker = CurrentDrops.enabled
+                    && IsDropMarkerEnabled(CurrentDrops, item.key);
                 switch (row.kind) {
                 case DropRowKind::UniqueBase:
                     if (item.fileIndex < PillarFileCapacity) {
@@ -1031,8 +1067,63 @@ void BeginDropMarkersGame() noexcept {
     ResetRequested.store(true, std::memory_order_release);
 }
 
+void ProjectDropMarkers(const AutomapFrame& frame) noexcept {
+    try {
+        static std::vector<DropAutomapMarker> projected; // UI thread
+        projected.clear();
+        if (Active.load(std::memory_order_acquire)) {
+            for (const auto& marker : GroundMarkers) {
+                // The middle of the item's subtile, in client coordinates.
+                const auto subtileX = static_cast<std::int32_t>(marker.x);
+                const auto subtileY = static_cast<std::int32_t>(marker.y);
+                std::int32_t x{};
+                std::int32_t y{};
+                if (!ProjectClientToAutomap(frame, 16 * (subtileX - subtileY),
+                        8 * (subtileX + subtileY + 1), x, y)
+                    || x < frame.clipLeft || y < frame.clipTop
+                    || x >= frame.clipLeft + frame.clipWidth
+                    || y >= frame.clipTop + frame.clipHeight) {
+                    continue;
+                }
+                projected.push_back(
+                    {x, y, frame.nativeWidth, frame.nativeHeight, marker.kind});
+            }
+        }
+        const std::scoped_lock lock(AutomapMarkersMutex);
+        AutomapMarkers.swap(projected);
+        AutomapMarkersTick = GetTickCount64();
+    } catch (...) {
+    }
+}
+
+auto HasDropMarkersOnGround() noexcept -> bool {
+    return Active.load(std::memory_order_acquire)
+        && GroundMarkersPresent.load(std::memory_order_acquire);
+}
+
+void AcquireDropAutomapMarkers(std::vector<DropAutomapMarker>& markers) noexcept {
+    markers.clear();
+    if (!HasDropMarkersOnGround()) return;
+    try {
+        const std::scoped_lock lock(AutomapMarkersMutex);
+        if (GetTickCount64() - AutomapMarkersTick > AutomapMarkerLifetimeMilliseconds) return;
+        markers = AutomapMarkers;
+    } catch (...) {
+        markers.clear();
+    }
+}
+
+auto WantsDropAutomapMarkersFrame() noexcept -> bool {
+    if (!HasDropMarkersOnGround()) return false;
+    const std::scoped_lock lock(AutomapMarkersMutex);
+    return !AutomapMarkers.empty()
+        && GetTickCount64() - AutomapMarkersTick <= AutomapMarkerLifetimeMilliseconds;
+}
+
 void SetDropMarkersActive(bool active) noexcept {
     Active.store(active, std::memory_order_release);
+    // The next scan of a new game sets it again.
+    if (!active) GroundMarkersPresent.store(false, std::memory_order_release);
     if (PumpTimer == nullptr || !NativeReady) return;
     if (active) {
         FILETIME due{};

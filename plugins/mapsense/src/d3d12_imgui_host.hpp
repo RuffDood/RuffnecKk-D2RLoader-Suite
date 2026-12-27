@@ -216,5 +216,9 @@ void SetD3D12ImGuiMenuOpen(bool open) noexcept;
 // Lock-free, for the low-level mouse hook of the seed picker. Null until the
 // first overlay frame.
 [[nodiscard]] auto GetD3D12ImGuiGameWindow() noexcept -> HWND;
+// True while the pointer is over the open MapSense menu; any thread, no lock.
+[[nodiscard]] auto IsPointerOverD3D12ImGuiMenu() noexcept -> bool;
+// Either Ctrl key is held while the game window has the focus. Any thread.
+[[nodiscard]] auto IsD3D12ImGuiControlHeld() noexcept -> bool;
 
 } // namespace RuffnecKk::MapSense
