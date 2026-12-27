@@ -1,5 +1,5 @@
 # Automatic Materials Deposit
-# Deposits supported materials through the active mod's native Advanced Stash routing.
+# Deposits supported materials and carried gold into the stash in one action.
 
 [deposit]
 # Master switch. false disables the Controls action, button, resources and deposit logic.
@@ -12,6 +12,11 @@ inventory_button_enabled = false
 # Also deposit supported materials from the Horadric Cube when the cube itself
 # is in your main inventory. Applies on the next deposit; editable live in I Hate TOMLs.
 include_cube_materials = false
+
+# Also deposit your carried gold: the personal stash first, then the shared tabs in
+# order. Gold that does not fit stays on you. Applies on the next deposit;
+# editable live in I Hate TOMLs.
+deposit_gold = true
 
 # Deposits run together without an artificial pause between items.
 # The retired item_delay_ms setting is accepted in old files but ignored.
@@ -36,7 +41,3 @@ y = 813
 # Literal UTF-8 tooltip for the optional Inventory button. Mod-owned layouts
 # set their own literal tooltipString and do not depend on a global string ID.
 tooltip = "Deposit Materials"
-
-# Lets D2RLoader verify that multiplayer peers use matching settings.
-[d2rl]
-match = true

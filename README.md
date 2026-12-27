@@ -29,7 +29,7 @@ or tests that belong to that component. The table highlights several of those pl
 | Plugin | What it does | Main options |
 |---|---|---|
 | Cube Quick Move | Ctrl-Click moves items to cube starting from the bottom right. | No extra options. |
-| Automatic Materials Deposit | Deposits supported materials into their assigned Advanced Stash slots. | Hotkey, optional Inventory button, item filters, and support for materials in a carried Cube. |
+| Automatic Materials Deposit | Deposits supported materials into their assigned Advanced Stash slots, and your gold into the personal and shared stash. | Hotkey, optional Inventory button, item filters, gold on or off, and support for materials in a carried Cube. |
 | Equipped Item to Cube | Moves a Ctrl-clicked equipped item directly into the Cube. | No extra options. |
 | Mass Identify | Identifies items by Shift-right-clicking a Tome of Identify. | Free identification and optional Cube or stash coverage. |
 | Instant Mercenary Auras | Starts a mercenary's assigned aura as soon as it is hired, revived, or enters the game. | No extra options. |
