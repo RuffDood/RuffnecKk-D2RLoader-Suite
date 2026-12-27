@@ -1,5 +1,12 @@
 # Changelog
 
+## Quest Shortcuts 1.0.0 - 2026-12-27
+
+- New plugin: four campaign quests lose their needless back-and-forth. Meshif sails without Jerhyn, Alkor pays the Golden Bird in one talk, one click breaks the Hellforge once Hephasto is dead, and one click thaws Anya.
+- Each shortcut has its own switch.
+- In a TCP/IP game the host needs the plugin.
+- Requires D2RLoader 1.4.2 or later.
+
 ## Automatic Materials Deposit 2.0.0 - Unreleased
 
 - New: the same button or `Shift+D` also deposits your gold. It fills the personal stash first, then the shared tabs in order. Gold that does not fit stays on you. Turn it off with `deposit_gold = false`.

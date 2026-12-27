@@ -28,6 +28,7 @@ set(RUFFNECKK_SUITE_PLUGIN_DIRECTORIES
     terror-zone-chests
     charm-aura-trigger-fix
     expanded-critical-strike
+    quest-shortcuts
 )
 
 foreach(plugin_directory IN LISTS RUFFNECKK_SUITE_PLUGIN_DIRECTORIES)

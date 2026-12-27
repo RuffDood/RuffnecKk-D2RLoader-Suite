@@ -35,6 +35,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-item-durability'
     'ruffneckk-expanded-critical-strike'
     'ruffneckk-bulk-currency-deposit'
+    'ruffneckk-quest-shortcuts'
 )
 
 if ($hasReleaseAllowlist) {
