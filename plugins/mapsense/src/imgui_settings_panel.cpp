@@ -15,7 +15,7 @@ namespace RuffnecKk::MapSense {
 namespace {
 
 constexpr auto PanelTitle = "MapSense###RuffnecKkMapSenseSettings";
-constexpr auto ExpandedWidth = 680.0F;
+constexpr auto ExpandedWidth = 780.0F;
 constexpr auto ExpandedHeight = 620.0F;
 constexpr auto LauncherWidth = 164.0F;
 constexpr auto LauncherHeight = 68.0F;
@@ -817,6 +817,64 @@ struct ImmunityColorControl final {
     return saveRequested;
 }
 
+[[nodiscard]] auto DropMarkerShapeLabel(DropMarkerShape shape) noexcept -> const char* {
+    switch (shape) {
+        case DropMarkerShape::X: return "X";
+        case DropMarkerShape::PlayerCross: return UiText(UiTextId::PlayerCross);
+        case DropMarkerShape::Dot: return UiText(UiTextId::Dot);
+        case DropMarkerShape::Triangle: return UiText(UiTextId::ShapeTriangle);
+        case DropMarkerShape::Diamond: return UiText(UiTextId::ShapeDiamond);
+        case DropMarkerShape::Star: return UiText(UiTextId::ShapeStar);
+        case DropMarkerShape::Hexagon: return UiText(UiTextId::ShapeHexagon);
+    }
+    return UiText(UiTextId::ShapeDiamond);
+}
+
+[[nodiscard]] auto DrawDropMarkerStyle(
+        const char* label,
+        DropMarkerStyle& style,
+        float dpiScale) noexcept -> bool {
+    ImGui::PushID(label);
+    ImGui::SeparatorText(label);
+    auto saveRequested = false;
+    if (ImGui::BeginCombo(UiText(UiTextId::Shape), DropMarkerShapeLabel(style.shape))) {
+        for (const auto candidate : DropMarkerShapes) {
+            const auto selected = candidate == style.shape;
+            if (ImGui::Selectable(DropMarkerShapeLabel(candidate), selected)) {
+                style.shape = candidate;
+                saveRequested = true;
+            }
+            if (selected) ImGui::SetItemDefaultFocus();
+        }
+        ImGui::EndCombo();
+    }
+    saveRequested |= ImGui::SliderFloat(
+        UiText(UiTextId::Size), &style.size, MinimumMonsterMarkerSize,
+        MaximumMonsterMarkerSize, "%.0f px", ImGuiSliderFlags_AlwaysClamp);
+    saveRequested |= DrawMonsterMarkerColor(style.color, dpiScale);
+    ImGui::PopID();
+    return saveRequested;
+}
+
+[[nodiscard]] auto DrawDropMarkerStyles(
+        DropMarkerStyles& styles,
+        float dpiScale) noexcept -> bool {
+    const auto open = ImGui::TreeNode(UiText(UiTextId::DropMarkerStyles));
+    // The list above fills the window, so bring the freshly opened controls into view.
+    if (open && ImGui::IsItemToggledOpen()) ImGui::SetScrollHereY(0.0F);
+    if (!open) return false;
+    auto saveRequested = DrawDropMarkerStyle(
+        UiText(UiTextId::DropMarkerRunes), styles.rune, dpiScale);
+    saveRequested |= DrawDropMarkerStyle(
+        UiText(UiTextId::DropMarkerMisc), styles.misc, dpiScale);
+    saveRequested |= DrawDropMarkerStyle(
+        UiText(UiTextId::DropMarkerUniques), styles.unique, dpiScale);
+    saveRequested |= DrawDropMarkerStyle(
+        UiText(UiTextId::DropMarkerSets), styles.set, dpiScale);
+    ImGui::TreePop();
+    return saveRequested;
+}
+
 [[nodiscard]] auto DrawNavigationLineMode(
         NavigationLineMode& mode) noexcept -> bool {
     auto changed = false;
@@ -992,19 +1050,19 @@ auto DrawDropMarkersSection(
             | ImGuiTableFlags_SizingStretchProp;
         if (ImGui::BeginTable(
                 "##DropMarkersRunes",
-                5,
+                6,
                 Flags,
                 ImVec2{0.0F, ImGui::GetTextLineHeightWithSpacing() * 14.0F})) {
             ImGui::TableSetupScrollFreeze(0, 1);
-            const char* const headings[5]{
+            const char* const headings[6]{
                 UiText(UiTextId::DropItem), UiText(UiTextId::DropAll),
                 UiText(UiTextId::DropChatLine), UiText(UiTextId::DropPopup),
-                UiText(UiTextId::DropPillar)};
+                UiText(UiTextId::DropPillar), UiText(UiTextId::DropMapMarker)};
             ImGui::TableSetupColumn(headings[0]);
             // The header holds a box and its name, so each fixed column is as
             // wide as both.
             const auto& style = ImGui::GetStyle();
-            for (int column = 1; column < 5; ++column) {
+            for (int column = 1; column < 6; ++column) {
                 ImGui::TableSetupColumn(
                     headings[column], ImGuiTableColumnFlags_WidthFixed,
                     ImGui::CalcTextSize(headings[column]).x
@@ -1014,7 +1072,7 @@ auto DrawDropMarkersSection(
             // The header row: each box ticks or unticks its column for the rows
             // the search shows.
             ImGui::TableNextRow(ImGuiTableRowFlags_Headers);
-            for (int column = 0; column < 5; ++column) {
+            for (int column = 0; column < 6; ++column) {
                 if (!ImGui::TableSetColumnIndex(column)) continue;
                 if (column == 0) {
                     ImGui::TextUnformatted(headings[0]);
@@ -1052,6 +1110,9 @@ auto DrawDropMarkersSection(
                     ImGui::SetTooltip("%s", pillarOff != nullptr
                         ? pillarOff : UiText(UiTextId::DropPillarTooltip));
                 }
+                if (column == 5 && ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("%s", UiText(UiTextId::DropMapMarkerTooltip));
+                }
                 ImGui::PopID();
             }
 
@@ -1085,7 +1146,7 @@ auto DrawDropMarkersSection(
                         if (shownItems < row.items.size()) names += "\n...";
                         ImGui::SetTooltip("%s", names.c_str());
                     }
-                    for (int column = 1; column < 5; ++column) {
+                    for (int column = 1; column < 6; ++column) {
                         ImGui::TableNextColumn();
                         const auto beamColumn = column == 4;
                         const auto tick = column == 1
@@ -1314,10 +1375,15 @@ auto DrawImGuiSettingsPanel(
                     1.0F,
                     "%.2f",
                     ImGuiSliderFlags_AlwaysClamp);
+            }
+
+            if (section(UiTextId::GroundItemTooltips)) {
                 ImGui::BeginDisabled(!config.enabled);
                 saveRequested |= ImGui::Checkbox(
-                    "Ground Item Tooltips", &config.groundItemTooltips);
+                    UiText(UiTextId::GroundItemTooltipsEnable),
+                    &config.groundItemTooltips);
                 ImGui::EndDisabled();
+                ImGui::TextDisabled("%s", UiText(UiTextId::GroundItemTooltipsHint));
             }
 
             if (section(UiTextId::Monsters)) {
@@ -1519,6 +1585,10 @@ auto DrawImGuiSettingsPanel(
                 saveRequested |= DrawDropMarkersSection(
                     config.drops, dropRunes, dropPillarAvailability,
                     dropMenuState);
+                if (config.drops.enabled) {
+                    saveRequested |= DrawDropMarkerStyles(
+                        config.drops.markerStyles, dpiScale);
+                }
             }
             positionState.resetSections = false;
         }

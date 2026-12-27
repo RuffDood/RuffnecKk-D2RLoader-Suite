@@ -6231,6 +6231,29 @@ void CheckDropMarkers() {
         ParseConfig("schema_version = 22\n[drops.popup]\n\"not a code\" = true");
     }));
 
+    // [drops.marker] and [drops.marker_style.*]: same tick defaults, round trip, bad values refused.
+    CHECK(!IsDropMarkerEnabled(defaults.drops, "r20"));
+    CHECK(IsDropMarkerEnabled(defaults.drops, "r21"));
+    {
+        auto marked = ParseConfig(SerializeConfig(defaults));
+        SetDropMarker(marked.drops, "u:Nagelring", true);
+        for (const auto shape : DropMarkerShapes) {
+            marked.drops.markerStyles.set.shape = shape;
+            marked.drops.markerStyles.set.size = 20.0F;
+            const auto markedReloaded = ParseConfig(SerializeConfig(marked));
+            CHECK(markedReloaded.drops.marker == marked.drops.marker);
+            CHECK(markedReloaded.drops.markerStyles.set.shape == shape);
+            CHECK(markedReloaded.drops.markerStyles.set.size == 20.0F);
+            CHECK(markedReloaded.drops.markerStyles.rune.shape == DropMarkerShape::Diamond);
+        }
+    }
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops.marker_style.rune]\nshape = \"heart\"");
+    }));
+    CHECK(Throws([] {
+        ParseConfig("schema_version = 22\n[drops.marker_style.gem]\nshape = \"x\"");
+    }));
+
     // [drops.pillar] (#1172): Pul to Zod default on, independent of the other
     // two columns, and round-trips through the file.
     CHECK(!IsDropPillarEnabled(defaults.drops, "r20"));
