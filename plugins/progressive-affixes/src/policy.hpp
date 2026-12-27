@@ -67,6 +67,8 @@ struct AffixTierStep {
 struct Config {
     bool enabled{};
     bool diagnostics{};
+    // false (the default): the reroll is not installed, whatever the rows say.
+    bool affixTiersEnabled{};
     std::vector<AffixTierStep> affixTiers; // by item level, lowest first
     // false: the row's percentage is the chance, whatever tier was picked first.
     bool dynamicRerollPercentage{true};
@@ -563,7 +565,8 @@ private:
             tableDiagnostics_ = ParseBoolean(value);
             break;
         case Section::AffixTiers:
-            if (key == "dynamic_reroll_percentage") config_.dynamicRerollPercentage = ParseBoolean(value);
+            if (key == "enabled") config_.affixTiersEnabled = ParseBoolean(value);
+            else if (key == "dynamic_reroll_percentage") config_.dynamicRerollPercentage = ParseBoolean(value);
             else ParseAffixTierStep(key, value);
             break;
         case Section::SimpleMagic:

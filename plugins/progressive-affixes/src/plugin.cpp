@@ -1269,8 +1269,8 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         return false;
     }
     Operational.store(true, std::memory_order_release);
-    // With every weighting at 0, nothing more is hooked.
-    if (AnyAffixTiers(Settings.affixTiers)) {
+    // Turned off, or with every weighting at 0, nothing more is hooked.
+    if (Settings.affixTiersEnabled && AnyAffixTiers(Settings.affixTiers)) {
         if (InstallTierReroll()) {
             TierRerollActive.store(true, std::memory_order_release);
             Context->LogInfo(Settings.dynamicRerollPercentage

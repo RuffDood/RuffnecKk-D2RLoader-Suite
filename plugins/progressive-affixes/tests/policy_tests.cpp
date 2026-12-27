@@ -143,6 +143,8 @@ void CheckTiers() {
     Check(reroll(11, 5000, {17'500}, 1) == 11);
     Check(reroll(13, 5000, {12'499, 9}, 2) == 14);
     Check(reroll(13, 5000, {12'500}, 1) == 13);
+    // A weighting above 100% counts as 100%.
+    Check(reroll(13, 2 * FullWeighting, {29'999, 9}, 2) == 14);
     // A second roll that is not better keeps the first, the same tier included.
     Check(reroll(13, FullWeighting, {0, 0}, 2) == 13);
     Check(reroll(11, FullWeighting, {0, 6}, 2) == 11);
@@ -212,6 +214,7 @@ void CheckTiers() {
 
 void CheckTierConfig(const Config& shipped) {
     // The shipped rows rise with the item level and with magic < rare < crafted.
+    Check(!shipped.affixTiersEnabled);
     Check(shipped.affixTiers.size() == 4);
     Check(shipped.dynamicRerollPercentage);
     std::array<std::uint32_t, AffixTierQualities> previous{};
@@ -241,6 +244,9 @@ void CheckTierConfig(const Config& shipped) {
     Check(Throws(table + "from_level_0 = [1, 2, 3]\n"));
     Check(Throws(table + "from_level_1 = [1, 2, 3]\nfrom_level_01 = [1, 2, 3]\n"));
     Check(Throws(table + "magic = 50\n"));
+    Check(!Parse(table + "from_level_1 = [1, 2, 3]\n").affixTiersEnabled);
+    Check(Parse(table + "enabled = true\n").affixTiersEnabled);
+    Check(Throws(table + "enabled = 1\n"));
     Check(Parse(table).dynamicRerollPercentage);
     Check(!Parse(table + "dynamic_reroll_percentage = false\n").dynamicRerollPercentage);
     Check(Throws(table + "dynamic_reroll_percentage = 1\n"));

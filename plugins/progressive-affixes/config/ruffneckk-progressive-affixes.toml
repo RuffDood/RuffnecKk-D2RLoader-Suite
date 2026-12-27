@@ -45,6 +45,8 @@ from_level_71 = [0,  0,  0,  100]
 [affix_tiers]
 # Controls the chance of rerolling an affix to one of a higher rarity in the same family.
 # Values are reroll chance for [magic, rare, crafted].
+# Set enabled to true to turn the reroll on. When false, its game code is not hooked.
+enabled = false
 from_level_1  = [5,  10, 15]
 from_level_45 = [10, 20, 30]
 from_level_65 = [20, 35, 50]
@@ -52,6 +54,9 @@ from_level_85 = [30, 50, 70]
 
 # Enabled: Changes the reroll chance from a flat rate to a skewed curve by increasing the 
 # reroll chance on low tier rolls, and decreasing the reroll chance on already good rolls.
+# chance = p + (p * (1 - p) * lean)
+# p is from the affix_tier matrix
+# lean is interpolated between -1 and 1 based off where the roll fell relative to the best possible
 dynamic_reroll_percentage = true
 
 [diagnostics]
