@@ -32,6 +32,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-remote-stash'
     'ruffneckk-bulk-skill-point-allocation'
     'ruffneckk-charm-aura-trigger-fix'
+    'ruffneckk-item-durability'
 )
 
 if ($hasReleaseAllowlist) {

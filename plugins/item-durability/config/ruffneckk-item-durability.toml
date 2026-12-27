@@ -9,6 +9,8 @@ enabled = true
 [durability_loss]
 # Enables the two durability-loss resistance percentages below.
 # Leave this false to preserve the vanilla loss frequency.
+# They cover every hit that wears a weapon or armor, and the Amazon's Impale,
+# which rolls its own durability loss.
 enabled = false
 # Chance to prevent each normal-item durability loss event.
 # Accepted range: 0 through 100. Examples: 0 = vanilla, 50 = half as
@@ -38,4 +40,12 @@ enabled = false
 
 # Lets D2RLoader verify that multiplayer peers use matching settings.
 [d2rl]
-match = true
+match = [
+    "plugin.enabled",
+    "durability_loss.enabled",
+    "durability_loss.normal_resistance_percent",
+    "durability_loss.ethereal_resistance_percent",
+    "ethereal.max_durability_percent",
+    "ethereal.force_maximum_durability",
+    "ranged_weapons.bows_and_crossbows_have_durability",
+]

@@ -11,6 +11,17 @@
 - Known, as in 2.4.1: no label, line or marker shows in legacy graphics with black bars, or with a panel open on both sides.
 - Requires D2RLoader 1.4.2 or later.
 
+## Item Durability 2.0.0 - Unreleased
+
+- Works on D2RLoader 1.4.2. Earlier versions do not work there.
+- New: the two resistance percentages under `[durability_loss]` also cover the Amazon's Impale, which rolls its own durability loss.
+- Hits, Impale and the ethereal maximum now go through PluginSDK 0.6.0.
+- Fixed: the default settings file has a valid multiplayer `match` list.
+- The `item-durability` console command also writes its counters to the plugin log.
+- Settings stay as they were. Ethereal maximum durability still stops at 255, the highest value the game can save.
+- Known: bows and crossbows show durability, but in tests a bow did not lose any from shooting.
+- Requires D2RLoader 1.4.2 or later. Keep the earlier version on older loaders.
+
 ## Bulk Skill Point Allocation 2.0.0 - Unreleased
 
 - Works on D2RLoader 1.4.2. Everything now goes through PluginSDK 0.6.0, without changes to the game's code.

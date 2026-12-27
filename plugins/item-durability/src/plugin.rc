@@ -1,11 +1,11 @@
 #include <D2RLPlugin/resource.h>
 #include <D2RLPlugin/version.h>
 
-D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_API_VERSION) }
+D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_ABI_VERSION) }
 
 1 VERSIONINFO
-FILEVERSION 1,2,5,0
-PRODUCTVERSION 1,2,5,0
+FILEVERSION 2,0,0,0
+PRODUCTVERSION 2,0,0,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
@@ -13,11 +13,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "RuffnecKk"
       VALUE "FileDescription", "Controls durability loss, ethereal durability, and bow durability."
-      VALUE "FileVersion", "1.2.5"
+      VALUE "FileVersion", "2.0.0"
       VALUE "InternalName", "ruffneckk-item-durability"
       VALUE "OriginalFilename", "d2rl-ruffneckk-item-durability.dll"
       VALUE "ProductName", "Item Durability"
-      VALUE "ProductVersion", "1.2.5"
+      VALUE "ProductVersion", "2.0.0"
     END
   END
   BLOCK "VarFileInfo"
