@@ -2,27 +2,27 @@
 #include <D2RLPlugin/version.h>
 #include "resource_ids.h"
 
-D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_API_VERSION) }
+D2RL_PLUGIN_MANIFEST_RESOURCE_ID RCDATA { D2RL_PLUGIN_RESOURCE_DWORD(D2RL_PLUGIN_ABI_VERSION) }
 BULK_CURRENCY_DEPOSIT_BUTTON_MOLD_RESOURCE_ID RCDATA "../assets/button-mold.sprite"
 BULK_CURRENCY_DEPOSIT_BUTTON_MOLD_LOWEND_RESOURCE_ID RCDATA "../assets/button-mold.lowend.sprite"
 BULK_CURRENCY_DEPOSIT_BUTTON_RESOURCE_ID RCDATA "../assets/deposit-button.sprite"
 BULK_CURRENCY_DEPOSIT_BUTTON_LOWEND_RESOURCE_ID RCDATA "../assets/deposit-button.lowend.sprite"
 
 1 VERSIONINFO
-FILEVERSION 1,3,0,0
-PRODUCTVERSION 1,3,0,0
+FILEVERSION 2,0,0,0
+PRODUCTVERSION 2,0,0,0
 BEGIN
   BLOCK "StringFileInfo"
   BEGIN
     BLOCK "040904B0"
     BEGIN
       VALUE "CompanyName", "RuffnecKk"
-      VALUE "FileDescription", "Deposits all supported materials into their assigned stash slots in one action."
-      VALUE "FileVersion", "1.3.0"
+      VALUE "FileDescription", "Deposits supported materials and gold into the stash in one action."
+      VALUE "FileVersion", "2.0.0"
       VALUE "InternalName", "bulk-currency-deposit"
       VALUE "OriginalFilename", "d2rl-ruffneckk-bulk-currency-deposit.dll"
       VALUE "ProductName", "Automatic Materials Deposit"
-      VALUE "ProductVersion", "1.3.0"
+      VALUE "ProductVersion", "2.0.0"
     END
   END
   BLOCK "VarFileInfo"

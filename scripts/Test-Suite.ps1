@@ -34,6 +34,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-progressive-affixes'
     'ruffneckk-item-durability'
     'ruffneckk-expanded-critical-strike'
+    'ruffneckk-bulk-currency-deposit'
     'ruffneckk-quest-shortcuts'
 )
 
@@ -524,7 +525,7 @@ foreach ($entry in $pluginEntries) {
         $runtimeSourceText -match 'native fingerprint accepted' -or
         $runtimeSourceText -match 'complete fail-closed fingerprint'
     # These touch no game code, so they have no fingerprint to check.
-    $hasNativeWork = $slug -notin 'floating-damage', 'bulk-skill-point-allocation', 'charm-aura-trigger-fix', 'expanded-critical-strike'
+    $hasNativeWork = $slug -notin 'floating-damage', 'bulk-skill-point-allocation', 'charm-aura-trigger-fix', 'expanded-critical-strike', 'bulk-currency-deposit'
     if (-not $hasBuildDiagnostic -or ($hasNativeWork -and -not $hasFingerprintDiagnostic)) {
         $errors.Add("$slug must log the observed build name and gate native work through its fingerprint checks.")
     }
@@ -547,9 +548,12 @@ foreach ($entry in $pluginEntries) {
         $errors.Add("$slug may have at most one justified public configuration entry in the release allowlist.")
     }
     if ($tomlFiles.Count -gt 0) {
+        # Automatic Materials Deposit uses the loader's name for the file, which is its PluginInfo id.
         # Bulk Skill keeps its 1.x file name and lets each mod have its own file, so it finds and writes the file itself.
         $keepsOwnConfigFile = $slug -eq 'bulk-skill-point-allocation'
-        $configName = if ($keepsOwnConfigFile) { 'BulkSkillPointAllocation' } else { $pluginId }
+        $configName = if ($keepsOwnConfigFile) { 'BulkSkillPointAllocation' }
+            elseif ($slug -eq 'bulk-currency-deposit') { $expectedPluginInfoId }
+            else { $pluginId }
         if ($tomlFiles.Count -ne 1 -or $tomlFiles[0].Name -ne "$configName.toml") {
             $errors.Add("$slug must contain exactly config/$configName.toml when it uses TOML.")
         }

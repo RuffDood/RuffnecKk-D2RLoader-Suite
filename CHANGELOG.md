@@ -7,6 +7,14 @@
 - In a TCP/IP game the host needs the plugin.
 - Requires D2RLoader 1.4.2 or later.
 
+## Automatic Materials Deposit 2.0.0 - Unreleased
+
+- New: the same button or `Shift+D` also deposits your gold. It fills the personal stash first, then the shared tabs in order. Gold that does not fit stays on you. Turn it off with `deposit_gold = false`.
+- New since 1.2, from the unreleased 1.3.0: deposits from a carried Horadric Cube (`include_cube_materials`, off by default) and an optional settings page in I Hate TOMLs.
+- Built for D2RLoader 1.4.2, through PluginSDK 0.6.0 only.
+- The settings file is now `bulk-currency-deposit.toml`. At the first start, the plugin copies your settings from `ruffneckk-bulk-currency-deposit.toml` in the same folder and renames that file to `.toml.old`.
+- Requires D2RLoader 1.4.2 or later. Keep 1.2 on older versions.
+
 ## Item Durability 2.0.1 - Unreleased
 
 - Fixed: Impale ignored the resistance percentages when D2RLoader refused the plugin's roll. The plugin now makes that roll itself.
