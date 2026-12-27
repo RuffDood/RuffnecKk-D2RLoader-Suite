@@ -129,14 +129,15 @@ at `third_party/notices/MINHOOK-LICENSE.txt` (SHA-256
 
 ## toml++ 3.4.0
 
-MapSense, Shared Waypoints, Bulk Skill Point Allocation and Expanded Critical Strike use the header-only
+MapSense, Shared Waypoints, Bulk Skill Point Allocation, Expanded Critical Strike and Quest Shortcuts use the header-only
 [toml++](https://github.com/marzer/tomlplusplus) library for configuration parsing:
 
 - tag: `v3.4.0`;
 - commit: `30172438cee64926dc41fdd9c11fb3ba5b2ba9de`;
 - license: MIT, copyright Mark Gillard;
 - public artifacts: `d2rl-ruffneckk-mapsense.dll`, `d2rl-ruffneckk-shared-waypoints.dll`,
-  `d2rl-ruffneckk-bulk-skill-point-allocation.dll` and `d2rl-ruffneckk-expanded-critical-strike.dll`.
+  `d2rl-ruffneckk-bulk-skill-point-allocation.dll`, `d2rl-ruffneckk-expanded-critical-strike.dll` and
+  `d2rl-ruffneckk-quest-shortcuts.dll`.
 
 The complete upstream license is retained at
 `third_party/notices/TOMLPLUSPLUS-LICENSE.txt` (SHA-256
@@ -293,3 +294,7 @@ Auto Pickup derives from atsay714/D2R-Pickit 0.10.1, commit be89040f742666b6343c
 ## Terror Zone Chests 1.0.0
 
 The byte signature of the game's Terror Zone test comes from [d2rAI-toolkit](https://github.com/synpoox/d2rAI-toolkit), MIT, copyright Nugwa628 and contributors. No code of it is included.
+
+## Quest Shortcuts 1.0.0
+
+The signature scanner (`sig.cpp` and `sig.h`) comes from [d2rAI-toolkit](https://github.com/synpoox/d2rAI-toolkit), MIT, copyright 2026 Nugwa628 and contributors. The complete license is retained at `plugins/quest-shortcuts/third_party/d2rai-toolkit/LICENSE`.

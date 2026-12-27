@@ -1,5 +1,12 @@
 # Changelog
 
+## Quest Shortcuts 1.0.0 - 2026-12-27
+
+- New plugin: four campaign quests lose their needless back-and-forth. Meshif sails without Jerhyn, Alkor pays the Golden Bird in one talk, one click breaks the Hellforge once Hephasto is dead, and one click thaws Anya.
+- Each shortcut has its own switch.
+- In a TCP/IP game the host needs the plugin.
+- Requires D2RLoader 1.4.2 or later.
+
 ## Item Durability 2.0.1 - Unreleased
 
 - Fixed: Impale ignored the resistance percentages when D2RLoader refused the plugin's roll. The plugin now makes that roll itself.

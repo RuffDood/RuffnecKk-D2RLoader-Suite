@@ -34,6 +34,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-progressive-affixes'
     'ruffneckk-item-durability'
     'ruffneckk-expanded-critical-strike'
+    'ruffneckk-quest-shortcuts'
 )
 
 if ($hasReleaseAllowlist) {
