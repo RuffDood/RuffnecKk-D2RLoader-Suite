@@ -1,171 +1,24 @@
 #pragma once
 
-#include <RuffnecKk/tracked_native_transform.hpp>
-
 #include <toml++/toml.hpp>
 
 #include <algorithm>
-#include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_set>
 #include <vector>
 
 namespace ruffneckk::bulk_currency_deposit {
 
-inline constexpr std::uint8_t MainInventoryPage = 0;
-inline constexpr std::uint8_t CubeInventoryPage = 3;
 inline constexpr std::uint32_t HoradricCubeItemCode = 0x20786F62; // "box "
-inline constexpr std::uint8_t AdvancedStashPage = 4;
-inline constexpr std::uint8_t InvalidInventoryPage = 0xFF;
-inline constexpr std::size_t ItemDataInventoryPageOffset = 0x55;
-inline constexpr std::uint32_t ItemUnitType = 4;
 inline constexpr std::int32_t DefaultButtonX = 3;
 inline constexpr std::int32_t DefaultButtonY = 813;
 inline constexpr std::int32_t MinimumButtonCoordinate = -32768;
 inline constexpr std::int32_t MaximumButtonCoordinate = 32767;
 inline constexpr std::string_view DefaultButtonTooltip{"Deposit Materials"};
 inline constexpr std::size_t MaximumButtonTooltipBytes = 256;
-
-// Drain the captured inventory snapshot in the caller's UI-thread operation.
-// A rejected or stale item can continue; cancellation or a native fault stops
-// before the next candidate. Never retain an item pointer across transfers.
-template<class Queue, class TryItem>
-bool ProcessBatchItems(Queue& candidates, TryItem&& tryItem) {
-    while (!candidates.empty()) {
-        const auto candidate = candidates.front();
-        candidates.pop_front();
-        if (!tryItem(candidate)) return false;
-    }
-    return true;
-}
-
-constexpr std::uint64_t PackActionBinding(
-        std::uint32_t key,
-        std::uint32_t modifier) noexcept {
-    return key == 0
-        ? 0
-        : (static_cast<std::uint64_t>(modifier) << 32) | key;
-}
-
-class BindingCaptureSet {
-public:
-    bool Contains(std::uint64_t binding) const noexcept {
-        if (binding == 0) return false;
-        for (const auto& slot : slots_) {
-            if (slot.load(std::memory_order_acquire) == binding) return true;
-        }
-        return false;
-    }
-
-    bool Capture(std::uint64_t binding) noexcept {
-        if (binding == 0) return false;
-        for (;;) {
-            if (Contains(binding)) return true;
-            bool sawAvailableSlot{};
-            for (auto& slot : slots_) {
-                std::uint64_t expected{};
-                if (slot.compare_exchange_strong(
-                        expected,
-                        binding,
-                        std::memory_order_acq_rel,
-                        std::memory_order_acquire)) {
-                    return true;
-                }
-                if (expected == binding) return true;
-                sawAvailableSlot = sawAvailableSlot || expected == 0;
-            }
-            if (!sawAvailableSlot) return false;
-        }
-    }
-
-    bool Release(std::uint64_t binding) noexcept {
-        if (binding == 0) return false;
-        for (auto& slot : slots_) {
-            auto expected = binding;
-            if (slot.compare_exchange_strong(
-                    expected,
-                    0,
-                    std::memory_order_acq_rel,
-                    std::memory_order_acquire)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    void Reset() noexcept {
-        for (auto& slot : slots_) {
-            slot.store(0, std::memory_order_release);
-        }
-    }
-
-private:
-    std::array<std::atomic<std::uint64_t>, 2> slots_{};
-};
-
-class CallbackRundownState {
-public:
-    void Reset() noexcept {
-        active_.store(0, std::memory_order_relaxed);
-        stopping_.store(false, std::memory_order_release);
-    }
-
-    bool Enter() noexcept {
-        active_.fetch_add(1, std::memory_order_acq_rel);
-        return !stopping_.load(std::memory_order_acquire);
-    }
-
-    void Leave() noexcept {
-        active_.fetch_sub(1, std::memory_order_acq_rel);
-    }
-
-    void Stop() noexcept {
-        stopping_.store(true, std::memory_order_release);
-    }
-
-    bool CanProcess() const noexcept {
-        return !stopping_.load(std::memory_order_acquire);
-    }
-
-    std::uint32_t ActiveCount() const noexcept {
-        return active_.load(std::memory_order_acquire);
-    }
-
-private:
-    std::atomic_bool stopping_{};
-    std::atomic<std::uint32_t> active_{};
-};
-
-constexpr auto EvaluateUiStateEntry(
-        RuffnecKk::TrackedNativeTransform::Observation observation,
-        bool pristineBytesMatch) noexcept
-        -> RuffnecKk::TrackedNativeTransform::Admission {
-    return RuffnecKk::TrackedNativeTransform::Evaluate(
-        observation,
-        pristineBytesMatch,
-        "ruffneckk-remote-stash",
-        RuffnecKk::TrackedNativeTransform::Kind::InlineHook);
-}
-
-constexpr auto EvaluateItemInteractionBlockedEntry(
-        RuffnecKk::TrackedNativeTransform::Observation observation,
-        bool pristineBytesMatch,
-        bool untouchedTailMatches) noexcept
-        -> RuffnecKk::TrackedNativeTransform::Admission {
-    observation.structuralWitnessesMatch =
-        observation.structuralWitnessesMatch && untouchedTailMatches;
-    return RuffnecKk::TrackedNativeTransform::Evaluate(
-        observation,
-        pristineBytesMatch,
-        "celestialrayone.whirlwind",
-        RuffnecKk::TrackedNativeTransform::Kind::InlineHook);
-}
 
 struct ButtonConfig {
     std::int32_t x{DefaultButtonX};
@@ -177,17 +30,11 @@ struct Config {
     bool enabled{true};
     bool inventoryButtonEnabled{false};
     bool includeCubeMaterials{false};
+    bool depositGold{true};
     std::vector<std::uint32_t> includeItemCodes;
     std::vector<std::uint32_t> excludeItemCodes;
     ButtonConfig button{};
 };
-
-constexpr bool IsDepositSourcePage(
-        const Config& config, std::uint8_t page, bool cubeInInventory) noexcept {
-    return page == MainInventoryPage
-        || (page == CubeInventoryPage
-            && config.includeCubeMaterials && cubeInInventory);
-}
 
 inline constexpr std::string_view DepositUiTarget{"PanelManager"};
 inline constexpr std::string_view DepositUiCommand{"OpenPanel"};
@@ -256,15 +103,6 @@ inline std::string BuildButtonLayoutJson(const ButtonConfig& config) {
     return json;
 }
 
-constexpr bool IsFreshRequest(
-        std::uint64_t now,
-        std::uint64_t requestedAt,
-        std::uint64_t maximumAge) noexcept {
-    return requestedAt != 0
-        && now >= requestedAt
-        && now - requestedAt <= maximumAge;
-}
-
 inline std::optional<std::uint32_t> PackItemCode(
         std::string_view code) noexcept {
     if (code.empty() || code.size() > 4) return std::nullopt;
@@ -303,33 +141,6 @@ inline bool MatchesItemCodeFilter(
     return !ContainsCode(config.excludeItemCodes, itemCode);
 }
 
-inline std::uint8_t ReadInventoryPageFromItemData(
-        const void* itemData) noexcept {
-    if (!itemData) return InvalidInventoryPage;
-    return static_cast<const std::uint8_t*>(itemData)[
-        ItemDataInventoryPageOffset];
-}
-
-inline std::vector<std::filesystem::path> BuildConfigCandidates(
-        const std::filesystem::path& activeModConfigDirectory,
-        const std::filesystem::path& scopeConfigDirectory,
-        const std::filesystem::path& globalConfigDirectory,
-        const std::filesystem::path& fileName) {
-    std::vector<std::filesystem::path> candidates;
-    const auto append = [&](const std::filesystem::path& directory) {
-        if (directory.empty()) return;
-        const auto candidate = (directory / fileName).lexically_normal();
-        if (std::find(candidates.begin(), candidates.end(), candidate)
-                == candidates.end()) {
-            candidates.emplace_back(candidate);
-        }
-    };
-    append(activeModConfigDirectory);
-    append(scopeConfigDirectory);
-    append(globalConfigDirectory);
-    return candidates;
-}
-
 inline bool ParseToml(
         std::string_view input,
         Config& result,
@@ -353,6 +164,7 @@ inline bool ParseToml(
             "enabled",
             "inventory_button_enabled",
             "include_cube_materials",
+            "deposit_gold",
             "item_delay_ms",
             "include_item_codes",
             "exclude_item_codes",
@@ -385,7 +197,8 @@ inline bool ParseToml(
                 || !readBool(
                     "inventory_button_enabled",
                     parsed.inventoryButtonEnabled)
-                || !readBool("include_cube_materials", parsed.includeCubeMaterials)) {
+                || !readBool("include_cube_materials", parsed.includeCubeMaterials)
+                || !readBool("deposit_gold", parsed.depositGold)) {
             return false;
         }
 

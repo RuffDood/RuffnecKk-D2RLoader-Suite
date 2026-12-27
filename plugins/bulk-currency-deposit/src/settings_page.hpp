@@ -9,7 +9,12 @@ namespace ruffneckk::bulk_currency_deposit::LivePage {
 inline constexpr const char Schema[] = R"toml(title = "Automatic Materials Deposit"
 [[setting]]
 type = "text"
-label = "Cube inclusion and item filters apply on the next deposit. Other settings apply after restart."
+label = "Gold, cube inclusion and item filters apply on the next deposit. Other settings apply after restart."
+[[setting]]
+key = "deposit.deposit_gold"
+type = "bool"
+label = "Deposit gold"
+hint = "Also puts your carried gold in the stash: the personal stash first, then the shared tabs. Gold that does not fit stays on you."
 [[setting]]
 key = "deposit.include_cube_materials"
 type = "bool"
@@ -61,7 +66,7 @@ inline bool IsCodeList(std::string_view key) noexcept {
 }
 
 inline bool IsLive(std::string_view key) noexcept {
-    return key == "deposit.include_cube_materials" || IsCodeList(key);
+    return key == "deposit.include_cube_materials" || key == "deposit.deposit_gold" || IsCodeList(key);
 }
 
 inline bool Known(std::string_view key) noexcept {
@@ -80,6 +85,7 @@ inline Config Parse(std::string_view text) {
 inline std::string Value(const Config& config, std::string_view key) {
     using RuffnecKk::LiveSettings::Quote;
     if (key == "deposit.include_cube_materials") return config.includeCubeMaterials ? "true" : "false";
+    if (key == "deposit.deposit_gold") return config.depositGold ? "true" : "false";
     if (key == "deposit.enabled") return config.enabled ? "true" : "false";
     if (key == "deposit.inventory_button_enabled") return config.inventoryButtonEnabled ? "true" : "false";
     if (key == "button.x") return std::to_string(config.button.x);
@@ -153,6 +159,7 @@ inline std::string Edit(std::string_view document, std::string_view key, std::st
 inline Config CopyLive(const Config& running, const Config& saved, std::string_view key) {
     auto next = running;
     if (key == "deposit.include_cube_materials") next.includeCubeMaterials = saved.includeCubeMaterials;
+    else if (key == "deposit.deposit_gold") next.depositGold = saved.depositGold;
     else if (key == "deposit.include_item_codes") next.includeItemCodes = saved.includeItemCodes;
     else if (key == "deposit.exclude_item_codes") next.excludeItemCodes = saved.excludeItemCodes;
     else if (!Known(key)) throw std::invalid_argument("Unknown setting.");
