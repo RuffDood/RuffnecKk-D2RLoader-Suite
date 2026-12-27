@@ -188,7 +188,8 @@ void FakeServices() {
         ++Rolls;
         RolledUnit = unit;
         *value = Roll;
-        return RollFails || range != 100 ? Units::Result::Unavailable : Units::Result::Success;
+        if (RollFails) return Units::Result::NotAuthoritative;  // what D2RLoader answered in My Reimagined
+        return range != 100 ? Units::Result::InvalidArgument : Units::Result::Success;
     };
     Mutation.beginTransaction = [](const D2RL::PluginContext*, Mutations::TransactionHandle* transaction) noexcept {
         *transaction = 5;
@@ -322,11 +323,13 @@ int main(int argc, char** argv) {
     Check(Start(Text(true, true, 100, 100, 50, false, false)) && LossAfter(NormalSpear, 99) == 0
             && !ImpaleReachesGame(NormalSpear, 99),
         "100% stops every loss, Impale too");
+    Check(Rolls == 0, "100% needs no roll");
+    RollFails = true;
+    Check(LossAfter(NormalSpear, 99) == 0 && !ImpaleReachesGame(NormalSpear, 99), "100% holds when rolls are refused");
+    RollFails = false;
     Rolls = 0;
     Check(ImpaleReachesGame(Javelins, 0) && Rolls == 0, "Impale with a stack keeps the game's quantity use");
-    RollFails = true;
-    Check(LossAfter(NormalSpear, 0) == 1 && ImpaleReachesGame(NormalSpear, 0), "a failed roll keeps the loss");
-    RollFails = false, ItemReadFails = true;
+    ItemReadFails = true;
     Check(LossAfter(NormalSpear, 0) == 1 && ImpaleReachesGame(NormalSpear, 0), "a failed item read keeps the loss");
     ItemReadFails = false, HandleFails = true;
     Check(ImpaleReachesGame(NormalSpear, 0), "a unit without a handle keeps the loss");
@@ -334,6 +337,33 @@ int main(int argc, char** argv) {
     NativeSkillLosses = 0;
     Impale(nullptr, nullptr, nullptr, 50, 1);
     Check(NativeSkillLosses == 1, "a call without units goes to the game");
+
+    // DarkMaster's report on 2.0.0: D2RLoader refused every roll during Impale, and each hit cost durability.
+    const auto refusedRolls = [](int percent, bool impale) {
+        Check(Start(Text(true, true, percent, 0, 50, false, false)), "settings with refused rolls load");
+        RollFails = true;
+        int prevented = 0;
+        for (int i = 0; i < 10'000; ++i) {
+            prevented += (impale ? ImpaleReachesGame(NormalSpear, 0) : LossAfter(NormalSpear, 0) != 0) ? 0 : 1;
+        }
+        RollFails = false;
+        return prevented;
+    };
+    const auto hits = refusedRolls(50, false), half = refusedRolls(50, true), most = refusedRolls(99, true);
+    Check(hits > 4'700 && hits < 5'300, "refused rolls at 50% still prevent about half on hits");
+    Check(half > 4'700 && half < 5'300, "refused rolls at 50% still prevent about half");
+    Check(most > 9'800 && most < 10'000, "refused rolls at 99% still prevent nearly all");
+    const std::string refusal = "refused a roll (result 9)";
+    Check(Log.find(refusal) != std::string::npos && Log.find(refusal) == Log.rfind(refusal),
+        "the first refused roll is logged once, with its result");
+    D2RL::ConsoleCommandContext refusedStatus{};
+    refusedStatus.plugin = &Fake;
+    Printed.clear();
+    Command(nullptr, &refusedStatus, nullptr);
+    Check(Printed.find("refused and the plugin made: 10000 (last result 9)") != std::string::npos
+            && Printed.find("active, failures 0.") != std::string::npos,
+        "the status command counts refused rolls apart from failures");
+    Printed.clear();
 
     Check(Start(Text(true, false, 0, 0, 100, false, false)) && Hooked == std::vector<std::uint64_t>{0x44351F}
             && EtherealMaximumOf(20) == 20 && EtherealMaximumOf(255) == 255 && EtherealMaximumOf(1) == 1,

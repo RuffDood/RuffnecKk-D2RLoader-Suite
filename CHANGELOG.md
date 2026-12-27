@@ -1,5 +1,12 @@
 # Changelog
 
+## Item Durability 2.0.1 - Unreleased
+
+- Fixed: Impale ignored the resistance percentages when D2RLoader refused the plugin's roll. The plugin now makes that roll itself.
+- At 100% resistance the loss is prevented without a roll.
+- The log names the first refused roll, and the `item-durability` console command counts them.
+- Settings stay as they were.
+
 ## MapSense 2.5.1 - Unreleased
 
 - Fixed: Drop Markers showed a digit before item names that a mod colors, such as "8 Ber Rune dropped" on pd2rX.

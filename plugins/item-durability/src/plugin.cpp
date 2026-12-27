@@ -1,9 +1,10 @@
-// Item Durability 2.0.0: D2RLoader 1.4.2 and later, PluginSDK 0.6.0 services only.
+// Item Durability 2.0.1: D2RLoader 1.4.2 and later, PluginSDK 0.6.0 services only.
 //
 // - Durability loss on a hit: D2RLoader runs its own copy of the game's function (0x441B10). Its durability loss
 //   listener runs after the game's own roll and before the write; an amount of 0 stops the loss.
 // - Impale: the skill has its own roll and its own write (0x5590C0), which raise no durability loss event. A function
 //   wrap makes the same resistance roll first and leaves the function out when the item resists.
+// - When D2RLoader refuses a roll on the owner's seed, for a hit or Impale, the plugin uses a number of its own.
 // - Ethereal maximum: a site hook right after the game reads the normal maximum changes the value that the game then
 //   halves and adds one to.
 // - Bows and crossbows: a function wrap edits the item tables right after the game compiles them.
@@ -93,7 +94,7 @@ constexpr D2RL::PluginInfo Info{
     .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-item-durability",
     .name = "Item Durability",
-    .version = "2.0.0",
+    .version = "2.0.1",
     .author = "RuffnecKk",
     .description = "Controls durability loss, ethereal durability, and bow durability.",
     .flags = D2RL::PluginFlags::Shared | D2RL::PluginFlags::NativeHooks,
@@ -118,11 +119,13 @@ struct Counters {
     std::atomic<std::uint32_t> repairTypes{};
     std::atomic<std::uint32_t> failures{};
     std::atomic<std::uint32_t> messages{};
+    std::atomic<std::uint32_t> refusedRolls{};
+    std::atomic<std::uint32_t> lastRefusal{};
 
     void Reset() noexcept {
         for (auto* counter : {&normal, &normalPrevented, &ethereal, &etherealPrevented,
                  &impale, &impalePrevented, &etherealMaximums, &rangedRecords,
-                 &repairTypes, &failures, &messages}) {
+                 &repairTypes, &failures, &messages, &refusedRolls, &lastRefusal}) {
             counter->store(0, std::memory_order_relaxed);
         }
     }
@@ -143,6 +146,7 @@ Rule EtherealMaximum{"ethereal maximum"};
 Rule Bows{"bow and crossbow durability"};
 Config Settings{};
 Counters Count{};
+std::atomic<std::uint64_t> OwnSeed{};
 SkillDurabilityLossFn NextSkillDurabilityLoss{};
 CompileItemsTxtFn NextCompileItemsTxt{};
 GetDataTablesFn GetDataTables{};
@@ -173,7 +177,33 @@ auto ReadItem(D2RL::UnitHandle item, Items::ItemInfo& info) noexcept -> bool {
     return Sdk.items->getItemInfoForUnit(Context, item, &info) == Items::Result::Success;
 }
 
-// One roll on the owner's seed. When a read or the roll fails, the item loses durability as the game decided.
+// A roll from 0 to 99 that leaves the game's seeds alone (splitmix64)
+auto OwnRoll() noexcept -> std::uint32_t {
+    auto value = OwnSeed.fetch_add(0x9E3779B97F4A7C15ULL, std::memory_order_relaxed) + 0x9E3779B97F4A7C15ULL;
+    value = (value ^ (value >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
+    return static_cast<std::uint32_t>((value ^ (value >> 31)) % 100);
+}
+
+// One roll on the owner's seed. When D2RLoader refuses it, for any reason, the plugin rolls on its own: only the host
+// decides, so no peer needs the same number. Seen in My Reimagined: NotAuthoritative (9) for each Impale.
+auto RollFor(D2RL::UnitHandle owner) noexcept -> std::uint32_t {
+    std::uint32_t roll{};
+    const auto result = Sdk.units->rollUnitRandom(Context, owner, 100, &roll);
+    if (result == D2RL::Units::Result::Success) return roll;
+    const auto code = static_cast<std::uint32_t>(result);
+    if (Count.refusedRolls.fetch_add(1, std::memory_order_relaxed) == 0) {
+        char message[160]{};
+        std::snprintf(message, sizeof(message),
+            "Item Durability: D2RLoader refused a roll (result %u). The plugin rolls on its own instead.",
+            static_cast<unsigned>(code));
+        Context->LogInfo(message);
+    }
+    Count.lastRefusal.store(code, std::memory_order_relaxed);
+    return OwnRoll();
+}
+
+// 0% and 100% need no roll.
 auto Resists(D2RL::UnitHandle owner, const Items::ItemInfo& item) noexcept -> bool {
     const bool ethereal = (item.stateFlags & Items::ItemStateEthereal) != 0;
     const auto resistance = ethereal
@@ -181,12 +211,7 @@ auto Resists(D2RL::UnitHandle owner, const Items::ItemInfo& item) noexcept -> bo
         : Settings.normalResistancePercent;
     ++(ethereal ? Count.ethereal : Count.normal);
     if (resistance == 0) return false;
-    std::uint32_t roll{};
-    if (Sdk.units->rollUnitRandom(Context, owner, 100, &roll) != D2RL::Units::Result::Success) {
-        ++Count.failures;
-        return false;
-    }
-    if (!PreventsLoss(resistance, roll)) return false;
+    if (resistance < 100 && !PreventsLoss(resistance, RollFor(owner))) return false;
     ++(ethereal ? Count.etherealPrevented : Count.normalPrevented);
     return true;
 }
@@ -289,7 +314,7 @@ auto __cdecl Status(
         command->plugin->WriteConsoleMessage(message);
         Context->LogInfo(message);
     };
-    print("Item Durability 2.0.0: %s, failures %u.", Settings.enabled ? "active" : "disabled", Count.failures.load());
+    print("Item Durability 2.0.1: %s, failures %u.", Settings.enabled ? "active" : "disabled", Count.failures.load());
     print("Loss resistance: normal %u%%, ethereal %u%%. On hits %s%s.",
         Settings.normalResistancePercent, Settings.etherealResistancePercent, HitLoss.state, HitLoss.reason);
     print("For Impale %s%s.", ImpaleLoss.state, ImpaleLoss.reason);
@@ -297,6 +322,8 @@ auto __cdecl Status(
           "Impale among them %u (prevented %u), before the game's own roll.",
         Count.normal.load(), Count.normalPrevented.load(), Count.ethereal.load(), Count.etherealPrevented.load(),
         Count.impale.load(), Count.impalePrevented.load());
+    print("Rolls that D2RLoader refused and the plugin made: %u (last result %u).",
+        Count.refusedRolls.load(), Count.lastRefusal.load());
     print("Ethereal maximum %s%s, set to %s, items made %u.",
         EtherealMaximum.state, EtherealMaximum.reason, maximum, Count.etherealMaximums.load());
     print("Bows and crossbows %s%s, records %u, repair types %u.",
@@ -506,6 +533,9 @@ auto Load(const D2RL::PluginContext* context) -> bool {
     Sdk = {};
     Settings = {};
     Count.Reset();
+    LARGE_INTEGER ticks{};
+    QueryPerformanceCounter(&ticks);
+    OwnSeed.store(static_cast<std::uint64_t>(ticks.QuadPart), std::memory_order_relaxed);
     NextSkillDurabilityLoss = nullptr;
     NextCompileItemsTxt = nullptr;
     GetDataTables = nullptr;
@@ -534,7 +564,7 @@ auto Load(const D2RL::PluginContext* context) -> bool {
     const char* build = D2RL::GetBuildName(context);
     char message[320]{};  // a rule that could not start has its reason in a line of its own
     std::snprintf(message, sizeof(message),
-        "Item Durability 2.0.0 by RuffnecKk is %s: loss resistance on hits %s, for Impale %s, "
+        "Item Durability 2.0.1 by RuffnecKk is %s: loss resistance on hits %s, for Impale %s, "
         "ethereal maximum change %s, bow and crossbow durability %s (D2R build %s).",
         Settings.enabled ? "active" : "disabled in its settings file",
         HitLoss.state, ImpaleLoss.state, EtherealMaximum.state, Bows.state,
