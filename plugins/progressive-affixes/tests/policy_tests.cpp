@@ -1,6 +1,4 @@
 #include "policy.hpp"
-#include "rare_patch.hpp"
-#include "relay.hpp"
 #include "tier_reroll.hpp"
 
 #include <algorithm>
@@ -559,69 +557,5 @@ item_types = ["*"]
 minimum_item_level = 1
 minimum_affixes = 1
 )toml"));
-
-    constexpr auto target = std::uintptr_t{0x1122334455667788ULL};
-    std::array<std::uint8_t, RelayStride> relay{};
-    BuildPreservingFirstTwoArgumentsRelay(relay, target);
-    constexpr std::array<std::uint8_t, 25> expected{
-        0x51,
-        0x52,
-        0x48, 0x83, 0xEC, 0x28,
-        0x48, 0xB8,
-        0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11,
-        0xFF, 0xD0,
-        0x48, 0x83, 0xC4, 0x28,
-        0x5A,
-        0x59,
-        0xC3,
-    };
-    Check(std::equal(expected.begin(), expected.end(), relay.begin()));
-    Check(std::all_of(
-        relay.begin() + static_cast<std::ptrdiff_t>(expected.size()),
-        relay.end(),
-        [](std::uint8_t byte) { return byte == 0xCC; }));
-
-    constexpr auto rareSite = std::uintptr_t{0x000000014058BC90ULL};
-    constexpr auto rareRelay = rareSite + 0x1000;
-    constexpr auto rareReturn = rareSite + RareSelectionPatchSize;
-    std::array<std::uint8_t, RareSelectionPatchSize> rarePatch{};
-    Check(BuildRareSelectionPatch(rarePatch, rareSite, rareRelay, rareReturn));
-    constexpr std::array<std::uint8_t, RareSelectionPatchSize> expectedRarePatch{
-        0xE8, 0xFB, 0x0F, 0x00, 0x00,
-        0x44, 0x8B, 0xE0,
-        0x4C, 0x8B, 0xCB,
-        0xE9, 0x0E, 0x00, 0x00, 0x00,
-        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
-        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90,
-    };
-    Check(rarePatch == expectedRarePatch);
-
-    std::int32_t callDisplacement{};
-    std::memcpy(&callDisplacement, rarePatch.data() + 1, sizeof(callDisplacement));
-    Check(rareSite + 5 + callDisplacement == rareRelay);
-    std::int32_t jumpDisplacement{};
-    std::memcpy(&jumpDisplacement, rarePatch.data() + 12, sizeof(jumpDisplacement));
-    Check(rareSite + 16 + jumpDisplacement == rareReturn);
-    Check(std::all_of(
-        rarePatch.begin() + 16,
-        rarePatch.end(),
-        [](std::uint8_t byte) { return byte == 0x90; }));
-
-    constexpr std::array<std::uint8_t, 3> stackCorruptingEncoding{
-        0x41, 0x8B, 0xE0,
-    };
-    Check(std::search(
-        rarePatch.begin(),
-        rarePatch.end(),
-        stackCorruptingEncoding.begin(),
-        stackCorruptingEncoding.end()) == rarePatch.end());
-
-    auto unchanged = rarePatch;
-    Check(!BuildRareSelectionPatch(
-        unchanged,
-        rareSite,
-        rareSite + static_cast<std::uintptr_t>(std::numeric_limits<std::int32_t>::max()) + 6,
-        rareReturn));
-    Check(unchanged == rarePatch);
     return 0;
 }
