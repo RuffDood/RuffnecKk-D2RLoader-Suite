@@ -545,7 +545,7 @@ auto FormatSeed(std::uint32_t seed) -> std::string {
 }
 
 auto ChoiceLabel(std::size_t index) -> std::string {
-    if (index == 0) return "Off";
+    if (index == 0) return UiText(UiTextId::SeedOff);
     const auto& choice = Seeds[index - 1];
     return IsReadableSeedName(choice.name)
         ? choice.name : FormatSeed(choice.value);
@@ -565,7 +565,13 @@ auto DropdownRowForChoice(std::size_t choiceIndex) noexcept
 
 auto ChoiceTooltip(std::size_t index) -> std::string {
     if (index == 0) return {};
-    return "Seed: " + std::to_string(Seeds[index - 1].value);
+    constexpr std::string_view slot = "{seed}";
+    std::string line = UiText(UiTextId::SeedValueLine);
+    const auto position = line.find(slot);
+    if (position != std::string::npos)
+        line.replace(position, slot.size(),
+            std::to_string(Seeds[index - 1].value));
+    return line;
 }
 
 auto CheckWitness(const D2RL::PluginContext* context,
@@ -879,7 +885,9 @@ auto BuildFallbackSelectorChildren(bool includeOptions) -> std::string {
         result += R"json(, "height": )json";
         result += std::to_string(SelectorTitleHeight);
         result += R"json( },
-        "text": "Map Seed",
+        "text": ")json";
+        result += EscapeJson(UiText(UiTextId::SeedTitle));
+        result += R"json(",
         "style": {
           "fontColor": "$FontColorGold",
           "pointSize": "$MediumFontSize",
@@ -1210,7 +1218,9 @@ auto BuildLayoutChildren() -> std::string {
     result += R"json(, "height": )json";
     result += std::to_string(SelectorTitleHeight);
     result += R"json( },
-        "text": "Map Seed",
+        "text": ")json";
+        result += EscapeJson(UiText(UiTextId::SeedTitle));
+        result += R"json(",
         "style": {
           "fontColor": "$FontColorGold",
           "pointSize": "$MediumFontSize",
@@ -1283,41 +1293,41 @@ auto GetLastObservedMapSeed(std::uint32_t& seed) noexcept -> bool {
 }
 
 auto AddSeedEntry(std::string_view name, std::string_view seedText,
-        std::string& message) noexcept -> bool {
-    message.clear();
+        UiTextId& status) noexcept -> bool {
+    status = UiTextId::SeedErrorSave;
     if (Context == nullptr || !IsAvailable()) {
-        message = "The seed selector is unavailable.";
+        status = UiTextId::SeedErrorUnavailable;
         return false;
     }
     try {
         name = Trim(name);
         seedText = Trim(seedText);
         if (name.empty()) {
-            message = "Enter a name for this seed.";
+            status = UiTextId::SeedErrorNameMissing;
             return false;
         }
         if (name.size() > MaximumSeedNameLength) {
-            message = "The name is too long (maximum 48 characters).";
+            status = UiTextId::SeedErrorNameTooLong;
             return false;
         }
         if (name == OffSelectionValue) {
-            message = "That name is reserved for Off.";
+            status = UiTextId::SeedErrorNameReserved;
             return false;
         }
         if (std::any_of(name.begin(), name.end(), [](char character) {
                 const auto value = static_cast<unsigned char>(character);
                 return value < 0x20 || value == 0x7F;
             })) {
-            message = "The name contains an unsupported control character.";
+            status = UiTextId::SeedErrorNameInvalid;
             return false;
         }
         std::uint32_t seedValue{};
         if (!ParseSeedValue(seedText, seedValue)) {
-            message = "Enter an unsigned 32-bit seed in decimal or 0x hexadecimal.";
+            status = UiTextId::SeedErrorValueInvalid;
             return false;
         }
         if (Seeds.size() >= MaximumSeeds) {
-            message = "The seed list is full (maximum 16 entries).";
+            status = UiTextId::SeedErrorListFull;
             return false;
         }
 
@@ -1332,13 +1342,13 @@ auto AddSeedEntry(std::string_view name, std::string_view seedText,
                 return existing.selectionKey == pending.selectionKey;
             });
         if (duplicate != Seeds.end()) {
-            message = "A seed with that name is already in the list.";
+            status = UiTextId::SeedErrorDuplicate;
             return false;
         }
 
         std::string config;
         if (!ReadConfig(config)) {
-            message = "The plugin TOML could not be read.";
+            Context->LogWarn("MapSeedSelector: the plugin TOML could not be read.");
             return false;
         }
         if (!config.empty() && config.back() != '\n') config.push_back('\n');
@@ -1349,11 +1359,11 @@ auto AddSeedEntry(std::string_view name, std::string_view seedText,
         config.push_back('\n');
         if (!SetSelectedSeedLine(config, pending.selectionKey)
                 || config.size() >= MaximumConfigBytes) {
-            message = "The plugin TOML is too large to update safely.";
+            Context->LogWarn("MapSeedSelector: the plugin TOML is too large to update safely.");
             return false;
         }
         if (!WriteConfig(config)) {
-            message = "The new seed could not be saved to the plugin TOML.";
+            Context->LogWarn("MapSeedSelector: the new seed could not be written to the plugin TOML.");
             return false;
         }
 
@@ -1365,10 +1375,8 @@ auto AddSeedEntry(std::string_view name, std::string_view seedText,
         D2RL::LogInfoF(Context,
             "MapSeedSelector: newly added seed selected name=%s seed=%s",
             Seeds.back().name.c_str(), FormatSeed(Seeds.back().value).c_str());
-        message = "Seed added and selected.";
         return true;
     } catch (...) {
-        message = "The new seed could not be added.";
         return false;
     }
 }

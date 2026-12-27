@@ -32,6 +32,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-bulk-skill-point-allocation'
     'ruffneckk-charm-aura-trigger-fix'
     'ruffneckk-progressive-affixes'
+    'ruffneckk-item-durability'
 )
 
 if ($hasReleaseAllowlist) {

@@ -15,7 +15,7 @@ namespace RuffnecKk::MapSense {
 namespace {
 
 constexpr auto PanelTitle = "MapSense###RuffnecKkMapSenseSettings";
-constexpr auto ExpandedWidth = 520.0F;
+constexpr auto ExpandedWidth = 680.0F;
 constexpr auto ExpandedHeight = 620.0F;
 constexpr auto LauncherWidth = 164.0F;
 constexpr auto LauncherHeight = 68.0F;

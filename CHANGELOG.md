@@ -1,5 +1,14 @@
 # Changelog
 
+## MapSense 2.5.1 - Unreleased
+
+- Fixed: Drop Markers showed a digit before item names that a mod colors, such as "8 Ber Rune dropped" on pd2rX.
+- Drop Markers pop-ups use the game's Exocet font, like the map labels. Names with letters that Exocet lacks keep the menu's font.
+- The MapSense menu uses Exocet too, and is a little wider. Chinese, Japanese and Korean menus keep their font.
+- Fixed: typing in a MapSense text box could still trigger the game's hotkeys and open its panels.
+- Escape also closes the MapSense menu, so it no longer covers the game's Save and Exit button.
+- The map seed picker on the character screen follows the game's language, like the MapSense menu.
+
 ## Progressive Affixes 0.4.0 - Unreleased
 
 - Built for D2RLoader 1.4.2. All changes to the game now go through PluginSDK 0.6.0.
@@ -22,6 +31,18 @@
 - Settings and controls stay as they were in 2.4.1.
 - Known, as in 2.4.1: no label, line or marker shows in legacy graphics with black bars, or with a panel open on both sides.
 - Requires D2RLoader 1.4.2 or later.
+
+## Item Durability 2.0.0 - Unreleased
+
+- Works on D2RLoader 1.4.2. Earlier versions refuse to load there when durability loss or the ethereal maximum is changed.
+- New: the two resistance percentages under `[durability_loss]` also cover the Amazon's Impale, which rolls its own durability loss.
+- Hits, Impale and the ethereal maximum now go through PluginSDK 0.6.0.
+- Each rule now installs on its own. One that cannot is off, with the reason in the log, and the others still run.
+- Fixed: the default settings file has a valid multiplayer `match` list.
+- The `item-durability` console command also writes its counters to the plugin log.
+- Settings stay as they were. Ethereal maximum durability still stops at 255, the highest value the game can save.
+- Known: bows and crossbows get durability, but normal shots do not wear them. The game wears a weapon on melee hits.
+- Requires D2RLoader 1.4.2 or later. Keep the earlier version on older loaders.
 
 ## Bulk Skill Point Allocation 2.0.0 - Unreleased
 

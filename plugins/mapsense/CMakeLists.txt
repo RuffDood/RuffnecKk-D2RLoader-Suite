@@ -1,6 +1,6 @@
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
-    project(RuffnecKkMapSense VERSION 2.5.0 LANGUAGES C CXX RC)
+    project(RuffnecKkMapSense VERSION 2.5.1 LANGUAGES C CXX RC)
     include(CTest)
     option(RUFFNECKK_SUITE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
     add_subdirectory(../../third_party/PluginSDK "${CMAKE_BINARY_DIR}/_deps/PluginSDK")
@@ -177,6 +177,7 @@ if(BUILD_TESTING)
     add_executable(ruffneckk_mapsense_seed_selector_tests
         tests/seed_selector_tests.cpp
         src/seed_selector/map_seed_selector.cpp
+        src/ui_localization.cpp
         src/seed_selector/seed_selector_hooks.asm)
     target_include_directories(ruffneckk_mapsense_seed_selector_tests PRIVATE src)
     target_link_libraries(ruffneckk_mapsense_seed_selector_tests PRIVATE RuffnecKk::CommonV060)

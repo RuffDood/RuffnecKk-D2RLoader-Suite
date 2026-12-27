@@ -115,8 +115,16 @@ bool Run(const std::filesystem::path& config) {
     if (!Check(gMapSeedOverrideActive == 1 && gSelectedMapSeed == 123456789
             && Settings::ReadFile(legacy) == savedSeeds,
             "Re-enabling the picker must restore the saved choice without editing the seed list.")) return false;
-    std::string message;
-    if (!Check(MapSeedSelector::AddSeedEntry("New", "0xffffffff", message)
+    using MapSeedSelector::UiTextId;
+    UiTextId status{};
+    if (!Check(!MapSeedSelector::AddSeedEntry("", "1", status)
+            && status == UiTextId::SeedErrorNameMissing
+            && !MapSeedSelector::AddSeedEntry("New", "4294967296", status)
+            && status == UiTextId::SeedErrorValueInvalid
+            && !MapSeedSelector::AddSeedEntry("Legacy", "1", status)
+            && status == UiTextId::SeedErrorDuplicate,
+            "Add Seed must name the reason for each refusal.")) return false;
+    if (!Check(MapSeedSelector::AddSeedEntry("New", "0xffffffff", status)
             && gMapSeedOverrideActive == 1
             && static_cast<std::uint32_t>(gSelectedMapSeed) == UINT32_MAX,
             "The picker must accept and activate a full-width hexadecimal seed.")) return false;

@@ -3,6 +3,7 @@
 #include <D2RLPlugin/context.h>
 #include <D2RLPlugin/shared_events.h>
 #include "widget_service.hpp"
+#include "../ui_localization.hpp"
 
 #include <string>
 #include <string_view>
@@ -10,6 +11,9 @@
 #include <cstddef>
 
 namespace MapSeedSelector {
+
+using RuffnecKk::MapSense::UiText;
+using RuffnecKk::MapSense::UiTextId;
 
 [[nodiscard]] auto Initialize(const D2RL::PluginContext* context,
     std::string_view defaultConfig) noexcept -> bool;
@@ -32,7 +36,7 @@ void HandleDropdownChanged() noexcept;
 void SelectChoice(std::size_t choice) noexcept;
 [[nodiscard]] auto GetLastObservedMapSeed(std::uint32_t& seed) noexcept -> bool;
 [[nodiscard]] auto AddSeedEntry(std::string_view name,
-    std::string_view seedText, std::string& message) noexcept -> bool;
+    std::string_view seedText, UiTextId& status) noexcept -> bool;
 [[nodiscard]] auto DeleteSeedEntry(std::size_t index,
     std::string& message) noexcept -> bool;
 [[nodiscard]] auto GetSeedEntryCount() noexcept -> std::size_t;
