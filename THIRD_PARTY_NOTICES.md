@@ -242,6 +242,7 @@ D2MOO consultation for these Suite components:
 - MapSense;
 - Larzuk Sockets;
 - Bulk Skill Point Allocation;
+- Expanded Critical Strike;
 - Gamble Screen Limit; and
 - Quantity Display Fix.
 

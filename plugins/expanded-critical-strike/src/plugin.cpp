@@ -66,12 +66,14 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 			context->LogError(("Expanded Critical Strike is off: " + std::string(why) + ".").c_str());
 			return false;
 		}
-		if (!context->RegisterConsoleCommand("ecs-trace", TraceCommand, "ecs-trace on|off: logs each Impale, Sacrifice and Smite roll.")) {
+		D2RL::ConsoleCommandRegistration trace = D2RL::MakeConsoleCommand("ecs-trace", TraceCommand, "Logs each Impale, Sacrifice and Smite roll.");
+		trace.usage = "ecs-trace on|off";
+		if (!context->RegisterConsoleCommand(trace)) {
 			context->LogWarn("Expanded Critical Strike: the ecs-trace command is not available.");
 		}
 		const auto word = [](bool on) { return on ? "on" : "off"; };
 		const char* build = D2RL::GetBuildName(context);
-		context->LogInfo((std::string("Expanded Critical Strike 0.2.0: Impale ") + word(settings.impale) + ", Sacrifice " +
+		context->LogInfo((std::string("Expanded Critical Strike ") + Info.version + ": Impale " + word(settings.impale) + ", Sacrifice " +
 		                  word(settings.sacrifice) + ", Smite " + word(settings.smite) + ", critical raises Sacrifice's life cost " +
 		                  word(settings.criticalAffectsSelfDamage) + " (D2R build " + (build != nullptr ? build : "unknown") + ").").c_str());
 		return true;
