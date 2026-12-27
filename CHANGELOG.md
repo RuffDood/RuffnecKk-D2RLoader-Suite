@@ -1,5 +1,16 @@
 # Changelog
 
+## MapSense 2.5.0 - Unreleased
+
+- D2RLoader now draws the map additions and the MapSense menu, and passes on mouse and keyboard input. MapSense no longer hooks DirectX.
+- Units, stats, items, quests, game tables, open panels and the size of the picture come from PluginSDK 0.6.0 services. MapSense looks up 65 places in the game's code instead of 129, so a game update can break fewer features.
+- Fixed: after Recreate Game, Reveal Map did nothing until you changed level.
+- `mapsense status` also writes its lines to the plugin log.
+- Works next to Floating Damage 2.0 or alone, under any file name. Removed: the draw interface that other plugins could use.
+- Settings and controls stay as they were in 2.4.1.
+- Known, as in 2.4.1: no label, line or marker shows in legacy graphics with black bars, or with a panel open on both sides.
+- Requires D2RLoader 1.4.2 or later.
+
 ## Bulk Skill Point Allocation 2.0.0 - Unreleased
 
 - Works on D2RLoader 1.4.2. Everything now goes through PluginSDK 0.6.0, without changes to the game's code.

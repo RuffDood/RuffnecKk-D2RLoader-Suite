@@ -1,8 +1,12 @@
 #include "drop_markers_native.hpp"
 
 #include "d3d12_imgui_host.hpp"
-#include "native_automap_poi.hpp"
 #include "ui_localization.hpp"
+#include "unit_reads.hpp"
+
+#include <D2RLPlugin/item.h>
+#include <D2RLPlugin/overlay.h>
+#include <D2RLPlugin/units.h>
 
 #include <imgui.h>
 
@@ -22,7 +26,6 @@
 #include <fstream>
 #include <iterator>
 #include <map>
-#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -31,26 +34,16 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-// Client surfaces, RVAs of the captured D2RLoader 1.4.1 image. Every one is
-// fingerprinted at load; a mismatch turns the feature off.
-constexpr std::uintptr_t GetLocalDataContextRva = 0x08B2D0;
-constexpr std::uintptr_t GetLocalPlayerRva = 0x09A480;
-constexpr std::uintptr_t GetUnitClientXRva = 0x34AF60;
-constexpr std::uintptr_t GetUnitClientYRva = 0x34AFB0;
-constexpr std::uintptr_t ClientUnitHashTableRva = 0x2A23910;
-constexpr std::uintptr_t ClientUnitHashTableWitnessRva = 0x09A5D0;
+// Items, their state and the player come from the loader's services (#1486).
+// The light beam still needs the game: the SDK has no call that attaches an
+// overlay to a unit. RVAs of the captured D2RLoader 1.4.1 image, each one
+// fingerprinted at load; a mismatch turns the beam off.
 // Pillar (#1172), proved in #1169 (notes/DROP-MARKERS-PILLAR-OVERLAY.md):
 // CLIENT_UnitAttachOverlay(unit, overlayId, type, seedShift, a5, a6, a7),
 // CLIENT_UnitRemoveOverlayNode(unit, node), CLIENT_GetUnitGfx(unit).
 constexpr std::uintptr_t AttachOverlayRva = 0x150280;
 constexpr std::uintptr_t RemoveOverlayNodeRva = 0x155CB0;
 constexpr std::uintptr_t GetUnitGfxRva = 0x09A600;
-// The graphics-mode query: `[rip+disp] ? byte [+0xB9] : fallback`, true in
-// HD. 197 client callers; PD2R's legacy point buttons find the same routine
-// by signature. It sits at 0x845810 in the captured image and at 0x846210 in
-// the slot runtime of #1172 (same bytes, the block moved with its targets),
-// so it is found by a unique scan of the executable sections, not by RVA.
-constexpr std::uintptr_t IsHdGraphicsCapturedRva = 0x845810;
 
 constexpr std::size_t UnitGfxOffset = 0x78;
 constexpr std::size_t GfxOverlayListOffset = 0x440;
@@ -66,23 +59,10 @@ constexpr std::int32_t PillarOverlayType = 3;
 constexpr std::size_t PillarClassCapacity = 8'192U;
 constexpr std::size_t MaximumPillarEventsPerPass = 64U;
 
-constexpr std::size_t UnitTypeOffset = 0x00;
-constexpr std::size_t UnitClassOffset = 0x04;
-constexpr std::size_t UnitIdOffset = 0x08;
-constexpr std::size_t UnitModeOffset = 0x0C;
-// The item data of an item unit (#1173): its quality and the row of its unique
-// or set table, as Advanced Item Tooltips reads them on the same image.
-constexpr std::size_t UnitItemDataOffset = 0x10;
-constexpr std::size_t ItemDataQualityOffset = 0x00;
-constexpr std::size_t ItemDataFileIndexOffset = 0x34;
 constexpr std::uint32_t QualitySet = 5U;
 constexpr std::uint32_t QualityUnique = 7U;
 // Rows of the unique and set tables the pillar flags cover.
 constexpr std::size_t PillarFileCapacity = 8'192U;
-constexpr std::size_t UnitHashNextOffset = 0x158;
-constexpr std::uint32_t UnitTypeItem = 4U;
-constexpr std::size_t UnitHashBucketCount = 128U;
-constexpr std::size_t UnitHashTypeStride = UnitHashBucketCount * sizeof(void*);
 constexpr std::size_t MaximumUnitsPerWalk = 4'096U;
 
 // Item modes (D2 item mode ids). 3 is on the ground. A monster's drop may
@@ -98,23 +78,27 @@ constexpr std::uint32_t ItemModeSocketed = 6U;
 constexpr std::int32_t NearSubtiles = 50;
 constexpr DWORD PumpPeriodMilliseconds = 200U;
 
-using GetLocalDataContextFn = std::int32_t(__fastcall*)() noexcept;
-using GetLocalPlayerFn = void*(__fastcall*)(std::int32_t) noexcept;
-using GetCoordinateFn = std::int32_t(__fastcall*)(void*) noexcept;
 using AttachOverlayFn = void(__fastcall*)(
     void* unit, std::int32_t overlayId, std::int32_t type, std::int32_t seedShift,
     std::int32_t a5, std::int32_t a6, std::int32_t a7) noexcept;
 using RemoveOverlayNodeFn = void(__fastcall*)(void* unit, void* node) noexcept;
-using IsHdGraphicsFn = bool(__fastcall*)() noexcept;
 
 struct Sighting final {
     std::uint32_t unitId{};
     std::uint32_t classId{};
     std::uint32_t mode{};
-    std::int32_t clientX{};
-    std::int32_t clientY{};
+    std::uint32_t x{};
+    std::uint32_t y{};
+    D2RL::UnitHandle handle{D2RL::InvalidUnitHandle};
+    // Read for items on the ground only.
+    bool identified{};
     std::uint32_t quality{};
     std::uint32_t fileIndex{};
+};
+
+struct ItemPass final {
+    std::size_t count{};
+    std::array<Sighting, MaximumUnitsPerWalk> sightings{};
 };
 
 // One announceable item of the catalogue with its ticks. A unique or set item
@@ -167,20 +151,21 @@ struct PillarPass final {
 
 const D2RL::PluginContext* Context{};
 const D2RL::ThreadService* Threads{};
+const D2RL::UnitService* Units{};
+const D2RL::ItemService* Items{};
+const D2RL::OverlayService* Overlay{};
 std::uint8_t* Base{};
 bool NativeReady{};
-GetLocalDataContextFn GetLocalDataContext{};
-GetLocalPlayerFn GetLocalPlayer{};
-GetCoordinateFn GetUnitClientX{};
-GetCoordinateFn GetUnitClientY{};
 D2RL::ChatCommands::PostLocalLineFn PostLocalLine{};
 AttachOverlayFn AttachOverlay{};
 RemoveOverlayNodeFn RemoveOverlayNode{};
-IsHdGraphicsFn IsHdGraphics{};
 bool PillarRoutinesVerified{};
 std::shared_ptr<const PillarFlags> PillarTicks;
 // The availability the last pass logged, so a change logs once.
 std::optional<DropPillarAvailability> LoggedPillarAvailability;
+// The last availability read, for the settings panel on the render thread.
+std::atomic<DropPillarAvailability> PillarAvailability{
+    DropPillarAvailability::RoutineUnverified};
 std::uint32_t LoggedGroundWithPillar{};
 std::uint32_t LoggedOffGroundWithPillar{};
 PTP_TIMER PumpTimer{};
@@ -220,89 +205,93 @@ void Log(void (*sink)(const D2RL::PluginContext*, const char*), const char* text
     if (Context != nullptr) sink(Context, text);
 }
 
-// The quality and unique or set row of an item unit; zero when it has no item
-// data. Reads only: callable inside a guarded walk.
-void ReadItemIdentity(
-        void* unit, std::uint32_t& quality, std::uint32_t& fileIndex) noexcept {
-    quality = 0U;
-    fileIndex = 0U;
-    void* const data = Read<void*>(unit, UnitItemDataOffset);
-    if (data == nullptr) return;
-    quality = Read<std::uint32_t>(data, ItemDataQualityOffset);
-    fileIndex = Read<std::uint32_t>(data, ItemDataFileIndexOffset);
+// The quality and unique or set row of an item unit.
+auto ReadItemIdentity(Sighting& sighting) noexcept -> bool {
+    D2RL::Items::ItemInfo info{};
+    info.structSize = D2RL::Items::ItemInfoSize;
+    if (Items->getItemInfoForUnit(Context, sighting.handle, &info)
+        != D2RL::Items::Result::Success) {
+        return false;
+    }
+    sighting.quality = static_cast<std::uint32_t>(info.quality);
+    sighting.fileIndex = static_cast<std::uint32_t>(info.qualityRecordId);
+    sighting.identified = true;
+    return true;
 }
 
-// Collects every item unit of the client table. No C++ object with a
-// destructor lives in this frame, so structured exception handling is safe.
-auto WalkItems(Sighting* out, std::size_t capacity, std::size_t& count) noexcept
-        -> bool {
-    __try {
-        auto** const buckets = reinterpret_cast<void**>(
-            Base + ClientUnitHashTableRva
-            + static_cast<std::size_t>(UnitTypeItem) * UnitHashTypeStride);
-        std::size_t visited = 0;
-        for (std::size_t bucket = 0; bucket < UnitHashBucketCount; ++bucket) {
-            for (void* unit = buckets[bucket];
-                 unit != nullptr && visited < MaximumUnitsPerWalk; ++visited) {
-                void* const next = Read<void*>(unit, UnitHashNextOffset);
-                if (Read<std::uint32_t>(unit, UnitTypeOffset) == UnitTypeItem
-                    && count < capacity) {
-                    auto& sighting = out[count++];
-                    sighting.unitId = Read<std::uint32_t>(unit, UnitIdOffset);
-                    sighting.classId = Read<std::uint32_t>(unit, UnitClassOffset);
-                    sighting.mode = Read<std::uint32_t>(unit, UnitModeOffset);
-                    sighting.clientX = 0;
-                    sighting.clientY = 0;
-                    ReadItemIdentity(unit, sighting.quality, sighting.fileIndex);
-                    if (sighting.mode == ItemModeOnGround) {
-                        sighting.clientX = GetUnitClientX(unit);
-                        sighting.clientY = GetUnitClientY(unit);
-                    }
-                }
-                if (next == unit) break;
-                unit = next;
-            }
+// Collects every item unit the client knows: on the ground, carried and stored.
+auto WalkItems(ItemPass& pass) noexcept -> bool {
+    pass.count = 0U;
+    D2RL::Units::UnitQuery query{};
+    query.structSize = D2RL::Units::UnitQuerySize;
+    query.kindMask = D2RL::Units::KindItem;
+    query.classId = D2RL::Units::InvalidUnitId;
+    const auto collect = [](const D2RL::PluginContext*, const D2RL::Units::UnitInfo* unit,
+                             void* data) noexcept -> D2RL::Units::Visit {
+        auto& output = *static_cast<ItemPass*>(data);
+        if (output.count >= output.sightings.size()) return D2RL::Units::Visit::Stop;
+        output.sightings[output.count++] = {
+            .unitId = unit->identity.id,
+            .classId = unit->identity.classId,
+            .mode = unit->mode,
+            .x = unit->x,
+            .y = unit->y,
+        };
+        return D2RL::Units::Visit::Continue;
+    };
+    if (Units->forEachUnit(Context, &query, collect, &pass, nullptr)
+        != D2RL::Units::Result::Success) {
+        return false;
+    }
+    for (std::size_t index = 0; index < pass.count; ++index) {
+        auto& sighting = pass.sightings[index];
+        const auto identity = D2RL::Units::Identity(
+            D2RL::Lifecycle::UnitType::Item, sighting.unitId);
+        if (Units->handleFromIdentity(Context, &identity, &sighting.handle)
+            != D2RL::Units::Result::Success) {
+            sighting.handle = D2RL::InvalidUnitHandle;
+            continue;
         }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        if (sighting.mode == ItemModeOnGround) (void)ReadItemIdentity(sighting);
     }
+    return true;
 }
 
-auto ReadLocalPlayerPosition(std::int32_t& x, std::int32_t& y) noexcept -> bool {
-    __try {
-        const auto context = GetLocalDataContext();
-        if (context < 0 || context >= 8) return false;
-        void* const player = GetLocalPlayer(context);
-        if (player == nullptr) return false;
-        x = GetUnitClientX(player);
-        y = GetUnitClientY(player);
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+// The local player's position in 16.16 subtiles.
+auto ReadLocalPlayerPosition(std::uint32_t& x, std::uint32_t& y) noexcept -> bool {
+    D2RL::UnitHandle player{};
+    D2RL::Units::UnitInfo info{};
+    info.structSize = D2RL::Units::UnitInfoSize;
+    if (Units->getLocalPlayer(Context, &player) != D2RL::Units::Result::Success
+        || Units->getUnitInfo(Context, player, &info) != D2RL::Units::Result::Success) {
         return false;
     }
+    x = info.preciseX;
+    y = info.preciseY;
+    return true;
 }
 
-// The graphics mode, false when the query faults.
-auto QueryHdGraphics(IsHdGraphicsFn query, bool& hd) noexcept -> bool {
-    __try {
-        hd = query();
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
+auto IsNearPlayer(std::uint32_t playerX, std::uint32_t playerY, const Sighting& item) noexcept
+        -> bool {
+    const auto within = [](std::uint32_t player, std::uint32_t subtile) noexcept {
+        const auto difference = static_cast<std::int64_t>(player)
+            - (static_cast<std::int64_t>(subtile) << 16U);
+        return (difference < 0 ? -difference : difference)
+            <= static_cast<std::int64_t>(NearSubtiles) << 16U;
+    };
+    return within(playerX, item.x) && within(playerY, item.y);
 }
 
-auto CurrentPillarAvailability() noexcept -> DropPillarAvailability {
-    const auto query = IsHdGraphics;
-    if (!PillarRoutinesVerified || query == nullptr) {
-        return DropPillarAvailability::RoutineUnverified;
+// No value while the loader has no view to describe yet; the next pass asks again.
+auto CurrentPillarAvailability() noexcept -> std::optional<DropPillarAvailability> {
+    if (!PillarRoutinesVerified) return DropPillarAvailability::RoutineUnverified;
+    D2RL::Overlay::ViewInfo view{};
+    view.structSize = D2RL::Overlay::ViewInfoSize;
+    if (Overlay->getViewInfo(Context, &view) != D2RL::Overlay::Result::Success) {
+        return std::nullopt;
     }
-    auto hd = false;
-    if (!QueryHdGraphics(query, hd)) {
-        return DropPillarAvailability::RoutineUnverified;
-    }
-    return ResolveDropPillarAvailability(true, hd);
+    return ResolveDropPillarAvailability(
+        true, view.mode == D2RL::Overlay::ViewMode::Hd);
 }
 
 // The item's own pillar node (type 3, overlay 182), read live from its overlay
@@ -322,84 +311,105 @@ auto FindPillarNode(void* unit) noexcept -> void* {
     return nullptr;
 }
 
-// Attaches or removes the beam on every item of the client table, as
-// PlanDropPillar says. No pointer survives the pass: a node freed with its
-// unit is never seen again, so nothing is removed twice. No C++ object with a
-// destructor lives in this frame.
+struct PillarStep final {
+    bool onGround{};
+    bool ticked{};
+    DropPillarAvailability availability{};
+    bool mayAct{};
+    DropPillarAction action{};
+    bool acted{};
+    bool done{};
+    bool noGfx{};
+    bool hasPillar{};
+    bool faulted{};
+};
+
+// Attaches or removes one item's beam, as PlanDropPillar says. The unit is only
+// used inside withNativeUnit: a node freed with its unit is never seen again,
+// so nothing is removed twice. No C++ object with a destructor lives in this
+// frame.
+void __cdecl StepPillar(
+        const D2RL::PluginContext*, D2RL::Native::Game*, D2RL::Native::Unit* native,
+        void* data) noexcept {
+    auto& step = *static_cast<PillarStep*>(data);
+    void* const unit = native;
+    __try {
+        void* node = FindPillarNode(unit);
+        step.action = PlanDropPillar(
+            step.onGround, step.ticked, step.availability, node != nullptr);
+        if (step.action != DropPillarAction::Keep && step.mayAct) {
+            step.acted = true;
+            if (step.action == DropPillarAction::Attach) {
+                // CLIENT_UnitAttachOverlay reads gfx unchecked.
+                if (Read<void*>(unit, UnitGfxOffset) == nullptr) {
+                    step.noGfx = true;
+                } else {
+                    AttachOverlay(unit, PillarOverlayId, PillarOverlayType, 0, 0, 0, 0);
+                    node = FindPillarNode(unit);
+                    step.done = node != nullptr;
+                }
+            } else {
+                RemoveOverlayNode(unit, node);
+                node = FindPillarNode(unit);
+                step.done = node == nullptr;
+            }
+        }
+        step.hasPillar = node != nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        step.faulted = true;
+    }
+}
+
+auto IsPillarTicked(const PillarFlags* flags, const Sighting& item) noexcept -> bool {
+    if (flags == nullptr) return false;
+    if (item.quality == QualityUnique) {
+        return item.fileIndex < PillarFileCapacity && flags->uniques[item.fileIndex] != 0U;
+    }
+    if (item.quality == QualitySet) {
+        return item.fileIndex < PillarFileCapacity && flags->sets[item.fileIndex] != 0U;
+    }
+    return item.classId < PillarClassCapacity && flags->classes[item.classId] != 0U;
+}
+
+// Every item of the pass, one at a time. False when a step faulted.
 auto ApplyPillars(
         const PillarFlags* flags,
         DropPillarAvailability availability,
+        ItemPass& items,
         PillarPass& pass) noexcept -> bool {
-    __try {
-        auto** const buckets = reinterpret_cast<void**>(
-            Base + ClientUnitHashTableRva
-            + static_cast<std::size_t>(UnitTypeItem) * UnitHashTypeStride);
-        std::size_t visited = 0;
-        for (std::size_t bucket = 0; bucket < UnitHashBucketCount; ++bucket) {
-            for (void* unit = buckets[bucket];
-                 unit != nullptr && visited < MaximumUnitsPerWalk; ++visited) {
-                void* const next = Read<void*>(unit, UnitHashNextOffset);
-                if (Read<std::uint32_t>(unit, UnitTypeOffset) == UnitTypeItem) {
-                    const auto classId = Read<std::uint32_t>(unit, UnitClassOffset);
-                    const auto mode = Read<std::uint32_t>(unit, UnitModeOffset);
-                    const auto onGround = mode == ItemModeOnGround;
-                    std::uint32_t quality = 0U;
-                    std::uint32_t fileIndex = 0U;
-                    ReadItemIdentity(unit, quality, fileIndex);
-                    auto ticked = false;
-                    if (flags != nullptr) {
-                        if (quality == QualityUnique) {
-                            ticked = fileIndex < PillarFileCapacity
-                                && flags->uniques[fileIndex] != 0U;
-                        } else if (quality == QualitySet) {
-                            ticked = fileIndex < PillarFileCapacity
-                                && flags->sets[fileIndex] != 0U;
-                        } else {
-                            ticked = classId < PillarClassCapacity
-                                && flags->classes[classId] != 0U;
-                        }
-                    }
-                    void* node = FindPillarNode(unit);
-                    const auto action = PlanDropPillar(
-                        onGround, ticked, availability, node != nullptr);
-                    if (action != DropPillarAction::Keep
-                        && pass.eventCount < MaximumPillarEventsPerPass) {
-                        auto& event = pass.events[pass.eventCount++];
-                        event.unitId = Read<std::uint32_t>(unit, UnitIdOffset);
-                        event.classId = classId;
-                        event.mode = mode;
-                        event.quality = quality;
-                        event.fileIndex = fileIndex;
-                        event.action = action;
-                        if (action == DropPillarAction::Attach) {
-                            // CLIENT_UnitAttachOverlay reads gfx unchecked.
-                            if (Read<void*>(unit, UnitGfxOffset) == nullptr) {
-                                event.noGfx = true;
-                            } else {
-                                AttachOverlay(unit, PillarOverlayId,
-                                              PillarOverlayType, 0, 0, 0, 0);
-                                node = FindPillarNode(unit);
-                                event.done = node != nullptr;
-                            }
-                        } else {
-                            RemoveOverlayNode(unit, node);
-                            node = FindPillarNode(unit);
-                            event.done = node == nullptr;
-                        }
-                    }
-                    if (node != nullptr) {
-                        if (onGround) ++pass.groundWithPillar;
-                        else ++pass.offGroundWithPillar;
-                    }
-                }
-                if (next == unit) break;
-                unit = next;
-            }
+    for (std::size_t index = 0; index < items.count; ++index) {
+        auto& item = items.sightings[index];
+        const auto onGround = item.mode == ItemModeOnGround;
+        if (item.handle == D2RL::InvalidUnitHandle || (onGround && !item.identified)) continue;
+        PillarStep step{
+            .onGround = onGround,
+            .ticked = onGround && IsPillarTicked(flags, item),
+            .availability = availability,
+            .mayAct = pass.eventCount < MaximumPillarEventsPerPass,
+        };
+        const auto result = Units->withNativeUnit(Context, item.handle, StepPillar, &step);
+        if (step.faulted || result == D2RL::Units::Result::CallbackFault) return false;
+        if (result != D2RL::Units::Result::Success) continue;
+        if (step.acted) {
+            // The log names a removed item too.
+            if (!item.identified) (void)ReadItemIdentity(item);
+            pass.events[pass.eventCount++] = {
+                .unitId = item.unitId,
+                .classId = item.classId,
+                .mode = item.mode,
+                .quality = item.quality,
+                .fileIndex = item.fileIndex,
+                .action = step.action,
+                .done = step.done,
+                .noGfx = step.noGfx,
+            };
         }
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        if (step.hasPillar) {
+            if (onGround) ++pass.groundWithPillar;
+            else ++pass.offGroundWithPillar;
+        }
     }
+    return true;
 }
 
 void PushPopup(const std::string& text, DropColour colour) {
@@ -451,10 +461,12 @@ void Announce(const Announcement& announcement) {
     if (popup) PushPopup(announcement.line, announcement.colour);
 }
 
-// One Pillar pass on the UI thread: logs an availability change once, applies
-// the beams, logs each attach or remove and each change in the beam counts.
-void RunPillarPass() {
-    const auto availability = CurrentPillarAvailability();
+// Reads the graphics mode on the UI thread and logs a change once.
+void RefreshPillarAvailability() {
+    const auto current = CurrentPillarAvailability();
+    if (!current) return;
+    const auto availability = *current;
+    PillarAvailability.store(availability, std::memory_order_release);
     if (LoggedPillarAvailability != availability) {
         char line[224]{};
         if (availability == DropPillarAvailability::Available) {
@@ -472,14 +484,20 @@ void RunPillarPass() {
         }
         LoggedPillarAvailability = availability;
     }
-    if (!PillarRoutinesVerified) return;
+}
+
+// One Pillar pass on the UI thread: applies the beams, logs each attach or
+// remove and each change in the beam counts.
+void RunPillarPass(ItemPass& items) {
+    if (!PillarRoutinesVerified || !LoggedPillarAvailability) return;
+    const auto availability = *LoggedPillarAvailability;
     std::shared_ptr<const PillarFlags> flags;
     {
         std::scoped_lock lock(StateMutex);
         flags = PillarTicks;
     }
     PillarPass pass{};
-    if (!ApplyPillars(flags.get(), availability, pass)) {
+    if (!ApplyPillars(flags.get(), availability, items, pass)) {
         Log([](const D2RL::PluginContext* c, const char* t) { c->LogWarn(t); },
             "MapSense drops: the pillar pass faulted; it retries on the next pass.");
         return;
@@ -547,12 +565,13 @@ void UiTick(const D2RL::PluginContext*, void*) noexcept {
             }
             entries = Catalogue;
         }
-        RunPillarPass();
-        std::array<Sighting, MaximumUnitsPerWalk> sightings;
-        std::size_t count = 0;
-        if (!WalkItems(sightings.data(), sightings.size(), count)) return;
-        std::int32_t playerX = 0;
-        std::int32_t playerY = 0;
+        RefreshPillarAvailability();
+        // One tick at a time, on the UI thread.
+        static ItemPass items;
+        if (!WalkItems(items)) return;
+        RunPillarPass(items);
+        std::uint32_t playerX = 0;
+        std::uint32_t playerY = 0;
         const auto havePlayer = ReadLocalPlayerPosition(playerX, playerY);
 
         std::vector<Announcement> announcements;
@@ -561,8 +580,8 @@ void UiTick(const D2RL::PluginContext*, void*) noexcept {
         {
             std::scoped_lock lock(StateMutex);
             const auto nameItems = CurrentDrops.nameItems;
-            for (std::size_t index = 0; index < count; ++index) {
-                const auto& sighting = sightings[index];
+            for (std::size_t index = 0; index < items.count; ++index) {
+                const auto& sighting = items.sightings[index];
                 if (sighting.mode == ItemModeStored
                     || sighting.mode == ItemModeEquipped
                     || sighting.mode == ItemModeInBelt
@@ -571,7 +590,10 @@ void UiTick(const D2RL::PluginContext*, void*) noexcept {
                     Policy.ObserveCarried(sighting.unitId);
                     continue;
                 }
-                if (sighting.mode != ItemModeOnGround || !havePlayer) continue;
+                if (sighting.mode != ItemModeOnGround || !sighting.identified
+                    || !havePlayer) {
+                    continue;
+                }
                 if (entries == nullptr) continue;
                 const auto* const entry = ResolveEntry(
                     *entries, sighting.classId, sighting.quality,
@@ -579,9 +601,7 @@ void UiTick(const D2RL::PluginContext*, void*) noexcept {
                 // Items outside the catalogue (plain weapons, armor, an
                 // unlisted unique) are not tracked.
                 if (entry == nullptr) continue;
-                const auto isNear = AutomapPoiWithinSubtileDistance(
-                    playerX, playerY, sighting.clientX, sighting.clientY,
-                    NearSubtiles);
+                const auto isNear = IsNearPlayer(playerX, playerY, sighting);
                 // An item ticked for its light beam alone is recorded as seen
                 // but not announced.
                 const auto announceTicked = entry->chatLine || entry->popup;
@@ -623,37 +643,6 @@ void CALLBACK PumpTimerCallback(PTP_CALLBACK_INSTANCE, void*, PTP_TIMER) noexcep
         != D2RL::Threads::Result::Success) {
         TickQueued.store(false, std::memory_order_release);
     }
-}
-
-// The RVA of the one place in the game's executable sections that holds
-// `expected`, or 0 when it is missing or not unique.
-template <std::size_t Size>
-auto FindUniqueCode(const std::array<std::uint8_t, Size>& expected) noexcept
-        -> std::uintptr_t {
-    if (Base == nullptr) return 0U;
-    const auto* const dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(Base);
-    if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0U;
-    const auto* const nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(
-        Base + dos->e_lfanew);
-    if (nt->Signature != IMAGE_NT_SIGNATURE) return 0U;
-    const auto* section = IMAGE_FIRST_SECTION(nt);
-    const std::boyer_moore_horspool_searcher searcher(
-        expected.begin(), expected.end());
-    std::uintptr_t found = 0U;
-    for (WORD index = 0; index < nt->FileHeader.NumberOfSections;
-         ++index, ++section) {
-        if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0U) continue;
-        const auto* const begin = Base + section->VirtualAddress;
-        const auto* const end = begin + section->Misc.VirtualSize;
-        for (auto* at = begin;;) {
-            at = std::search(at, end, searcher);
-            if (at == end) break;
-            if (found != 0U) return 0U;
-            found = static_cast<std::uintptr_t>(at - Base);
-            ++at;
-        }
-    }
-    return found;
 }
 
 template <std::size_t Size>
@@ -753,41 +742,32 @@ auto InitializeDropMarkers(
     if (context == nullptr) return false;
     Base = reinterpret_cast<std::uint8_t*>(GetModuleHandleW(nullptr));
 
-    constexpr std::array<std::uint8_t, 10> localContextExpected{
-        0x8B, 0x05, 0x2E, 0x84, 0x99, 0x02, 0xC3, 0xCC, 0xCC, 0xCC};
-    constexpr std::array<std::uint8_t, 32> localPlayerExpected{
-        0x48, 0x89, 0x5C, 0x24, 0x08, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x83,
-        0xF9, 0x08, 0x0F, 0x83, 0x85, 0x00, 0x00, 0x00, 0x8B, 0xD9, 0x48,
-        0x89, 0x5C, 0x24, 0x38, 0x48, 0x83, 0xFB, 0x08, 0x72, 0x19};
-    constexpr std::array<std::uint8_t, 32> getXExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x85,
-        0xC9, 0x75, 0x13, 0x88, 0x4C, 0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24,
-        0x30, 0xE8, 0x94, 0xA3, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01};
-    constexpr std::array<std::uint8_t, 32> getYExpected{
-        0x40, 0x53, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x8B, 0xD9, 0x48, 0x85,
-        0xC9, 0x75, 0x13, 0x88, 0x4C, 0x24, 0x30, 0x48, 0x8D, 0x4C, 0x24,
-        0x30, 0xE8, 0x94, 0x9D, 0xFF, 0xFF, 0x84, 0xC0, 0x74, 0x01};
-    constexpr std::array<std::uint8_t, 28> hashExpected{
-        0x4C, 0x63, 0xCA, 0x48, 0x8D, 0x05, 0x36, 0x93, 0x98, 0x02,
-        0x8B, 0xD1, 0x44, 0x8B, 0xC1, 0x49, 0x8B, 0xC9, 0x83, 0xE2,
-        0x7F, 0x48, 0xC1, 0xE1, 0x0A, 0x48, 0x03, 0xC8};
-
-    const auto ok = Base != nullptr
-        && CheckBytes(GetLocalDataContextRva, localContextExpected)
-        && CheckBytes(GetLocalPlayerRva, localPlayerExpected)
-        && CheckBytes(GetUnitClientXRva, getXExpected)
-        && CheckBytes(GetUnitClientYRva, getYExpected)
-        && CheckBytes(ClientUnitHashTableWitnessRva, hashExpected);
-    if (!ok) {
-        context->LogWarn(
-            "MapSense drops: the native fingerprints did not match; rune chat lines are off.");
+    // The game's items come from the loader: no game address is needed for them.
+    Units = nullptr;
+    Items = nullptr;
+    Overlay = nullptr;
+    const auto unitsQueried = context->QueryService(&Units);
+    const auto itemsQueried = context->QueryService(&Items);
+    const auto overlayQueried = context->QueryService(&Overlay);
+    if (Base == nullptr
+        || unitsQueried != D2RL::ServiceQueryResult::Success
+        || itemsQueried != D2RL::ServiceQueryResult::Success
+        || overlayQueried != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasUnitServiceField(Units, D2RL::UnitServiceWithNativeUnitFieldEnd)
+        || !D2RL::HasItemServiceField(Items, D2RL::ItemServiceUnitReadsFieldEnd)
+        || !D2RL::HasOverlayServiceField(Overlay, D2RL::OverlayServiceWorldToAutomapFieldEnd)
+        || Units->handleFromIdentity == nullptr || Units->getUnitInfo == nullptr
+        || Units->getLocalPlayer == nullptr || Units->forEachUnit == nullptr
+        || Units->withNativeUnit == nullptr || Items->getItemInfoForUnit == nullptr
+        || Overlay->getViewInfo == nullptr) {
+        char refused[192]{};
+        std::snprintf(refused, sizeof(refused),
+            "MapSense drops: the loader's item services are not available (units=%u items=%u overlay=%u); Drop Markers is off.",
+            static_cast<unsigned>(unitsQueried), static_cast<unsigned>(itemsQueried),
+            static_cast<unsigned>(overlayQueried));
+        context->LogWarn(refused);
         return false;
     }
-    GetLocalDataContext = reinterpret_cast<GetLocalDataContextFn>(
-        Base + GetLocalDataContextRva);
-    GetLocalPlayer = reinterpret_cast<GetLocalPlayerFn>(Base + GetLocalPlayerRva);
-    GetUnitClientX = reinterpret_cast<GetCoordinateFn>(Base + GetUnitClientXRva);
-    GetUnitClientY = reinterpret_cast<GetCoordinateFn>(Base + GetUnitClientYRva);
 
     // The Pillar column (#1172): its own fingerprint, so a mismatch turns off
     // only the beam. Bytes from the captured D2RLoader 1.4.1 image.
@@ -804,12 +784,6 @@ auto InitializeDropMarkers(
     constexpr std::array<std::uint8_t, 13> gfxExpected{
         0x48, 0x85, 0xC9, 0x75, 0x03, 0x33, 0xC0, 0xC3, 0x48, 0x8B, 0x41, 0x78,
         0xC3};
-    // mov rax,[rip+0x2BF9F59]; test rax,rax; jz +8; movzx eax,byte [rax+0xB9];
-    // ret; jmp fallback.
-    constexpr std::array<std::uint8_t, 25> hdExpected{
-        0x48, 0x8B, 0x05, 0x59, 0x9F, 0xBF, 0x02, 0x48, 0x85, 0xC0, 0x74, 0x08,
-        0x0F, 0xB6, 0x80, 0xB9, 0x00, 0x00, 0x00, 0xC3, 0xE9, 0xE7, 0x9F, 0xE0,
-        0xFF};
 #if defined(RUFFNECKK_MAPSENSE_PILLAR_FINGERPRINT_SELFTEST) \
     && RUFFNECKK_MAPSENSE_PILLAR_FINGERPRINT_SELFTEST
     // Test build only: one wrong expected byte proves the refusal path.
@@ -821,31 +795,29 @@ auto InitializeDropMarkers(
     const auto attachOk = CheckBytes(AttachOverlayRva, attachChecked);
     const auto removeOk = CheckBytes(RemoveOverlayNodeRva, removeExpected);
     const auto gfxOk = CheckBytes(GetUnitGfxRva, gfxExpected);
-    const auto hdRva = FindUniqueCode(hdExpected);
-    const auto hdOk = hdRva != 0U;
-    PillarRoutinesVerified = attachOk && removeOk && gfxOk && hdOk;
+    PillarRoutinesVerified = attachOk && removeOk && gfxOk;
     LoggedPillarAvailability.reset();
+    PillarAvailability.store(
+        PillarRoutinesVerified ? DropPillarAvailability::Available
+                               : DropPillarAvailability::RoutineUnverified,
+        std::memory_order_release);
     LoggedGroundWithPillar = 0U;
     LoggedOffGroundWithPillar = 0U;
     if (PillarRoutinesVerified) {
         AttachOverlay = reinterpret_cast<AttachOverlayFn>(Base + AttachOverlayRva);
         RemoveOverlayNode = reinterpret_cast<RemoveOverlayNodeFn>(
             Base + RemoveOverlayNodeRva);
-        IsHdGraphics = reinterpret_cast<IsHdGraphicsFn>(Base + hdRva);
         char verified[224]{};
         std::snprintf(verified, sizeof(verified),
-            "MapSense drops: Pillar routines verified (add-overlay 0x150280, remove-overlay 0x155CB0, gfx 0x09A600, graphics mode 0x%llX; captured image 0x%llX).",
-            static_cast<unsigned long long>(hdRva),
-            static_cast<unsigned long long>(IsHdGraphicsCapturedRva));
+            "MapSense drops: Pillar routines verified (add-overlay 0x150280, remove-overlay 0x155CB0, gfx 0x09A600).");
         context->LogInfo(verified);
     } else {
         AttachOverlay = nullptr;
         RemoveOverlayNode = nullptr;
-        IsHdGraphics = nullptr;
         char pillarLine[256]{};
         std::snprintf(pillarLine, sizeof(pillarLine),
-            "MapSense drops: Pillar column off (reason=routine-unverified): the add-overlay routine was not found or failed verification (attach=%d remove=%d gfx=%d graphics=%d).",
-            attachOk ? 1 : 0, removeOk ? 1 : 0, gfxOk ? 1 : 0, hdOk ? 1 : 0);
+            "MapSense drops: Pillar column off (reason=routine-unverified): the add-overlay routine was not found or failed verification (attach=%d remove=%d gfx=%d).",
+            attachOk ? 1 : 0, removeOk ? 1 : 0, gfxOk ? 1 : 0);
         context->LogWarn(pillarLine);
     }
 
@@ -904,14 +876,13 @@ void ShutdownDropMarkers() noexcept {
     PillarRoutinesVerified = false;
     AttachOverlay = nullptr;
     RemoveOverlayNode = nullptr;
-    IsHdGraphics = nullptr;
     Context = nullptr;
     Threads = nullptr;
 }
 
 auto DropMarkersPillarAvailability() noexcept -> DropPillarAvailability {
     if (!NativeReady) return DropPillarAvailability::RoutineUnverified;
-    return CurrentPillarAvailability();
+    return PillarAvailability.load(std::memory_order_acquire);
 }
 
 auto LoadDropMarkersRows(
@@ -924,6 +895,20 @@ auto LoadDropMarkersRows(
             }
             return false;
         };
+        // The runes come from the game's loaded tables; the TXT files give the rest.
+        std::vector<UnitReads::RuneRow> loadedRunes;
+        const auto runesLoaded = UnitReads::Runes(loadedRunes);
+        if (Context != nullptr) {
+            if (runesLoaded) {
+                char text[96]{};
+                std::snprintf(text, sizeof(text),
+                    "MapSense drops: %zu runes read from the loaded tables.", loadedRunes.size());
+                Context->LogInfo(text);
+            } else {
+                Context->LogWarn(
+                    "MapSense drops: DataTableService could not read the runes; they come from misc.txt.");
+            }
+        }
         std::string weapons;
         std::string armor;
         std::string misc;
@@ -931,27 +916,38 @@ auto LoadDropMarkersRows(
         std::string uniqueItems;
         std::string setItems;
         std::string sets;
-        if (!read("weapons.txt", weapons) || !read("armor.txt", armor)
-            || !read("misc.txt", misc)) {
-            if (Context != nullptr) {
-                Context->LogWarn(
-                    "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the active tables; the item list is empty.");
-            }
-            return 0U;
+        const auto itemTexts = read("weapons.txt", weapons) && read("armor.txt", armor)
+            && read("misc.txt", misc);
+        if (!itemTexts && Context != nullptr) {
+            Context->LogWarn(runesLoaded
+                ? "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the active tables; only runes are listed."
+                : "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the active tables; the item list is empty.");
         }
+        if (!itemTexts && !runesLoaded) return 0U;
         // The tables that only add kind words, uniques and sets may be absent.
         (void)read("itemtypes.txt", itemTypes);
         (void)read("uniqueitems.txt", uniqueItems);
         (void)read("setitems.txt", setItems);
         (void)read("sets.txt", sets);
-        auto parsed = ParseDropCatalogue(DropTables{
-            weapons, armor, misc, itemTypes, uniqueItems, setItems, sets});
-        if (!parsed) {
-            if (Context != nullptr) {
-                Context->LogWarn(
-                    "MapSense drops: the item tables lack a name or code column; the item list is empty.");
+        std::optional<std::vector<DropRow>> parsed;
+        if (itemTexts) {
+            parsed = ParseDropCatalogue(DropTables{
+                weapons, armor, misc, itemTypes, uniqueItems, setItems, sets});
+            if (!parsed && Context != nullptr) {
+                Context->LogWarn(runesLoaded
+                    ? "MapSense drops: the item tables lack a name or code column; only runes are listed."
+                    : "MapSense drops: the item tables lack a name or code column; the item list is empty.");
             }
-            return 0U;
+            if (!parsed && !runesLoaded) return 0U;
+        }
+        if (!parsed) parsed.emplace();
+        if (runesLoaded) {
+            std::vector<DropRow> runeRows;
+            for (auto& rune : loadedRunes) {
+                runeRows.push_back(MakeRuneRow(
+                    std::move(rune.code), std::move(rune.name), rune.classId));
+            }
+            ReplaceRunes(*parsed, std::move(runeRows));
         }
         auto list = std::make_shared<std::vector<DropRow>>(std::move(*parsed));
         std::scoped_lock lock(StateMutex);

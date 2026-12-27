@@ -1,6 +1,6 @@
 #include "native_automap_missile.hpp"
-#include "game_sites.hpp"
-#include "tracked_native_transform_compat.hpp"
+#include "automap_projection.hpp"
+#include "unit_reads.hpp"
 
 #include <D2RLPlugin/api.h>
 
@@ -14,20 +14,11 @@
 #include <cstdint>
 #include <limits>
 #include <type_traits>
+#include <vector>
 
 namespace RuffnecKk::MapSense {
 namespace {
 
-const std::uintptr_t& ProjectClientToAutomapRva = GameSites::Rva(GameSites::Table::ProjectClientToAutomap);
-const std::uintptr_t& GetUnitIdRva = GameSites::Rva(GameSites::Table::GetUnitId);
-const std::uintptr_t& GetDynamicPathRva = GameSites::Rva(GameSites::Table::GetDynamicPath);
-const std::uintptr_t& GetUnitClientXRva = GameSites::Rva(GameSites::Table::GetUnitClientX);
-const std::uintptr_t& GetUnitClientYRva = GameSites::Rva(GameSites::Table::GetUnitClientY);
-const std::uintptr_t& PathGetXRva = GameSites::Rva(GameSites::Table::PathGetX);
-const std::uintptr_t& PathGetYRva = GameSites::Rva(GameSites::Table::PathGetY);
-const std::uintptr_t& ClientUnitHashTableRva = GameSites::Rva(GameSites::Table::ClientUnitHashTable);
-constexpr std::size_t UnitTypeOffset = 0x00;
-constexpr std::size_t UnitHashNextOffset = 0x158;
 constexpr std::uint32_t FrameSlotCount = 3U;
 
 enum class FrameSlotState : std::uint8_t {
@@ -57,22 +48,38 @@ struct MissileFrameSlot final {
     std::uint64_t sequence{};
 };
 
-using GetUnitIdFn = std::uint32_t(__fastcall*)(void* unit) noexcept;
-using GetNativePointerFn = void*(__fastcall*)(void* value) noexcept;
-using GetCoordinateFn = std::int32_t(__fastcall*)(void* value) noexcept;
-using ProjectClientToAutomapFn = NativePoint*(__fastcall*)(
-    void* automapContext,
-    NativePoint* output,
-    std::uint64_t packedClientCoordinates) noexcept;
+// One missile copied from UnitService. A walk copies its missiles before any other service call.
+struct MissileUnit final {
+    std::uint32_t unitId{};
+    std::uint32_t classId{};
+    std::uint32_t x{};
+    std::uint32_t y{};
+    std::uint32_t preciseX{};
+    std::uint32_t preciseY{};
+};
 
-std::uint8_t* Base{};
-GetUnitIdFn GetUnitId{};
-GetNativePointerFn GetDynamicPath{};
-GetCoordinateFn GetUnitClientX{};
-GetCoordinateFn GetUnitClientY{};
-GetCoordinateFn PathGetX{};
-GetCoordinateFn PathGetY{};
-ProjectClientToAutomapFn ProjectClientToAutomap{};
+struct MissileWalk final {
+    std::vector<MissileUnit>* units{};
+    bool limitReached{};
+};
+
+const D2RL::PluginContext* Context{};
+const D2RL::ThreadService* Threads{};
+D2RL::Threads::CallbackHandle HostFrameHandle{D2RL::Threads::InvalidCallbackHandle};
+
+// The host copy of the missiles can only be read on the host game thread. A host frame callback
+// copies it into HostScratch and publishes it in HostUnits; the automap pass copies it to HostRead.
+// Without a new host frame (the game is paused) nothing in the host game moves, so the last copy
+// stays right until the epoch changes with the session, the level or the setting, or the map was
+// not drawn for a while.
+std::vector<MissileUnit> ClientUnits; // UI thread
+std::vector<MissileUnit> HostRead;    // UI thread
+std::vector<MissileUnit> HostScratch; // host game thread
+SRWLOCK HostUnitsLock = SRWLOCK_INIT;
+std::vector<MissileUnit> HostUnits;   // HostUnitsLock
+std::uint64_t HostUnitsEpoch{};       // HostUnitsLock; 0: none
+// The host copy is only made while the automap is drawn.
+std::atomic<std::uint64_t> LastPassTick{};
 
 std::atomic_bool Active{};
 std::atomic_bool CollectionEnabled{};
@@ -85,15 +92,10 @@ std::int64_t PerformanceCounterFrequency{};
 std::atomic<std::uint64_t> AutomapPulses{};
 std::atomic<std::uint64_t> ClientTableScans{};
 std::atomic<std::uint64_t> ServerTableScans{};
-std::atomic<std::uint64_t> BucketsVisited{};
-std::atomic<std::uint64_t> ClientBucketsVisited{};
-std::atomic<std::uint64_t> ServerBucketsVisited{};
 std::atomic<std::uint64_t> TraversalLimits{};
-std::atomic<std::uint64_t> CyclesRejected{};
 std::atomic<std::uint64_t> UnitsObserved{};
 std::atomic<std::uint64_t> ClientUnitsObserved{};
 std::atomic<std::uint64_t> ServerUnitsObserved{};
-std::atomic<std::uint64_t> UnitTypeRejected{};
 std::atomic<std::uint64_t> InvalidUnitIds{};
 std::atomic<std::uint64_t> InvalidClassIds{};
 std::atomic<std::uint64_t> PathRejected{};
@@ -117,26 +119,9 @@ std::atomic<std::uint64_t> CurrentClientPublished{};
 std::atomic<std::uint64_t> CurrentServerPublished{};
 
 static_assert(FrameSlotCount >= 3U);
-static_assert(NativeClientUnitHashTypeStride == 0x400U);
-static_assert(NativeServerUnitHashTableOffsetFromClient == 0x1800U);
-static_assert(
-    Detail::NativeClientUnitHashTableOffsetForType(NativeMissileUnitType)
-    == 0xC00U);
 static_assert(std::is_trivially_copyable_v<NativeAutomapMissileSnapshot>);
 static_assert(std::is_standard_layout_v<NativeAutomapMissileSnapshot>);
 static_assert(sizeof(NativeAutomapMissileSnapshot) == 56U);
-
-template <typename Function>
-auto At(std::uintptr_t rva) noexcept -> Function {
-    // rva 0: the site was not found (game_sites.cpp); never a pointer into the image header.
-    return rva == 0 ? nullptr : reinterpret_cast<Function>(Base + rva);
-}
-
-[[nodiscard]] auto IsAlignedPointer(const void* value) noexcept -> bool {
-    const auto address = reinterpret_cast<std::uintptr_t>(value);
-    return address >= 0x10000U
-        && (address % alignof(void*)) == 0U;
-}
 
 [[nodiscard]] auto PerformanceCounterMicroseconds() noexcept
         -> std::uint64_t {
@@ -171,15 +156,10 @@ void ResetCounters() noexcept {
     AutomapPulses.store(0U, std::memory_order_relaxed);
     ClientTableScans.store(0U, std::memory_order_relaxed);
     ServerTableScans.store(0U, std::memory_order_relaxed);
-    BucketsVisited.store(0U, std::memory_order_relaxed);
-    ClientBucketsVisited.store(0U, std::memory_order_relaxed);
-    ServerBucketsVisited.store(0U, std::memory_order_relaxed);
     TraversalLimits.store(0U, std::memory_order_relaxed);
-    CyclesRejected.store(0U, std::memory_order_relaxed);
     UnitsObserved.store(0U, std::memory_order_relaxed);
     ClientUnitsObserved.store(0U, std::memory_order_relaxed);
     ServerUnitsObserved.store(0U, std::memory_order_relaxed);
-    UnitTypeRejected.store(0U, std::memory_order_relaxed);
     InvalidUnitIds.store(0U, std::memory_order_relaxed);
     InvalidClassIds.store(0U, std::memory_order_relaxed);
     PathRejected.store(0U, std::memory_order_relaxed);
@@ -304,8 +284,67 @@ void CountDuplicateIdentity(
     }
 }
 
-[[nodiscard]] auto ScanNativeMissileTable(
-        std::uintptr_t tableRva,
+auto CopyMissile(const D2RL::PluginContext*, const D2RL::Units::UnitInfo* unit, void* data) noexcept
+        -> D2RL::Units::Visit {
+    auto& walk = *static_cast<MissileWalk*>(data);
+    if (walk.units->size() >= MaximumNativeAutomapMissiles) {
+        walk.limitReached = true;
+        return D2RL::Units::Visit::Stop;
+    }
+    walk.units->push_back({ // reserved at load
+        .unitId = unit->identity.id,
+        .classId = unit->identity.classId,
+        .x = unit->x,
+        .y = unit->y,
+        .preciseX = unit->preciseX,
+        .preciseY = unit->preciseY,
+    });
+    return D2RL::Units::Visit::Continue;
+}
+
+// Copies every missile of the calling side: the client copy on the UI thread, the host copy on the
+// host game thread.
+[[nodiscard]] auto CopyMissiles(std::vector<MissileUnit>& units, NativeMissileTableSource source) noexcept
+        -> bool {
+    const auto host = source == NativeMissileTableSource::Server;
+    (host ? ServerTableScans : ClientTableScans).fetch_add(1U, std::memory_order_relaxed);
+    units.clear();
+    MissileWalk walk{.units = &units};
+    if (!UnitReads::ForEach(D2RL::Units::KindMissile, CopyMissile, &walk)) {
+        AccessFaults.fetch_add(1U, std::memory_order_relaxed);
+        return false;
+    }
+    if (walk.limitReached) {
+        TraversalLimits.fetch_add(1U, std::memory_order_relaxed);
+        return false;
+    }
+    UnitsObserved.fetch_add(units.size(), std::memory_order_relaxed);
+    (host ? ServerUnitsObserved : ClientUnitsObserved)
+        .fetch_add(units.size(), std::memory_order_relaxed);
+    return true;
+}
+
+void __cdecl OnHostFrame(const D2RL::PluginContext*, const D2RL::Threads::HostFrameEvent*, void*) noexcept {
+    if (!Active.load(std::memory_order_acquire)
+        || !CollectionEnabled.load(std::memory_order_acquire)) {
+        return;
+    }
+    const auto lastPass = LastPassTick.load(std::memory_order_acquire);
+    if (lastPass == 0U
+        || static_cast<std::uint64_t>(GetTickCount64())
+            > lastPass + NativeAutomapMissileLifetimeMilliseconds) {
+        return;
+    }
+    const auto epoch = Epoch.load(std::memory_order_acquire);
+    const auto complete = CopyMissiles(HostScratch, NativeMissileTableSource::Server);
+    AcquireSRWLockExclusive(&HostUnitsLock);
+    HostUnits.swap(HostScratch);
+    HostUnitsEpoch = complete ? epoch : 0U;
+    ReleaseSRWLockExclusive(&HostUnitsLock);
+}
+
+[[nodiscard]] auto AddMissiles(
+        const std::vector<MissileUnit>& units,
         NativeMissileTableSource source,
         const NativeAutomapMissilePlayerPass& pass,
         MissileFrameSlot& frame,
@@ -313,229 +352,75 @@ void CountDuplicateIdentity(
         std::size_t& sourcePublished,
         std::uint64_t scanEpoch,
         std::uint64_t sequence) noexcept -> bool {
-    const auto serverSource = source == NativeMissileTableSource::Server;
-    auto& tableScans = serverSource ? ServerTableScans : ClientTableScans;
-    auto& sourceBuckets = serverSource
-        ? ServerBucketsVisited
-        : ClientBucketsVisited;
-    auto& sourceObserved = serverSource
-        ? ServerUnitsObserved
-        : ClientUnitsObserved;
-    tableScans.fetch_add(1U, std::memory_order_relaxed);
-    std::size_t sourceUnits{};
-
-    auto** const buckets = reinterpret_cast<void**>(
-        Base + tableRva
-        + Detail::NativeClientUnitHashTableOffsetForType(
-            NativeMissileUnitType));
-    for (std::size_t bucketIndex = 0U;
-            bucketIndex < NativeClientUnitHashBucketCount;
-            ++bucketIndex) {
-        BucketsVisited.fetch_add(1U, std::memory_order_relaxed);
-        sourceBuckets.fetch_add(1U, std::memory_order_relaxed);
-        void* unit = buckets[bucketIndex];
-        void* fast = unit;
-        std::size_t bucketUnits{};
-
-        while (unit != nullptr) {
-            if (!IsAlignedPointer(unit)) {
-                AccessFaults.fetch_add(1U, std::memory_order_relaxed);
-                return false;
-            }
-            if (!Detail::MayVisitNativeMissileUnit(
-                    sourceUnits,
-                    bucketUnits)) {
-                TraversalLimits.fetch_add(1U, std::memory_order_relaxed);
-                return false;
-            }
-
-            auto* const unitBytes = static_cast<std::uint8_t*>(unit);
-            void* const next = *reinterpret_cast<void**>(
-                unitBytes + UnitHashNextOffset);
-            if (next != nullptr && !IsAlignedPointer(next)) {
-                AccessFaults.fetch_add(1U, std::memory_order_relaxed);
-                return false;
-            }
-            ++sourceUnits;
-            ++bucketUnits;
-            UnitsObserved.fetch_add(1U, std::memory_order_relaxed);
-            sourceObserved.fetch_add(1U, std::memory_order_relaxed);
-
-            // Floyd's algorithm detects every finite hash-chain cycle
-            // without allocating or retaining native pointers.
-            void* const slow = next;
-            if (fast != nullptr) {
-                if (!IsAlignedPointer(fast)) {
-                    AccessFaults.fetch_add(1U, std::memory_order_relaxed);
-                    return false;
-                }
-                fast = *reinterpret_cast<void**>(
-                    static_cast<std::uint8_t*>(fast) + UnitHashNextOffset);
-                if (fast != nullptr) {
-                    if (!IsAlignedPointer(fast)) {
-                        AccessFaults.fetch_add(1U, std::memory_order_relaxed);
-                        return false;
-                    }
-                    fast = *reinterpret_cast<void**>(
-                        static_cast<std::uint8_t*>(fast)
-                            + UnitHashNextOffset);
-                }
-            }
-            if (slow != nullptr && slow == fast) {
-                CyclesRejected.fetch_add(1U, std::memory_order_relaxed);
-                return false;
-            }
-
-            const auto unitType = *reinterpret_cast<const std::uint32_t*>(
-                unitBytes + UnitTypeOffset);
-            if (unitType != NativeMissileUnitType) {
-                UnitTypeRejected.fetch_add(1U, std::memory_order_relaxed);
-                return false;
-            }
-
-            const auto unitId = GetUnitId(unit);
-            const auto classId = ReadNativeUnitClassId(unit);
-            if (unitId == UINT32_MAX) {
-                InvalidUnitIds.fetch_add(1U, std::memory_order_relaxed);
-            } else if (classId < 0) {
-                InvalidClassIds.fetch_add(1U, std::memory_order_relaxed);
-            } else {
-                const auto existing = frame.identities.Find(unitId, classId);
-                if (existing == Detail::NativeMissileIdentityResult::DuplicateClient
-                    || existing
-                        == Detail::NativeMissileIdentityResult::DuplicateServer) {
-                    CountDuplicateIdentity(source, existing);
-                    unit = next;
-                    continue;
-                }
-                if (existing
-                        == Detail::NativeMissileIdentityResult::ClassConflict) {
-                    ClassConflictsRejected.fetch_add(
-                        1U,
-                        std::memory_order_relaxed);
-                    unit = next;
-                    continue;
-                }
-                if (existing != Detail::NativeMissileIdentityResult::Missing) {
-                    TraversalLimits.fetch_add(1U, std::memory_order_relaxed);
-                    return false;
-                }
-
-                void* const path = GetDynamicPath(unit);
-                if (!IsAlignedPointer(path)) {
-                    PathRejected.fetch_add(1U, std::memory_order_relaxed);
-                } else {
-                    const auto worldX = PathGetX(path);
-                    const auto worldY = PathGetY(path);
-                    constexpr auto MaximumPathCoordinate =
-                        static_cast<std::int32_t>(
-                            (std::numeric_limits<std::uint16_t>::max)());
-                    if (worldX < 0 || worldX > MaximumPathCoordinate
-                        || worldY < 0 || worldY > MaximumPathCoordinate) {
-                        PathRejected.fetch_add(1U, std::memory_order_relaxed);
-                    } else {
-                        const auto clientX = GetUnitClientX(unit);
-                        const auto clientY = GetUnitClientY(unit);
-                        const auto packedClientCoordinates =
-                            static_cast<std::uint64_t>(
-                                static_cast<std::uint32_t>(clientX))
-                            | (static_cast<std::uint64_t>(
-                                static_cast<std::uint32_t>(clientY))
-                                << 32U);
-                        NativePoint projected{};
-                        if (ProjectClientToAutomap(
-                                pass.automapContext,
-                                &projected,
-                                packedClientCoordinates) != &projected) {
-                            ProjectionRejected.fetch_add(
-                                1U,
-                                std::memory_order_relaxed);
-                        } else if (projected.x < pass.clipLeft
-                            || projected.y < pass.clipTop
-                            || static_cast<std::int64_t>(projected.x)
-                                >= static_cast<std::int64_t>(pass.clipLeft)
-                                    + pass.clipWidth
-                            || static_cast<std::int64_t>(projected.y)
-                                >= static_cast<std::int64_t>(pass.clipTop)
-                                    + pass.clipHeight) {
-                            NativeClipRejected.fetch_add(
-                                1U,
-                                std::memory_order_relaxed);
-                        } else if (published >= frame.snapshots.size()) {
-                            TraversalLimits.fetch_add(
-                                1U,
-                                std::memory_order_relaxed);
-                            return false;
-                        } else {
-                            const auto inserted = frame.identities.Insert(
-                                unitId,
-                                classId,
-                                serverSource);
-                            if (inserted
-                                    != Detail::NativeMissileIdentityResult::Inserted) {
-                                if (inserted
-                                        == Detail::NativeMissileIdentityResult::DuplicateClient
-                                    || inserted
-                                        == Detail::NativeMissileIdentityResult::DuplicateServer) {
-                                    CountDuplicateIdentity(source, inserted);
-                                    unit = next;
-                                    continue;
-                                }
-                                if (inserted
-                                        == Detail::NativeMissileIdentityResult::ClassConflict) {
-                                    ClassConflictsRejected.fetch_add(
-                                        1U,
-                                        std::memory_order_relaxed);
-                                    unit = next;
-                                    continue;
-                                }
-                                TraversalLimits.fetch_add(
-                                    1U,
-                                    std::memory_order_relaxed);
-                                return false;
-                            }
-                            frame.snapshots[published++] = {
-                                .unitId = unitId,
-                                .classId = classId,
-                                .x = projected.x,
-                                .y = projected.y,
-                                .worldSubtileX =
-                                    static_cast<std::uint16_t>(worldX),
-                                .worldSubtileY =
-                                    static_cast<std::uint16_t>(worldY),
-                                .playerSubtileX = pass.playerSubtileX,
-                                .playerSubtileY = pass.playerSubtileY,
-                                .nativeWidth = pass.nativeWidth,
-                                .nativeHeight = pass.nativeHeight,
-                                .observedTick = pass.observedTick,
-                                .epoch = scanEpoch,
-                                .sequence = sequence,
-                            };
-                            ++sourcePublished;
-                        }
-                    }
-                }
-            }
-            unit = next;
+    using enum Detail::NativeMissileIdentityResult;
+    constexpr std::uint32_t MaximumSubtile = (std::numeric_limits<std::uint16_t>::max)();
+    for (const auto& unit : units) {
+        const auto classId = static_cast<std::int32_t>(unit.classId);
+        if (unit.unitId == UINT32_MAX) {
+            InvalidUnitIds.fetch_add(1U, std::memory_order_relaxed);
+            continue;
         }
+        if (classId < 0) {
+            InvalidClassIds.fetch_add(1U, std::memory_order_relaxed);
+            continue;
+        }
+        const auto existing = frame.identities.Find(unit.unitId, classId);
+        if (existing == DuplicateClient || existing == DuplicateServer) {
+            CountDuplicateIdentity(source, existing);
+            continue;
+        }
+        if (existing == ClassConflict) {
+            ClassConflictsRejected.fetch_add(1U, std::memory_order_relaxed);
+            continue;
+        }
+        if (existing != Missing) {
+            TraversalLimits.fetch_add(1U, std::memory_order_relaxed);
+            return false;
+        }
+        if ((unit.x == 0U && unit.y == 0U) || unit.x > MaximumSubtile || unit.y > MaximumSubtile) {
+            PathRejected.fetch_add(1U, std::memory_order_relaxed);
+            continue;
+        }
+        const auto client = Detail::ClientFromPreciseSubtile(unit.preciseX, unit.preciseY);
+        NativePoint projected{};
+        if (!ProjectClientToAutomap(
+                *pass.automapFrame, client.x, client.y, projected.x, projected.y)) {
+            ProjectionRejected.fetch_add(1U, std::memory_order_relaxed);
+            continue;
+        }
+        if (projected.x < pass.clipLeft || projected.y < pass.clipTop
+            || static_cast<std::int64_t>(projected.x)
+                >= static_cast<std::int64_t>(pass.clipLeft) + pass.clipWidth
+            || static_cast<std::int64_t>(projected.y)
+                >= static_cast<std::int64_t>(pass.clipTop) + pass.clipHeight) {
+            NativeClipRejected.fetch_add(1U, std::memory_order_relaxed);
+            continue;
+        }
+        if (published >= frame.snapshots.size()
+            || frame.identities.Insert(
+                   unit.unitId, classId, source == NativeMissileTableSource::Server)
+                != Inserted) {
+            TraversalLimits.fetch_add(1U, std::memory_order_relaxed);
+            return false;
+        }
+        frame.snapshots[published++] = {
+            .unitId = unit.unitId,
+            .classId = classId,
+            .x = projected.x,
+            .y = projected.y,
+            .worldSubtileX = static_cast<std::uint16_t>(unit.x),
+            .worldSubtileY = static_cast<std::uint16_t>(unit.y),
+            .playerSubtileX = pass.playerSubtileX,
+            .playerSubtileY = pass.playerSubtileY,
+            .nativeWidth = pass.nativeWidth,
+            .nativeHeight = pass.nativeHeight,
+            .observedTick = pass.observedTick,
+            .epoch = scanEpoch,
+            .sequence = sequence,
+        };
+        ++sourcePublished;
     }
     return true;
-}
-
-[[nodiscard]] auto ValidateRuntime(
-        const D2RL::PluginContext* context) noexcept -> bool {
-    constexpr std::array<std::uint8_t, 41> clientUnitHashLookupExpected{
-        0x48, 0x63, 0xC2, 0x48, 0x8B, 0x04, 0xC1, 0x48,
-        0x85, 0xC0, 0x74, 0x1A, 0x44, 0x39, 0x40, 0x08,
-        0x75, 0x05, 0x44, 0x39, 0x08, 0x74, 0x11, 0x48,
-        0x8B, 0x88, 0x58, 0x01, 0x00, 0x00, 0x48, 0x8B,
-        0xC1, 0x48, 0x85, 0xC9, 0xEB, 0xE4, 0x33, 0xC0,
-        0xC3};
-    // Every game site the missile markers use (game_patterns.h, feature "missiles"), found by
-    // its own bytes at load (game_sites.cpp).
-    return GameSites::Ready(GameSites::Table::Feature_missiles)
-        && Detail::ValidateClientUnitHashLookup(
-            context, clientUnitHashLookupExpected, true);
 }
 
 } // namespace
@@ -552,21 +437,17 @@ auto InitializeNativeAutomapMissile(
         return false;
     }
     if (Active.load(std::memory_order_acquire)) return true;
-    if (!ValidateRuntime(context)) {
-        context->LogWarn(
-            "MapSense: native client/server missile-table signature or ABI mismatch; missile collection refused.");
+    try {
+        for (auto* const units : {&ClientUnits, &HostRead, &HostScratch, &HostUnits}) {
+            units->clear();
+            units->reserve(MaximumNativeAutomapMissiles);
+        }
+    } catch (...) {
+        context->LogWarn("MapSense: no memory for the missile copies; missile markers stay off.");
         return false;
     }
-
-    Base = reinterpret_cast<std::uint8_t*>(context->exeBase);
-    GetUnitId = At<GetUnitIdFn>(GetUnitIdRva);
-    GetDynamicPath = At<GetNativePointerFn>(GetDynamicPathRva);
-    GetUnitClientX = At<GetCoordinateFn>(GetUnitClientXRva);
-    GetUnitClientY = At<GetCoordinateFn>(GetUnitClientYRva);
-    PathGetX = At<GetCoordinateFn>(PathGetXRva);
-    PathGetY = At<GetCoordinateFn>(PathGetYRva);
-    ProjectClientToAutomap = At<ProjectClientToAutomapFn>(
-        ProjectClientToAutomapRva);
+    HostUnitsEpoch = 0U;
+    LastPassTick.store(0U, std::memory_order_relaxed);
 
     for (auto& slot : FrameSlots) {
         slot.identities.Reset();
@@ -589,13 +470,38 @@ auto InitializeNativeAutomapMissile(
         &performanceFrequency) != FALSE
         ? performanceFrequency.QuadPart
         : 0;
+    Context = context;
+    Threads = nullptr;
+    HostFrameHandle = D2RL::Threads::InvalidCallbackHandle;
     Active.store(true, std::memory_order_release);
+    const D2RL::ThreadService* threads{};
+    if (context->QueryService(&threads) == D2RL::ServiceQueryResult::Success
+        && D2RL::HasThreadServiceField(threads, D2RL::ThreadServiceUnregisterCallbackFieldEnd)
+        && threads->registerHostFrameCallback != nullptr
+        && threads->unregisterCallback != nullptr) {
+        D2RL::Threads::HostFrameCallbackRegistration registration{};
+        registration.structSize = D2RL::Threads::HostFrameCallbackRegistrationSize;
+        registration.everyFrames = 1U;
+        registration.callback = OnHostFrame;
+        if (threads->registerHostFrameCallback(context, &registration, &HostFrameHandle)
+            == D2RL::Threads::Result::Success) {
+            Threads = threads;
+        }
+    }
+    if (Threads == nullptr) {
+        context->LogWarn(
+            "MapSense: D2RLoader gave no host frame callback; missile markers show only the missiles this client draws.");
+    }
     return true;
 }
 
 void ShutdownNativeAutomapMissile() noexcept {
     CollectionEnabled.store(false, std::memory_order_release);
     Active.store(false, std::memory_order_release);
+    // Waits for a running host frame callback.
+    if (Threads != nullptr) (void)Threads->unregisterCallback(Context, HostFrameHandle);
+    Threads = nullptr;
+    HostFrameHandle = D2RL::Threads::InvalidCallbackHandle;
     InvalidatePublishedFrame();
 }
 
@@ -618,7 +524,7 @@ void ObserveNativeAutomapMissilePlayerPass(
         const NativeAutomapMissilePlayerPass& pass) noexcept {
     if (!Active.load(std::memory_order_acquire)
         || !CollectionEnabled.load(std::memory_order_acquire)
-        || Base == nullptr || pass.automapContext == nullptr
+        || pass.automapFrame == nullptr
         || pass.nativeWidth <= 0 || pass.nativeHeight <= 0
         || pass.clipWidth <= 0 || pass.clipHeight <= 0
         || pass.observedTick == 0U) {
@@ -626,6 +532,14 @@ void ObserveNativeAutomapMissilePlayerPass(
     }
 
     AutomapPulses.fetch_add(1U, std::memory_order_relaxed);
+    const auto previousPass = LastPassTick.exchange(pass.observedTick, std::memory_order_acq_rel);
+    if (previousPass == 0U || pass.observedTick < previousPass
+        || pass.observedTick - previousPass > NativeAutomapMissileLifetimeMilliseconds) {
+        // The host frames stopped copying while the map was not drawn.
+        AcquireSRWLockExclusive(&HostUnitsLock);
+        HostUnitsEpoch = 0U;
+        ReleaseSRWLockExclusive(&HostUnitsLock);
+    }
     const auto writeIndex = ClaimWriteSlot();
     if (writeIndex < 0) return;
     auto& frame = FrameSlots[static_cast<std::size_t>(writeIndex)];
@@ -641,28 +555,18 @@ void ObserveNativeAutomapMissilePlayerPass(
     frame.identities.Reset();
 
     if (!RuffnecKk::SehCall([&] {
-            complete = ScanNativeMissileTable(
-                ClientUnitHashTableRva,
-                NativeMissileTableSource::Client,
-                pass,
-                frame,
-                published,
-                clientPublished,
-                scanEpoch,
-                sequence);
-            if (complete) {
-                // The server table sits 0x1800 bytes after the client one (0x2A25110 in the
-                // reference image); the client table is found by its bytes.
-                complete = ScanNativeMissileTable(
-                    ClientUnitHashTableRva + NativeServerUnitHashTableOffsetFromClient,
-                    NativeMissileTableSource::Server,
-                    pass,
-                    frame,
-                    published,
-                    serverPublished,
-                    scanEpoch,
-                    sequence);
+            complete = CopyMissiles(ClientUnits, NativeMissileTableSource::Client)
+                && AddMissiles(ClientUnits, NativeMissileTableSource::Client, pass, frame,
+                    published, clientPublished, scanEpoch, sequence);
+            if (!complete) return;
+            HostRead.clear();
+            AcquireSRWLockShared(&HostUnitsLock);
+            if (HostUnitsEpoch == scanEpoch) {
+                HostRead.assign(HostUnits.begin(), HostUnits.end()); // reserved at load
             }
+            ReleaseSRWLockShared(&HostUnitsLock);
+            complete = AddMissiles(HostRead, NativeMissileTableSource::Server, pass, frame,
+                published, serverPublished, scanEpoch, sequence);
         })) {
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
         complete = false;
@@ -780,19 +684,12 @@ auto GetNativeAutomapMissileCounters() noexcept
         .automapPulses = AutomapPulses.load(std::memory_order_relaxed),
         .clientTableScans = ClientTableScans.load(std::memory_order_relaxed),
         .serverTableScans = ServerTableScans.load(std::memory_order_relaxed),
-        .bucketsVisited = BucketsVisited.load(std::memory_order_relaxed),
-        .clientBucketsVisited = ClientBucketsVisited.load(
-            std::memory_order_relaxed),
-        .serverBucketsVisited = ServerBucketsVisited.load(
-            std::memory_order_relaxed),
         .traversalLimits = TraversalLimits.load(std::memory_order_relaxed),
-        .cyclesRejected = CyclesRejected.load(std::memory_order_relaxed),
         .unitsObserved = UnitsObserved.load(std::memory_order_relaxed),
         .clientUnitsObserved = ClientUnitsObserved.load(
             std::memory_order_relaxed),
         .serverUnitsObserved = ServerUnitsObserved.load(
             std::memory_order_relaxed),
-        .unitTypeRejected = UnitTypeRejected.load(std::memory_order_relaxed),
         .invalidUnitIds = InvalidUnitIds.load(std::memory_order_relaxed),
         .invalidClassIds = InvalidClassIds.load(std::memory_order_relaxed),
         .pathRejected = PathRejected.load(std::memory_order_relaxed),

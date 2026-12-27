@@ -1,9 +1,6 @@
 #include "native_dropdown_art.hpp"
-#include "../game_sites.hpp"
 
 #include <D2RLPlugin/api.h>
-
-#include <windows.h>
 
 #include <algorithm>
 #include <array>
@@ -18,18 +15,8 @@
 namespace MapSeedSelector::NativeDropdownArt {
 namespace {
 
-const std::uintptr_t& FileSizeRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::FileSize);
-const std::uintptr_t& FileReadRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::FileRead);
-const std::uintptr_t& FileCloseRva = RuffnecKk::MapSense::GameSites::Rva(RuffnecKk::MapSense::GameSites::Table::FileClose);
-constexpr std::uint16_t FileOpenOrdinal = 160;
 constexpr std::size_t SpriteHeaderSize = 40;
 constexpr std::size_t MaximumArchiveFileBytes = 64U * 1024U * 1024U;
-
-using FileOpenFunction = void* (*)(const char*) noexcept;
-using FileSizeFunction = std::uint64_t (*)(void*) noexcept;
-using FileReadFunction = bool (*)(void*, void*, std::uint64_t,
-    std::uint64_t*) noexcept;
-using FileCloseFunction = void (*)(void*) noexcept;
 
 struct Frame {
     std::uint32_t width{};
@@ -66,51 +53,50 @@ void WriteUnsigned(std::vector<std::uint8_t>& bytes, std::size_t offset,
 
 auto ReadArchiveFile(const D2RL::PluginContext* context,
         const char* path, std::string& bytes, std::string& error) -> bool {
+    using D2RL::Resources::Result;
+    const D2RL::ResourceService* files{};
     if (context == nullptr
-            || !RuffnecKk::MapSense::GameSites::Ready(
-                RuffnecKk::MapSense::GameSites::Table::Feature_dropdown_art)) {
-        error = "the game's archive file functions did not match their validated signatures";
+            || context->QueryService(&files)
+                != D2RL::ServiceQueryResult::Success
+            || !D2RL::HasResourceServiceField(
+                files, D2RL::ResourceServiceCloseGameFileFieldEnd)
+            || files->openGameFile == nullptr
+            || files->getGameFileSize == nullptr
+            || files->readGameFile == nullptr
+            || files->closeGameFile == nullptr) {
+        error = "D2RLoader's ResourceService cannot read game files";
         return false;
     }
 
-    HMODULE core = GetModuleHandleW(L"D2RCore.dll");
-    if (core == nullptr) {
-        error = "D2RCore.dll is not loaded";
-        return false;
-    }
-    const auto open = reinterpret_cast<FileOpenFunction>(
-        GetProcAddress(core, MAKEINTRESOURCEA(FileOpenOrdinal)));
-    if (open == nullptr) {
-        error = "D2RCore archive-open export is unavailable";
+    D2RL::Resources::GameFileHandle file{
+        D2RL::Resources::InvalidGameFileHandle};
+    const auto opened = files->openGameFile(context, path, &file);
+    if (opened != Result::Success) {
+        error = std::string("could not open game file (result=")
+            + std::to_string(static_cast<unsigned>(opened)) + "): " + path;
         return false;
     }
 
-    void* const file = open(path);
-    if (file == nullptr) {
-        error = std::string("game archive file is missing: ") + path;
-        return false;
-    }
-
-    const auto base = context->exeBase;
-    const auto sizeFunction = reinterpret_cast<FileSizeFunction>(
-        base + FileSizeRva);
-    const auto readFunction = reinterpret_cast<FileReadFunction>(
-        base + FileReadRva);
-    const auto closeFunction = reinterpret_cast<FileCloseFunction>(
-        base + FileCloseRva);
-    const std::uint64_t size = sizeFunction(file);
-    bool success{};
-    if (size >= SpriteHeaderSize && size <= MaximumArchiveFileBytes
-            && size <= (std::numeric_limits<std::size_t>::max)()) {
-        bytes.resize(static_cast<std::size_t>(size));
-        std::uint64_t read{};
-        success = readFunction(file, bytes.data(), size, &read)
+    std::uint64_t size{};
+    bool success = files->getGameFileSize(context, file, &size)
+            == Result::Success
+        && size >= SpriteHeaderSize && size <= MaximumArchiveFileBytes;
+    if (success) {
+        try {
+            bytes.resize(static_cast<std::size_t>(size));
+        } catch (...) {
+            (void)files->closeGameFile(context, file);
+            throw;
+        }
+        std::uint32_t read{};
+        success = files->readGameFile(context, file, 0U, bytes.data(),
+                static_cast<std::uint32_t>(size), &read) == Result::Success
             && read == size;
     }
-    closeFunction(file);
+    (void)files->closeGameFile(context, file);
     if (!success) {
         bytes.clear();
-        error = std::string("could not read game archive file: ") + path;
+        error = std::string("could not read game file: ") + path;
     }
     return success;
 }
