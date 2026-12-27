@@ -705,17 +705,19 @@ public:
             return next;
         }
         result_ = Mutator->revertTransaction(Context, handle_);
+        stuck_ = result_ != Mutations::Result::Success;
         return nullptr;
     }
 
     // Whether a refused change may still be in the game.
-    bool Stuck() const noexcept { return result_ == Mutations::Result::RollbackFailed; }
+    bool Stuck() const noexcept { return stuck_ || result_ == Mutations::Result::RollbackFailed; }
 
 private:
     Mutations::TransactionHandle handle_{Mutations::InvalidTransactionHandle};
     Mutations::OperationHandle wrap_{Mutations::InvalidOperationHandle};
     Mutations::Result result_{};
     bool open_{};
+    bool stuck_{};
 };
 
 struct Fingerprint {
@@ -1072,6 +1074,7 @@ D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
                 CraftedSelections.load(std::memory_order_relaxed)));
         Context->LogInfo(message);
     }
+    NextPickAffix.store(nullptr, std::memory_order_release);
     CheckItemType = nullptr;
     GetItemContext = nullptr;
     GetDataTables = nullptr;

@@ -661,19 +661,19 @@
           "rva": "0x58AE00",
           "size": 5,
           "kind": "sdk-inline-hook",
-          "condition": "an affix_tiers weighting above 0"
+          "condition": "affix_tiers enabled with a weighting above 0"
         },
         {
           "rva": "0x58BD4B",
           "size": 8,
           "kind": "sdk-patch-bytes",
-          "condition": "an affix_tiers weighting above 0"
+          "condition": "affix_tiers enabled with a weighting above 0"
         },
         {
           "rva": "0x58BDCC",
           "size": 8,
           "kind": "sdk-patch-bytes",
-          "condition": "an affix_tiers weighting above 0"
+          "condition": "affix_tiers enabled with a weighting above 0"
         }
       ],
       "dynamicAllocations": []

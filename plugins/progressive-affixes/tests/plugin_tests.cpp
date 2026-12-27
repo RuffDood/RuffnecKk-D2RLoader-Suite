@@ -33,6 +33,7 @@ D2RL::ConsoleCommandCallback Command{};
 std::uint64_t RefusedRva{};
 int Transactions{}, Cancels{}, Reverts{}, FailedCommit{};
 bool OldLoader{}, NextFails{}, RevertFails{};
+Mutations::Result RevertError{Mutations::Result::RollbackFailed};
 D2RL::MutationService Mutation{};
 
 // The image holds jumps to the fakes. Checks of the game's bytes read GameBytes instead.
@@ -265,7 +266,7 @@ void FakeServices() {
     };
     Mutation.revertTransaction = [](const D2RL::PluginContext*, Mutations::TransactionHandle) noexcept {
         ++Reverts;
-        if (RevertFails) return Mutations::Result::RollbackFailed;
+        if (RevertFails) return RevertError;
         for (const auto& site : Staged) Sites.erase(site.first);
         Wrapped = 0;
         return Mutations::Result::Success;
@@ -526,6 +527,8 @@ int main() {
         "a wrap without a continuation is taken out");
     RevertFails = true;
     Check(!Start(always), "and stops the load when it cannot be");
+    RevertError = Mutations::Result::Unavailable;
+    Check(!Start(always), "whatever the reason that D2RLoader gives");
     NextFails = RevertFails = false;
     OldLoader = true;
     Check(!Start(defaults) && Log.find("Update to 1.4.2") != std::string::npos, "an older loader is refused");
@@ -538,6 +541,8 @@ int main() {
     D2RLoaderUnloadPlugin();
     Check(Run(0x58BC90, RareSite()).resumeRva == 0 && Run(0x442C78, magic).resumeRva == 0 && Stored(1, false) == 1,
         "unloaded, every choice is the game's");
+    NativePicks = 0;
+    Check(Wrapper(Unit, 1, 1, 1, 0, 0) == 0 && NativePicks == 0, "and the picker keeps no old address");
 
     std::printf("%d failure(s)\n", Failures);
     return Failures == 0 ? 0 : 1;
