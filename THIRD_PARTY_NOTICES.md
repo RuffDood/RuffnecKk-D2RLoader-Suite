@@ -129,13 +129,14 @@ at `third_party/notices/MINHOOK-LICENSE.txt` (SHA-256
 
 ## toml++ 3.4.0
 
-MapSense and Shared Waypoints use the header-only
+MapSense, Shared Waypoints and Bulk Skill Point Allocation use the header-only
 [toml++](https://github.com/marzer/tomlplusplus) library for configuration parsing:
 
 - tag: `v3.4.0`;
 - commit: `30172438cee64926dc41fdd9c11fb3ba5b2ba9de`;
 - license: MIT, copyright Mark Gillard;
-- public artifacts: `d2rl-ruffneckk-mapsense.dll` and `d2rl-ruffneckk-shared-waypoints.dll`.
+- public artifacts: `d2rl-ruffneckk-mapsense.dll`, `d2rl-ruffneckk-shared-waypoints.dll` and
+  `d2rl-ruffneckk-bulk-skill-point-allocation.dll`.
 
 The complete upstream license is retained at
 `third_party/notices/TOMLPLUSPLUS-LICENSE.txt` (SHA-256
@@ -159,7 +160,7 @@ Shared Waypoints uses the same vendored header to read mod metadata.
 The header also retains Google Abseil utility code under Apache License 2.0
 and Florian Loitsch's Grisu2 implementation under MIT. Complete license texts
 are retained beside the header as `LICENSE.MIT` and `LICENSE.APACHE-2.0`.
-Bulk Skill Point Allocation uses its own bounded parser and does not contain
+Bulk Skill Point Allocation reads its settings with toml++ and does not contain
 or link nlohmann/json.
 
 ## RuffnecKk MapSense provenance

@@ -1,5 +1,15 @@
 # Changelog
 
+## Bulk Skill Point Allocation 2.0.0 - Unreleased
+
+- Works on D2RLoader 1.4.2. Everything now goes through PluginSDK 0.6.0, without changes to the game's code.
+- The controls and `BulkSkillPointAllocation.toml` stay as they were in 1.5.0. A mod can still have its own settings file.
+- New: `enabled` under `[refund]` turns refunds off, so the plugin only spends points.
+- Removed: the optional Shift confirmation box and its translated text. `confirmShiftAllocation` in an old file is ignored.
+- In a TCP/IP game, refunds need 2.0.0 on the host and on the guest, and must be on for both.
+- Known: refunding a skill to 0 points also hides its bonus from items until you spend a point there or rejoin the game.
+- Requires D2RLoader 1.4.2 or later. Keep 1.5.0 on older versions.
+
 ## Remote Stash 3.0.0 - Unreleased
 
 - Works on D2RLoader 1.4.2. 2.4.0 cannot load there.

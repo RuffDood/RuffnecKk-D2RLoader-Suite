@@ -1,55 +1,67 @@
+// The page in I Hate TOMLs: its layout and how each key reads.
 #pragma once
+
+#include "settings.hpp"
+
 #include <RuffnecKk/live_settings.hpp>
-#include <array>
-#include <string>
-#include <sstream>
-#include "removal_settings.hpp"
-namespace RuffnecKk::BulkSkillPointAllocation::LivePage {
-inline std::string BindingText(Removal::Binding b) {
- std::string out;
- if(b.modifier==Removal::Modifier::Control) out="Ctrl+";
- else if(b.modifier==Removal::Modifier::Shift) out="Shift+";
- else if(b.modifier==Removal::Modifier::Alt) out="Alt+";
- switch(b.button){case Removal::Button::Right:return out+"RightClick";case Removal::Button::Middle:return out+"MiddleClick";case Removal::Button::Mouse4:return out+"Mouse4";case Removal::Button::Mouse5:return out+"Mouse5";}
- throw std::invalid_argument("Unknown refund control.");
+
+namespace RuffnecKk::BulkSkill::Page {
+
+inline auto Value(const Settings& settings, std::string_view key) -> std::optional<std::string> {
+    const auto flag = [](bool value) { return std::string(value ? "true" : "false"); };
+    if (key == "enabled") return flag(settings.enabled);
+    if (key == "skillPointsPerCtrlClick") return std::to_string(settings.pointsPerCtrlClick);
+    if (key == "diagnostics") return flag(settings.diagnostics);
+    if (key == "refund.enabled") return flag(settings.refundEnabled);
+    if (key == "refund.single_removal") return LiveSettings::Quote(BindingText(settings.single));
+    if (key == "refund.batch_removal") return LiveSettings::Quote(BindingText(settings.batch));
+    if (key == "refund.all_removal") return LiveSettings::Quote(BindingText(settings.all));
+    if (key == "refund.batch_points") return std::to_string(settings.batchPoints);
+    return std::nullopt;
 }
-inline bool Known(std::string_view key){
- return key=="enabled" || key=="skillPointsPerCtrlClick" || key=="confirmShiftAllocation" || key=="diagnostics" || key=="refund.single_removal" || key=="refund.batch_removal" || key=="refund.all_removal" || key=="refund.batch_points";
-}
-inline std::string Value(const Removal::Configuration& c,std::string_view key){
- using RuffnecKk::LiveSettings::Quote;
- if(key=="enabled") return std::string(c.allocation.enabled ? "true" : "false");
- if(key=="skillPointsPerCtrlClick") return std::to_string(c.allocation.skillPointsPerCtrlClick);
- if(key=="confirmShiftAllocation") return std::string(c.allocation.confirmShiftAllocation ? "true" : "false");
- if(key=="diagnostics") return std::string(c.allocation.diagnostics ? "true" : "false");
- if(key=="refund.single_removal") return Quote(BindingText(c.removal.single));
- if(key=="refund.batch_removal") return Quote(BindingText(c.removal.batch));
- if(key=="refund.all_removal") return Quote(BindingText(c.removal.all));
- if(key=="refund.batch_points") return std::to_string(c.removal.batchPoints);
- throw std::invalid_argument("Unknown setting.");
-}
-inline void Copy(Removal::Configuration& to, const Removal::Configuration& from, std::string_view key){
- if(key=="skillPointsPerCtrlClick") { to.allocation.skillPointsPerCtrlClick=from.allocation.skillPointsPerCtrlClick; return; }
- if(key=="confirmShiftAllocation") { to.allocation.confirmShiftAllocation=from.allocation.confirmShiftAllocation; return; }
- if(key=="diagnostics") { to.allocation.diagnostics=from.allocation.diagnostics; return; }
- if(key=="refund.single_removal") { to.removal.single=from.removal.single; return; }
- if(key=="refund.batch_removal") { to.removal.batch=from.removal.batch; return; }
- if(key=="refund.all_removal") { to.removal.all=from.removal.all; return; }
- if(key=="refund.batch_points") { to.removal.batchPoints=from.removal.batchPoints; return; }
- if(key!="enabled") throw std::invalid_argument("Unknown setting.");
-}
-inline std::string Schema(bool overridden=false){
- std::string out="title = \"Bulk Skill Point Allocation\"\n";
- out += "[[setting]]\ntype = \"text\"\nlabel = \"Changes save immediately. The master switch applies after restart.\"\n";
- (void)overridden;
- out += "[[setting]]\nkey = \"enabled\"\ntype = \"bool\"\nlabel = \"Enable at next start\"\nrestart = true\n";
- out += "[[setting]]\nkey = \"skillPointsPerCtrlClick\"\ntype = \"int\"\nlabel = \"Allocation batch size\"\nmin = 1\nmax = 1000\nstep = 1\n";
- out += "[[setting]]\nkey = \"confirmShiftAllocation\"\ntype = \"bool\"\nlabel = \"Confirm Shift allocation\"\n";
- out += "[[setting]]\nkey = \"diagnostics\"\ntype = \"bool\"\nlabel = \"Diagnostics\"\n";
- out += "[[setting]]\nkey = \"refund.single_removal\"\ntype = \"string\"\nlabel = \"Refund one point\"\n";
- out += "[[setting]]\nkey = \"refund.batch_removal\"\ntype = \"string\"\nlabel = \"Refund a batch\"\n";
- out += "[[setting]]\nkey = \"refund.all_removal\"\ntype = \"string\"\nlabel = \"Refund all removable points\"\n";
- out += "[[setting]]\nkey = \"refund.batch_points\"\ntype = \"int\"\nlabel = \"Refund batch size\"\nmin = 1\nmax = 1000\nstep = 1\n";
- return out;
-}
-}
+
+inline constexpr char Schema[] = R"(title = "Bulk Skill Point Allocation"
+[[setting]]
+key = "enabled"
+type = "bool"
+label = "Enable at next start"
+restart = true
+[[setting]]
+key = "skillPointsPerCtrlClick"
+type = "int"
+label = "Points per Ctrl + click"
+min = 1
+max = 1000
+step = 1
+[[setting]]
+key = "refund.enabled"
+type = "bool"
+label = "Refunds"
+hint = "In TCP/IP games it must be on for you and the host"
+[[setting]]
+key = "refund.single_removal"
+type = "string"
+label = "Refund one point"
+hint = "RightClick, MiddleClick, Mouse4 or Mouse5, with Ctrl+, Shift+ or Alt+ before it"
+[[setting]]
+key = "refund.batch_removal"
+type = "string"
+label = "Refund a batch"
+[[setting]]
+key = "refund.all_removal"
+type = "string"
+label = "Refund all"
+[[setting]]
+key = "refund.batch_points"
+type = "int"
+label = "Points per batch refund"
+min = 1
+max = 1000
+step = 1
+[[setting]]
+key = "diagnostics"
+type = "bool"
+label = "Diagnostics"
+)";
+
+}  // namespace RuffnecKk::BulkSkill::Page
