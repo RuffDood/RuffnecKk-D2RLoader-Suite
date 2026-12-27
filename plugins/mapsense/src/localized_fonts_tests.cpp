@@ -142,7 +142,7 @@ void CheckRealFonts(const LocalizedFontSources& sources) {
     }
 
     // Simulate graphics first, language later: adding private sets does not
-    // replace or mutate the shared client's font metrics/pointer.
+    // replace or mutate the default font's metrics/pointer.
     LocalizedFontRangeStorage lateStorage;
     auto* context = ImGui::CreateContext();
     auto& io = ImGui::GetIO();

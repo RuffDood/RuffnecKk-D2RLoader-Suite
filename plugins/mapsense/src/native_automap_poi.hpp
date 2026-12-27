@@ -730,7 +730,6 @@ struct NativeAutomapPoiSnapshot final {
 struct NativeAutomapPoiCounters final {
     std::uint64_t automapPulses{};
     std::uint64_t objectTableScans{};
-    std::uint64_t objectBucketsVisited{};
     std::uint64_t objectUnitsObserved{};
     std::uint64_t objectUnitsClassified{};
     std::uint64_t objectTraversalLimits{};

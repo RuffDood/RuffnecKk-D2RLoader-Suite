@@ -2,7 +2,7 @@
 #include "drop_markers.hpp"
 #include "drop_menu.hpp"
 #include "automap_sprite_package.hpp"
-#include "automap_sprite_projection.hpp"
+#include "automap_projection.hpp"
 #include "external_atlas_cache.hpp"
 #include "external_atlas_geometry.hpp"
 #include "external_label_provider.hpp"
@@ -1340,6 +1340,54 @@ void CheckRevealPersistenceContract() {
     CHECK(!state.HasAnyIntent());
 }
 
+void CheckClientDrlgSlot() {
+    using namespace RuffnecKk::MapSense;
+
+    int oldMap{};
+    int newMap{};
+    int townMap{};
+
+    // Recreate Game: the new map is recorded before GameLeft, and GameJoined follows at once.
+    ClientDrlgSlot slot;
+    slot.Record({.drlg = &oldMap, .dataContext = 1U});
+    slot.Record({.drlg = &newMap, .dataContext = 2U});
+    slot.Leave(5'000U);
+    CHECK(slot.Current().drlg == nullptr);
+    CHECK(slot.Join(5'000U + RecreateGameJoinLimitMilliseconds));
+    CHECK(slot.Current().drlg == &newMap);
+    CHECK(slot.Current().dataContext == 2U);
+
+    // Save and Exit: a later game never gets the map of the game that ended.
+    slot.Leave(10'000U);
+    CHECK(!slot.Join(10'000U + RecreateGameJoinLimitMilliseconds + 1U));
+    CHECK(slot.Current().drlg == nullptr);
+
+    // A normal first game: the map is recorded, then the game joins.
+    slot.Record({.drlg = &townMap, .dataContext = 3U});
+    CHECK(!slot.Join(15'000U));
+    CHECK(slot.Current().drlg == &townMap);
+
+    // A map recorded between the two events wins, and the one set aside is gone for good.
+    slot.Record({.drlg = &oldMap, .dataContext = 1U});
+    slot.Leave(20'000U);
+    slot.Record({.drlg = &townMap, .dataContext = 3U});
+    CHECK(!slot.Join(20'001U));
+    CHECK(slot.Current().drlg == &townMap);
+    CHECK(slot.Current().dataContext == 3U);
+
+    // Two leaves in a row, or a join with nothing recorded, bring nothing back.
+    slot.Leave(30'000U);
+    slot.Leave(30'000U);
+    CHECK(!slot.Join(30'000U));
+    CHECK(slot.Current().drlg == nullptr);
+
+    slot.Record({.drlg = &oldMap, .dataContext = 1U});
+    slot.Leave(40'000U);
+    slot.Clear();
+    CHECK(!slot.Join(40'000U));
+    CHECK(slot.Current().drlg == nullptr);
+}
+
 void CheckRevealReplayRequestPolicy() {
     using namespace RuffnecKk::MapSense;
 
@@ -1819,70 +1867,110 @@ void CheckExternalAtlasGeometryContract() {
     CHECK(error == ExternalAtlasGeometryParseError::IdentityMismatch);
 }
 
-void CheckAtlasProjectionContract() {
+// A fake OverlayService for ReadAutomapFrame.
+D2RL::Overlay::Result ViewResult = D2RL::Overlay::Result::Success;
+D2RL::Overlay::Result MapResult = D2RL::Overlay::Result::Success;
+D2RL::Overlay::Rect Picture{};
+D2RL::Overlay::Rect MapRectangle{};
+std::uint32_t MapShown = 1U;
+D2RL::OverlayService FakeOverlay{};
+
+void CheckAutomapFrame() {
+    using namespace RuffnecKk::MapSense;
+    using Result = D2RL::Overlay::Result;
+    FakeOverlay.serviceSize = sizeof(FakeOverlay);
+    FakeOverlay.serviceVersion = D2RL::OverlayService::AbiVersion;
+    FakeOverlay.getViewInfo = [](const D2RL::PluginContext*, D2RL::Overlay::ViewInfo* view) noexcept {
+        view->picture = Picture;
+        return ViewResult;
+    };
+    FakeOverlay.getAutomapInfo = [](const D2RL::PluginContext*, D2RL::Overlay::AutomapInfo* map) noexcept {
+        map->shown = MapShown;
+        map->rectangle = MapRectangle;
+        return MapResult;
+    };
+    FakeOverlay.worldToAutomap = [](const D2RL::PluginContext*, const D2RL::Overlay::WorldPosition*,
+            D2RL::Overlay::Point*, bool*) noexcept { return Result::Unavailable; };
+    D2RL::PluginApi api{};
+    api.apiSize = sizeof(api);
+    api.queryService = [](const D2RL::PluginContext*, D2RL::ServiceId, std::uint32_t,
+            const void** service) noexcept {
+        *service = &FakeOverlay;
+        return D2RL::ServiceQueryResult::Success;
+    };
+    D2RL::PluginContext context{};
+    context.contextSize = sizeof(context);
+    context.abiVersion = D2RL_PLUGIN_ABI_VERSION;
+    context.api = &api;
+
+    AutomapFrame frame{};
+    CHECK(!ReadAutomapFrame(frame)); // nothing bound yet
+    CHECK(frame.nativeWidth == 0);
+    CHECK(BindAutomapProjection(&context));
+
+    // The native size is the picture, not the window: 4:3 with bars at the left and right.
+    Picture = {.left = 160.0F, .top = 0.0F, .right = 1'120.0F, .bottom = 720.0F};
+    MapRectangle = {.left = 200.0F, .top = 10.0F, .right = 1'100.0F, .bottom = 700.0F};
+    CHECK(ReadAutomapFrame(frame));
+    CHECK(frame.nativeWidth == 960 && frame.nativeHeight == 720);
+    CHECK(frame.clipLeft == 40 && frame.clipTop == 10);
+    CHECK(frame.clipWidth == 900 && frame.clipHeight == 690);
+
+    // A map that is hidden or cannot be read keeps the size and has no clip.
+    for (const bool hidden : {true, false}) {
+        MapShown = hidden ? 0U : 1U;
+        MapResult = hidden ? Result::Success : Result::Unavailable;
+        CHECK(!ReadAutomapFrame(frame));
+        CHECK(frame.nativeWidth == 960 && frame.nativeHeight == 720);
+        CHECK(frame.clipWidth == 0 && frame.clipHeight == 0);
+    }
+    MapResult = Result::Success;
+    // Without a view there is no size either.
+    ViewResult = Result::Unavailable;
+    CHECK(!ReadAutomapFrame(frame));
+    CHECK(frame.nativeWidth == 0 && frame.nativeHeight == 0);
+    ViewResult = Result::Success;
+    Picture = {};
+    CHECK(!ReadAutomapFrame(frame));
+    CHECK(frame.nativeWidth == 0 && frame.nativeHeight == 0);
+}
+
+void CheckAutomapProjectionContract() {
+    CheckAutomapFrame();
     using namespace RuffnecKk::MapSense;
 
-    AtlasProjectionWitness witness;
-    CHECK(BuildAtlasProjectionWitness(
-        10'000,
-        20'000,
-        {500, 400},
-        {564, 432},
-        {436, 432},
-        {500, 464},
-        256,
-        witness));
-    CHECK(witness.valid);
-    AtlasProjectedPoint projected{};
-    CHECK(ProjectAtlasClientPoint(
-        witness,
-        10'256,
-        20'256,
-        projected));
-    CHECK(std::abs(projected.x - 500.0) < 0.001);
-    CHECK(std::abs(projected.y - 464.0) < 0.001);
-    CHECK(ProjectAtlasClientPoint(
-        witness,
-        10'160,
-        20'080,
-        projected));
-    CHECK(std::abs(projected.x - 520.0) < 0.001);
-    CHECK(std::abs(projected.y - 430.0) < 0.001);
+    // The probe's Blood Moor item: subtile (5225, 6146) is client (-14736, 90968).
+    const auto world = Detail::AutomapWorldFromClient(-14'736, 90'968);
+    CHECK(world.x == 5'225.0F);
+    CHECK(world.y == 6'146.0F);
+    // Half a client unit pair keeps its fraction.
+    const auto half = Detail::AutomapWorldFromClient(-14'720, 90'960);
+    CHECK(half.x == 5'225.0F);
+    CHECK(half.y == 6'145.0F);
 
-    AutomapSpriteProjectedQuad sprite{};
-    CHECK(ProjectAutomapSpriteQuad(witness, 100, 80, sprite));
-    // The test witness maps client X to (+0.25,+0.125) and client Y to
-    // (-0.25,+0.125) native pixels per client unit.
-    CHECK(std::abs(sprite.topRight.x - sprite.topLeft.x - 40.0) < 0.001);
-    CHECK(std::abs(sprite.topRight.y - sprite.topLeft.y - 20.0) < 0.001);
-    CHECK(std::abs(sprite.bottomLeft.x - sprite.topLeft.x + 80.0) < 0.001);
-    CHECK(std::abs(sprite.bottomLeft.y - sprite.topLeft.y - 40.0) < 0.001);
-
-    CHECK(!BuildAtlasProjectionWitness(
-        10'000,
-        20'000,
-        {500, 400},
-        {564, 432},
-        {436, 432},
-        {510, 464},
-        256,
-        witness));
-    CHECK(!witness.valid);
-    CHECK(!ProjectAtlasClientPoint(
-        witness,
-        10'000,
-        20'000,
-        projected));
-
-    CHECK(!BuildAtlasProjectionWitness(
-        10'000,
-        20'000,
-        {500, 400},
-        {564, 432},
-        {564, 432},
-        {628, 464},
-        256,
-        witness));
+    std::int32_t native{};
+    for (const auto pixel : {-1'279, -246, 0, 641, 1'601}) {
+        CHECK(Detail::AutomapNativeFromPixel(
+            static_cast<float>(pixel), 0.0F, 1'280.0F, 1'280, native));
+        CHECK(native == pixel);
+    }
+    // Legacy graphics: 800x600 inside a pillarboxed 1280x720 window. Every native column and
+    // row must come back from the cut client pixel the service returns. Pixel 0 holds the cut
+    // of both sides, so it is one off for some of them.
+    for (std::int32_t expected = -900; expected <= 1'100; ++expected) {
+        const auto x = std::trunc(expected * 1.2 + 160.0);
+        CHECK(Detail::AutomapNativeFromPixel(
+            static_cast<float>(x), 160.0F, 1'120.0F, 800, native));
+        CHECK(std::abs(native - expected) <= (x == 0.0 ? 1 : 0));
+        const auto y = std::trunc(expected * 1.2);
+        CHECK(Detail::AutomapNativeFromPixel(
+            static_cast<float>(y), 0.0F, 720.0F, 600, native));
+        CHECK(native == expected);
+    }
+    CHECK(!Detail::AutomapNativeFromPixel(5.0F, 0.0F, 0.0F, 1'280, native));
+    CHECK(!Detail::AutomapNativeFromPixel(5.0F, 0.0F, 1'280.0F, 0, native));
+    CHECK(!Detail::AutomapNativeFromPixel(
+        std::numeric_limits<float>::infinity(), 0.0F, 1'280.0F, 1'280, native));
 }
 
 void CheckNativeAutomapAtlasPolicy() {
@@ -2303,55 +2391,54 @@ void CheckStaticPoiRoomSelectionContract() {
 void CheckNativeUiPanelPolicy() {
     using namespace RuffnecKk::MapSense;
 
-    std::array<std::uint8_t, NativeUiStateCount> states{};
-    CHECK(NativeUiStateMask(states) == 0U);
-    CHECK(NativeUiBlockingPanelMask(states) == 0U);
-    CHECK(NativeUiUnknownStateMask(NativeUiStateMask(states)) == 0U);
+    using D2RL::Panels::StockPanel;
+    using D2RL::Panels::UiMode;
+    constexpr auto maskOf = [](StockPanel panel) noexcept {
+        return NativeUiStateMask(UiMode::Game, StockPanelBit(panel));
+    };
 
-    // World/HUD states coexist with MapSense.
-    for (const auto state : std::array<std::size_t, 11>{
-            0U,
-            NativeUiNewStatsButtonState,
-            NativeUiNewSkillsButtonState,
-            10U,
-            12U,
-            NativeUiQuestLogButtonState,
-            18U,
-            20U,
-            26U,
-            28U,
-            29U}) {
-        states.fill(0U);
-        states[state] = 1U;
-        CHECK(!IsKnownNativeUiPanelState(state));
-        CHECK(NativeUiBlockingPanelMask(states) == 0U);
-        CHECK(NativeUiUnknownStateMask(NativeUiStateMask(states)) == 0U);
+    // Menus and an unknown mode never count as gameplay.
+    CHECK(NativeUiStateMask(UiMode::Unknown, 0U) == 0U);
+    CHECK(NativeUiStateMask(UiMode::Menus, 0U) == 0U);
+    CHECK(NativeUiStateMask(UiMode::Game, 0U) == NativeUiGameStateMask);
+    CHECK(maskOf(StockPanel::Automap)
+        == (NativeUiGameStateMask | NativeUiAutomapStateMask));
+    CHECK(!IsNativeGameplayAutomapFrame(NativeUiStateMask(
+        UiMode::Menus, StockPanelBit(StockPanel::Automap))));
+
+    // Panels with a known side clip the map; all others only show up in the
+    // diagnostics, so a new panel never hides MapSense without proof.
+    for (std::uint32_t value = 1U; value <= 63U; ++value) {
+        const auto panel = static_cast<StockPanel>(value);
+        auto expected = NativeUiMapPanelCoverage::None;
+        switch (panel) {
+            case StockPanel::PlayerInventory:
+            case StockPanel::SkillTree:
+                expected = NativeUiMapPanelCoverage::Right;
+                break;
+            case StockPanel::CharacterSheet:
+            case StockPanel::QuestLog:
+            case StockPanel::Stash:
+                expected = NativeUiMapPanelCoverage::Left;
+                break;
+            default:
+                break;
+        }
+        CHECK(ClassifyNativeUiMapPanelCoverage(maskOf(panel)) == expected);
+        CHECK(((maskOf(panel) & NativeUiKnownPanelStateMask) != 0U)
+            == (expected != NativeUiMapPanelCoverage::None));
+        const auto mapped = expected != NativeUiMapPanelCoverage::None
+            || panel == StockPanel::Automap;
+        CHECK(NativeUiOtherStockPanels(StockPanelBit(panel))
+            == (mapped ? 0U : StockPanelBit(panel)));
     }
 
-    // Only panels proven for the current build are blocking. Quest is native
-    // interface state 0x0E and also has a live-widget visibility witness.
-    for (const auto state : std::array<std::size_t, 5>{
-            1U, 2U, 4U, 14U, NativeUiStashPanelState}) {
-        states.fill(0U);
-        states[state] = 1U;
-        CHECK(IsKnownNativeUiPanelState(state));
-        CHECK(NativeUiBlockingPanelMask(states)
-            == (std::uint32_t{1U} << state));
-        CHECK(NativeUiUnknownStateMask(NativeUiStateMask(states)) == 0U);
-    }
-
-    // A valid but unclassified state is diagnostic-only. This exhaustive
-    // check prevents a new HUD bit from silently becoming a full-screen panel.
-    for (std::size_t state = 0U; state < NativeUiStateCount; ++state) {
-        const auto stateMask = std::uint32_t{1U} << state;
-        if ((NativeUiKnownStateMask & stateMask) != 0U) continue;
-        states.fill(0U);
-        states[state] = 1U;
-        CHECK(!IsKnownNativeUiPanelState(state));
-        CHECK(NativeUiBlockingPanelMask(states) == 0U);
-        CHECK(NativeUiUnknownStateMask(NativeUiStateMask(states))
-            == stateMask);
-    }
+    // The stash and pd2rX's Compendium open with Player Inventory.
+    CHECK(ClassifyNativeUiMapPanelCoverage(NativeUiStateMask(UiMode::Game,
+        StockPanelBit(StockPanel::Stash)
+            | StockPanelBit(StockPanel::PlayerInventory)
+            | StockPanelBit(StockPanel::Automap)))
+        == NativeUiMapPanelCoverage::Full);
 
     // Native panels never hide the launcher or all map additions. Map pixels
     // are constrained later by the current UI state and side-panel geometry.
@@ -2403,10 +2490,10 @@ void CheckNativeUiPanelPolicy() {
         == NativeUiMapPanelCoverage::None);
     CHECK(ClassifyNativeUiMapPanelCoverage(
         (std::uint32_t{1U} << 0U)
-            | (std::uint32_t{1U} << NativeUiNewStatsButtonState)
-            | (std::uint32_t{1U} << NativeUiNewSkillsButtonState)
+            | (std::uint32_t{1U} << 6U)
+            | (std::uint32_t{1U} << 7U)
             | (std::uint32_t{1U} << 10U)
-            | (std::uint32_t{1U} << NativeUiQuestLogButtonState))
+            | (std::uint32_t{1U} << 17U))
         == NativeUiMapPanelCoverage::None);
     CHECK(ClassifyNativeUiMapPanelCoverage(
         (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 1U)
@@ -2451,45 +2538,16 @@ void CheckNativeUiPanelPolicy() {
         std::uint32_t{1U} << 9U)
         == NativeUiMapPanelCoverage::None);
 
-    constexpr auto questWorldMask =
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 10U)
-        | (std::uint32_t{1U} << 20U) | (std::uint32_t{1U} << 29U);
-    CHECK(ShouldRetainNativeAutomapProjectionForQuest(
-        questWorldMask,
-        true,
-        true,
-        1'000U,
-        1'050U));
+    constexpr auto questWorldMask = NativeUiGameStateMask
+        | NativeUiAutomapStateMask
+        | (std::uint32_t{1U} << NativeUiQuestPanelState);
+    CHECK(ShouldRetainNativeAutomapProjectionForQuest(questWorldMask));
     CHECK(!ShouldRetainNativeAutomapProjectionForQuest(
-        questWorldMask,
-        false,
-        true,
-        1'000U,
-        1'050U));
+        NativeUiGameStateMask | NativeUiAutomapStateMask));
     CHECK(!ShouldRetainNativeAutomapProjectionForQuest(
-        questWorldMask,
-        true,
-        false,
-        1'000U,
-        1'050U));
+        questWorldMask & ~NativeUiAutomapStateMask));
     CHECK(!ShouldRetainNativeAutomapProjectionForQuest(
-        questWorldMask & ~(std::uint32_t{1U} << 10U),
-        true,
-        true,
-        1'000U,
-        1'050U));
-    CHECK(!ShouldRetainNativeAutomapProjectionForQuest(
-        questWorldMask,
-        true,
-        true,
-        1'000U,
-        1'501U));
-    CHECK(ShouldRetainNativeAutomapProjectionForQuest(
-        questWorldMask | (std::uint32_t{1U} << 9U),
-        true,
-        true,
-        1'000U,
-        1'050U));
+        questWorldMask | (std::uint32_t{1U} << 1U)));
 
     NativeUiMapHorizontalClip panelClip{};
     CHECK(TryResolveNativeUiMapHorizontalClip(
@@ -6468,6 +6526,27 @@ void CheckDropItems() {
         }
     }
 
+    // The loaded tables' runes take the place of the TXT ones, in front, and give the same rows;
+    // the other rows stay.
+    if (again) {
+        auto loaded = *again;
+        ReplaceRunes(loaded, {MakeRuneRow("r01", "El Rune", 6U), MakeRuneRow("r30", "Ber Rune", 7U),
+                                 MakeRuneRow("bad!", "Bad Rune", 8U)});
+        CHECK(loaded.size() == rows.size());
+        for (std::size_t index = 0; index < loaded.size() && index < rows.size(); ++index) {
+            CHECK(DropRowId(loaded[index]) == DropRowId(rows[index]));
+            CHECK(loaded[index].kind == rows[index].kind);
+            CHECK(loaded[index].name == rows[index].name);
+            CHECK(loaded[index].nameKey == rows[index].nameKey);
+            CHECK(loaded[index].classId == rows[index].classId);
+            CHECK(loaded[index].kindText == rows[index].kindText);
+            CHECK(loaded[index].items.front().key == rows[index].items.front().key);
+        }
+        std::vector<DropRow> alone;
+        ReplaceRunes(alone, {MakeRuneRow("r01", "El Rune", 6U)});
+        CHECK(alone.size() == 1U);
+    }
+
     // PD2R shape: the disabled column, a PD2R-only unique on a base that only
     // PD2R has (an uber essence base), and tables without itemtypes or sets.
     const std::string pd2rUniques =
@@ -6851,14 +6930,6 @@ int main(int argc, char** argv) {
         return Failures == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
     }
 
-    static_assert(NativeUnitClassIdOffset == 0x04U);
-    static_assert(NativeUnitIdentityLayoutWitnessRva == 0x34B7B2U);
-    static_assert(NativeUnitIdentityLayoutWitness.size() == 20U);
-    std::array<std::uint32_t, 4> nativeUnitWords{};
-    nativeUnitWords[1] = 12'345U;
-    CHECK(ReadNativeUnitClassId(nativeUnitWords.data()) == 12'345);
-    CHECK(ReadNativeUnitClassId(nullptr) == -1);
-
     CHECK(UiLocalizationCatalogIsComplete());
     CHECK(DetectUiLanguageFromFingerprint("Defense: %d")
         == UiLanguage::English);
@@ -6916,12 +6987,13 @@ int main(int argc, char** argv) {
     CheckNavigationProjectionDiagnosticCacheContract();
     CheckMapSenseDataCatalogContract();
     CheckRevealPersistenceContract();
+    CheckClientDrlgSlot();
     CheckRevealReplayRequestPolicy();
     CheckProgressiveRevealGraphContract();
     CheckExternalAtlasTopologyContract();
     CheckExternalLabelProviderCoordinatorPolicy();
     CheckExternalAtlasGeometryContract();
-    CheckAtlasProjectionContract();
+    CheckAutomapProjectionContract();
     CheckNativeAutomapAtlasPolicy();
     CheckNativeStatCompatibilityPolicy();
     if (argc >= 3) CheckAutomapSpritePackageContract(argv[2]);
@@ -6956,6 +7028,18 @@ int main(int argc, char** argv) {
     static_assert(DeriveDrlgStartSeed(1U) == 1'791'398'751U);
     static_assert(DeriveDrlgStartSeed(1'337U) == 2'802'456'439U);
     static_assert(DeriveDrlgStartSeed(0x12345678U) == 62'524'658U);
+    // The rolls worked out from the game's seed initializer; every tomb can come out.
+    static_assert(DeriveCorrectTombLevelId(1U) == 67);
+    static_assert(DeriveCorrectTombLevelId(12'345U) == 72);
+    static_assert(DeriveCorrectTombLevelId(1'234'567'890U) == 70);
+    static_assert(DeriveCorrectTombLevelId(382'834'544U) == 70);
+    std::array<std::uint32_t, TalRashaTombCount> tombs{};
+    for (std::uint32_t seed = 1U; seed <= 7'000U; ++seed) {
+        const auto tomb = DeriveCorrectTombLevelId(seed) - FirstTalRashaTombLevelId;
+        CHECK(tomb >= 0 && tomb < static_cast<std::int32_t>(tombs.size()));
+        if (tomb >= 0 && tomb < static_cast<std::int32_t>(tombs.size())) ++tombs[tomb];
+    }
+    CHECK(std::ranges::all_of(tombs, [](std::uint32_t count) { return count > 700U; }));
     static_assert(MaximumAutomapPoiSnapshots
         == MaximumAutomapExitLabels
             + MaximumAutomapWaypointLabels
@@ -6988,26 +7072,19 @@ int main(int argc, char** argv) {
         20.0F,
         NativeShrineIconTopExtent,
         NativeAutomapLabelGap) == 34.0F);
-    static_assert(Detail::IsMonStatsLookupSafe(0U, 0U, 801, 802U));
-    static_assert(!Detail::IsMonStatsLookupSafe(4U, 4U, 1, 802U));
-    static_assert(!Detail::IsMonStatsLookupSafe(0U, 1U, 1, 802U));
-    static_assert(!Detail::IsMonStatsLookupSafe(0U, 0U, -1, 802U));
-    static_assert(!Detail::IsMonStatsLookupSafe(0U, 0U, 802, 802U));
-    static_assert(!Detail::IsMonStatsLookupSafe(
-        0U,
-        0U,
-        1,
-        Detail::MaximumMonStatsRecordCount + 1U));
+    // A whole subtile is an object's client position: 16 (x - y), 8 (x + y).
+    constexpr auto objectClient = Detail::ClientFromPreciseSubtile(5'012U << 16U, 4'988U << 16U);
+    static_assert(objectClient.x == 384 && objectClient.y == 80'000);
+    // Half a subtile on x moves the client point by (8, 4); x < y gives a negative client x.
+    constexpr auto halfClient = Detail::ClientFromPreciseSubtile(
+        (5'012U << 16U) + 0x8000U, 4'988U << 16U);
+    static_assert(halfClient.x == 392 && halfClient.y == 80'004);
+    static_assert(Detail::ClientFromPreciseSubtile(10U << 16U, 20U << 16U).x == -160);
+    static_assert(Detail::ClientFromPreciseSubtile(10U << 16U, (20U << 16U) + 0x800U).x == -161);
     static_assert(Detail::SquaredWorldSubtileDistance(0U, 0U, 3U, 4U)
         == 25U);
-    static_assert(NativeMissileUnitType == 3U);
-    static_assert(NativeClientUnitHashTypeStride == 0x400U);
-    static_assert(NativeServerUnitHashTableOffsetFromClient == 0x1800U);
     static_assert(NativeMissileIdentityTableCapacity
         == MaximumNativeAutomapMissiles * 2U);
-    static_assert(
-        Detail::NativeClientUnitHashTableOffsetForType(
-            NativeMissileUnitType) == 0xC00U);
     constexpr auto dualMissileIdentityContract = []() constexpr {
         Detail::NativeMissileIdentitySet<8U, 4U> identities{};
         if (identities.Size() != 0U) return false;
@@ -7071,16 +7148,6 @@ int main(int argc, char** argv) {
                 == Detail::NativeMissileIdentityResult::Invalid;
     }();
     static_assert(dualMissileIdentityContract);
-    static_assert(Detail::MayVisitNativeMissileUnit(0U, 0U));
-    static_assert(Detail::MayVisitNativeMissileUnit(
-        MaximumNativeAutomapMissiles - 1U,
-        MaximumNativeMissilesPerBucket - 1U));
-    static_assert(!Detail::MayVisitNativeMissileUnit(
-        MaximumNativeAutomapMissiles,
-        0U));
-    static_assert(!Detail::MayVisitNativeMissileUnit(
-        0U,
-        MaximumNativeMissilesPerBucket));
     static_assert(Detail::IsNativeAutomapMissileSnapshotFresh(
         100U,
         350U,
@@ -7125,27 +7192,36 @@ int main(int argc, char** argv) {
     static_assert(
         Detail::ClassifyMonsterRankFlags(0x00) == MonsterRank::Normal);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x02) == MonsterRank::SuperUnique);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterSuperUnique) == MonsterRank::SuperUnique);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x04) == MonsterRank::Champion);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterChampion) == MonsterRank::Champion);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x10) == MonsterRank::Minion);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterMinion) == MonsterRank::Minion);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x08) == MonsterRank::Unique);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterUnique) == MonsterRank::Unique);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x0C) == MonsterRank::Champion);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterChampion | D2RL::Units::MonsterUnique) == MonsterRank::Champion);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x0A) == MonsterRank::SuperUnique);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterSuperUnique | D2RL::Units::MonsterUnique) == MonsterRank::SuperUnique);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x0E) == MonsterRank::SuperUnique);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterSuperUnique | D2RL::Units::MonsterChampion | D2RL::Units::MonsterUnique) == MonsterRank::SuperUnique);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x14) == MonsterRank::Champion);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterChampion | D2RL::Units::MonsterMinion) == MonsterRank::Champion);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x18) == MonsterRank::Unique);
+        Detail::ClassifyMonsterRankFlags(
+            D2RL::Units::MonsterUnique | D2RL::Units::MonsterMinion) == MonsterRank::Unique);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x1E) == MonsterRank::SuperUnique);
+        Detail::ClassifyMonsterRankFlags(0x0F) == MonsterRank::SuperUnique);
     static_assert(
-        Detail::ClassifyMonsterRankFlags(0x01) == MonsterRank::Normal);
+        Detail::ClassifyMonsterRankFlags(0x10) == MonsterRank::Normal);
     static_assert(
         Detail::ClassifyMonsterRankFlags(0x20) == MonsterRank::Normal);
     static_assert(
@@ -7172,22 +7248,11 @@ int main(int argc, char** argv) {
         MonsterRank::Normal, -1, true));
     static_assert(!HasNamedBossDisplayIdentity(
         MonsterRank::Normal, -1, false));
-    static_assert(Detail::IsEnemyMarkerUnitEligible(0U));
-    static_assert(!Detail::IsEnemyMarkerUnitEligible(
-        Detail::UnitIsMercenaryFlag));
-    static_assert(!Detail::IsEnemyMarkerUnitEligible(
-        Detail::UnitIsAsyncFlag));
-    static_assert(!Detail::IsEnemyMarkerUnitEligible(
-        Detail::UnitIsMercenaryFlag | Detail::UnitIsAsyncFlag));
-    static_assert(Detail::IsEnemyMarkerClassEligible(
-        Detail::MonStatsKillableFlag));
-    static_assert(!Detail::IsEnemyMarkerClassEligible(0U));
-    static_assert(!Detail::IsEnemyMarkerClassEligible(
-        Detail::MonStatsKillableFlag | Detail::MonStatsNpcFlag));
-    static_assert(!Detail::IsEnemyMarkerClassEligible(
-        Detail::MonStatsKillableFlag | Detail::MonStatsInteractFlag));
-    static_assert(!Detail::IsEnemyMarkerClassEligible(
-        Detail::MonStatsKillableFlag | Detail::MonStatsInTownFlag));
+    static_assert(Detail::IsEnemyMarkerClassEligible({.killable = true}));
+    static_assert(!Detail::IsEnemyMarkerClassEligible({}));
+    static_assert(!Detail::IsEnemyMarkerClassEligible({.killable = true, .npc = true}));
+    static_assert(!Detail::IsEnemyMarkerClassEligible({.killable = true, .interact = true}));
+    static_assert(!Detail::IsEnemyMarkerClassEligible({.killable = true, .inTown = true}));
     static_assert(Detail::IsEnemyMarkerAlignmentEligible(
         Detail::EvilAlignment));
     static_assert(!Detail::IsEnemyMarkerAlignmentEligible(1));
@@ -8936,47 +9001,6 @@ thickness = 5
             std::numeric_limits<float>::infinity()));
     }));
 
-    static_assert(!ShouldForwardWin32MessageToImGui(WM_KEYDOWN, VK_TAB));
-    static_assert(!ShouldForwardWin32MessageToImGui(WM_KEYUP, VK_TAB));
-    static_assert(!ShouldForwardWin32MessageToImGui(WM_SYSKEYDOWN, VK_TAB));
-    static_assert(!ShouldForwardWin32MessageToImGui(WM_SYSKEYUP, VK_TAB));
-    static_assert(!ShouldForwardWin32MessageToImGui(WM_CHAR, L'\t'));
-    static_assert(!ShouldForwardWin32MessageToImGui(WM_SYSCHAR, L'\t'));
-    CHECK(!ShouldForwardWin32MessageToImGui(WM_KEYDOWN, VK_TAB));
-    CHECK(!ShouldForwardWin32MessageToImGui(WM_KEYUP, VK_TAB));
-    CHECK(!ShouldForwardWin32MessageToImGui(WM_SYSKEYDOWN, VK_TAB));
-    CHECK(!ShouldForwardWin32MessageToImGui(WM_SYSKEYUP, VK_TAB));
-    CHECK(!ShouldForwardWin32MessageToImGui(WM_CHAR, L'\t'));
-    CHECK(!ShouldForwardWin32MessageToImGui(WM_SYSCHAR, L'\t'));
-    CHECK(ShouldForwardWin32MessageToImGui(WM_KEYDOWN, VK_HOME));
-    CHECK(ShouldForwardWin32MessageToImGui(WM_CHAR, L'x'));
-    CHECK(ShouldForwardWin32MessageToImGui(WM_MOUSEMOVE, 0U));
-    constexpr auto RepeatedKeyState = static_cast<LPARAM>(
-        std::uint64_t{1} << 30U);
-    static_assert(IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYDOWN, VK_TAB, 0));
-    static_assert(IsInitialOwnedOverlayDismissalMessage(
-        WM_SYSKEYDOWN, VK_TAB, 0));
-    static_assert(IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYDOWN, VK_ESCAPE, 0));
-    static_assert(IsInitialOwnedOverlayDismissalMessage(
-        WM_SYSKEYDOWN, VK_ESCAPE, 0));
-    static_assert(!IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYDOWN, VK_TAB, RepeatedKeyState));
-    static_assert(!IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYDOWN, VK_ESCAPE, RepeatedKeyState));
-    static_assert(!IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYUP, VK_TAB, 0));
-    static_assert(!IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYDOWN, VK_HOME, 0));
-    CHECK(IsInitialOwnedOverlayDismissalMessage(WM_KEYDOWN, VK_TAB, 0));
-    CHECK(IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYDOWN, VK_ESCAPE, 0));
-    CHECK(!IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYDOWN, VK_TAB, RepeatedKeyState));
-    CHECK(!IsInitialOwnedOverlayDismissalMessage(
-        WM_KEYDOWN, VK_ESCAPE, RepeatedKeyState));
-    CHECK(!IsInitialOwnedOverlayDismissalMessage(WM_KEYUP, VK_TAB, 0));
     static_assert(!ShouldSubmitD3D12DrawData(0, 0));
     static_assert(!ShouldSubmitD3D12DrawData(1, 0));
     static_assert(!ShouldSubmitD3D12DrawData(0, 3));

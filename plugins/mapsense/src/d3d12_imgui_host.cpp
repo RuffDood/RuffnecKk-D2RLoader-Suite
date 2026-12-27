@@ -1,29 +1,31 @@
 #include "d3d12_imgui_host.hpp"
-#include "d3d12_gpu_diagnostics.hpp"
-#include "d3d12_renderer_discovery_policy.hpp"
 #include "automap_sprite_package.hpp"
 #include "ui_localization.hpp"
 #include "localized_fonts.hpp"
 
-// The D3D12 interception and ImGui submission path is an adapted derivative
-// of locbones/D2RHUD-2.4 at b9373f8508282948ceb3e2b56f892d9eba475744.
-// Credit: locbones.
+// MapSense's Dear ImGui host (Diablo #1527) on D2RLoader's
+// GraphicsService and InputService. The loader calls OnRender with an open
+// command list and OnDevice around resizes, and sends the mouse and text input.
+// This file installs no hook, creates no command queue and never touches the
+// window procedure.
+// The ImGui submission path is an adapted derivative of locbones/D2RHUD-2.4 at
+// b9373f8508282948ceb3e2b56f892d9eba475744. Credit: locbones.
 
-#include <MinHook.h>
-#include <commctrl.h>
+#include <D2RLPlugin/api.h>
+#include <D2RLPlugin/graphics.h>
+#include <D2RLPlugin/input.h>
+
 #include <d3d12.h>
-#include <dxgi1_4.h>
 #include <imgui.h>
 #include <imgui_impl_dx12.h>
-#include <imgui_impl_win32.h>
 #include <wincrypt.h>
 #include <wincodec.h>
-#include <windowsx.h>
 #include <wrl/client.h>
 
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <climits>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -31,104 +33,30 @@
 #include <fstream>
 #include <limits>
 #include <mutex>
-#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(
-    HWND window,
-    UINT message,
-    WPARAM wParam,
-    LPARAM lParam);
-
 namespace RuffnecKk::MapSense {
 namespace {
 using Microsoft::WRL::ComPtr;
+namespace Graphics = D2RL::Graphics;
+namespace Input = D2RL::Input;
 
-static_assert(
-    IMGUI_VERSION_NUM
-        == static_cast<int>(RuffnecKk::OverlayHost::ImGuiVersionNumber),
-    "MapSense and overlay clients must use the governed ImGui commit.");
-
-struct FrameContext {
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12Resource> renderTarget;
-    D3D12_CPU_DESCRIPTOR_HANDLE descriptor{};
-    std::uint64_t fenceValue{};
-};
-
-// Stage 2: the overlay records into a ring of command allocators that is two longer than the
-// swap chain, stepped once per submitted overlay frame. Dear ImGui's DX12 backend gets the same
-// frame count, so its per-frame vertex/index buffers rotate in lockstep with this ring. A slot is
-// reused only after its own fence completed; the present path never waits on the GPU. If the GPU
-// is that many overlay frames behind, the overlay is left out of that one frame and counted.
-struct OverlaySlot {
-    ComPtr<ID3D12CommandAllocator> allocator;
-    std::uint64_t fenceValue{};
-};
-constexpr UINT OverlayExtraSlots = 2U;
-
-using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain3*, UINT, UINT);
-using ResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(
-    IDXGISwapChain3*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
-using CreateSwapChainFn = HRESULT(STDMETHODCALLTYPE*)(
-    IDXGIFactory*, IUnknown*, DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**);
-using CreateSwapChainForHwndFn = HRESULT(STDMETHODCALLTYPE*)(
-    IDXGIFactory2*,
-    IUnknown*,
-    HWND,
-    const DXGI_SWAP_CHAIN_DESC1*,
-    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC*,
-    IDXGIOutput*,
-    IDXGISwapChain1**);
-using CreateSwapChainForCoreWindowFn = HRESULT(STDMETHODCALLTYPE*)(
-    IDXGIFactory2*,
-    IUnknown*,
-    IUnknown*,
-    const DXGI_SWAP_CHAIN_DESC1*,
-    IDXGIOutput*,
-    IDXGISwapChain1**);
-using CreateSwapChainForCompositionFn = HRESULT(STDMETHODCALLTYPE*)(
-    IDXGIFactory2*,
-    IUnknown*,
-    const DXGI_SWAP_CHAIN_DESC1*,
-    IDXGIOutput*,
-    IDXGISwapChain1**);
-using D3D12CreateDeviceFn = HRESULT(WINAPI*)(
-    IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
-
-constexpr std::size_t MethodCount = 150;
-constexpr std::size_t SwapChainMethodTableOffset = 132;
-constexpr std::size_t SwapChainPresentVtableSlot = 8;
-constexpr std::size_t SwapChainResizeBuffersVtableSlot = 13;
-constexpr std::size_t PresentMethod = 140;
-constexpr std::size_t ResizeBuffersMethod = 145;
-constexpr std::size_t FactoryMethodCount = 25;
-constexpr std::size_t CreateSwapChainMethod = 10;
-constexpr std::size_t CreateSwapChainForHwndMethod = 15;
-constexpr std::size_t CreateSwapChainForCoreWindowMethod = 16;
-constexpr std::size_t CreateSwapChainForCompositionMethod = 24;
-constexpr DWORD FenceWaitMilliseconds = 5'000;
-constexpr std::size_t MaximumExternalClients = 8;
-constexpr std::size_t MaximumSwapChainQueueBindings = 16;
-constexpr std::size_t MaximumRealSwapChainCandidates = 4;
-constexpr UINT MapSenseSrvDescriptorCount = 4U;
-constexpr UINT PrimeMhChestSrvDescriptorIndex = 1U;
-constexpr UINT PrimeMhSuperChestSrvDescriptorIndex = 2U;
-constexpr UINT AutomapSpriteSrvDescriptorIndex = 3U;
-
-static_assert(
-    PresentMethod == SwapChainMethodTableOffset + SwapChainPresentVtableSlot);
-static_assert(
-    ResizeBuffersMethod
-    == SwapChainMethodTableOffset + SwapChainResizeBuffersVtableSlot);
-
-[[nodiscard]] auto WaitForFenceValueLocked(
-    std::uint64_t value) noexcept -> bool;
-[[nodiscard]] auto SignalGpuFenceLocked(
-    std::uint64_t value, const char* operation) noexcept -> bool;
+constexpr UINT PrimeMhChestSrvDescriptorIndex = 0U;
+constexpr UINT PrimeMhSuperChestSrvDescriptorIndex = 1U;
+constexpr UINT AutomapSpriteSrvDescriptorIndex = 2U;
+constexpr UINT FirstFontSrvDescriptorIndex = 3U;
+// Each font atlas upload takes a fresh descriptor, because the GPU can still
+// read the previous one. A GpuIdle notice makes all of them free again once
+// half of them are used.
+constexpr UINT FontSrvDescriptorCount = 16U;
+constexpr UINT MapSenseSrvDescriptorCount =
+    FirstFontSrvDescriptorIndex + FontSrvDescriptorCount;
+// Dear ImGui reuses a vertex buffer after this many frames more than the swap
+// chain has back buffers.
+constexpr UINT OverlayExtraFrames = 2U;
 
 // Exact transparent PrimeMH artwork by Joffreybesos
 // (https://github.com/joffreybesos/PrimeMH). Keeping the original compressed
@@ -393,176 +321,87 @@ Ve86atNRZsILzHU6bf9SKizQj9JjOelwaZ6yASXXCfZSEmbq9EesY7jE1fw8K/Iwo1P8LEMy8H8BBfdu
 YII=
 )PRIMEPNG";
 
-std::array<void*, MethodCount> Methods{};
-std::array<void*, FactoryMethodCount> FactoryMethods{};
-PresentFn OriginalPresent{};
-ResizeBuffersFn OriginalResizeBuffers{};
-CreateSwapChainFn OriginalCreateSwapChain{};
-CreateSwapChainForHwndFn OriginalCreateSwapChainForHwnd{};
-CreateSwapChainForCoreWindowFn OriginalCreateSwapChainForCoreWindow{};
-CreateSwapChainForCompositionFn OriginalCreateSwapChainForComposition{};
-
-// A recursive mutex prevents an unexpected synchronous window message (for
-// example SetCapture/ReleaseCapture) from deadlocking the Present thread while
-// still serializing ImGui backend access with the D2R window subclass.
+// Every callback that touches ImGui holds this mutex: the render, input and
+// device callbacks of the loader, and MapSense's own worker threads. It is
+// recursive because drawPanel calls back into this API.
 std::recursive_mutex HostMutex;
 D3D12ImGuiHostCallbacks Callbacks{};
+const D2RL::GraphicsService* GraphicsApi{};
+const D2RL::InputService* InputApi{};
+
+enum class DeviceState : std::uint8_t { None, Ready, Resizing, WaitingForGpu };
+struct HostListeners {
+    Graphics::ListenerHandle device{};
+    Graphics::ListenerHandle render{};
+    Input::ListenerHandle input{};
+    Input::ListenerHandle forwarded{};
+    Input::ListenerHandle window{};
+} Listeners;
+
 bool Configured{};
-bool HooksInstalled{};
-bool FactoryHooksInstalled{};
-bool MinHookReady{};
-bool MinHookInitializedByHost{};
 bool RendererInitialized{};
+// Set after a failed build; the next device notice allows a new attempt.
+bool RendererFailed{};
 bool ImGuiContextCreated{};
-bool ImGuiWin32Initialized{};
-bool ImGuiDx12Initialized{};
-bool ContextCallbacksActive{};
-bool RendererResetPending{};
-bool RendererPoisoned{};
-HWND GameWindow{};
-IDXGISwapChain3* ActiveSwapChain{};
-DXGI_FORMAT BackBufferFormat{DXGI_FORMAT_R8G8B8A8_UNORM};
+DeviceState State{DeviceState::None};
+Graphics::DeviceInfo Device{};
+// The device description that the live DX12 backend was built for.
+Graphics::DeviceInfo Built{};
+// True while no command of ours can still be in flight: from a GpuIdle notice
+// until the next recorded frame.
+bool GpuProvenIdle{true};
+UINT NextFontDescriptor{};
+std::vector<void*> RetiredBackends;
 
-enum class RendererMethodTargetSource {
-    None,
-    CompositionProbe,
-    CapturedRealSwapChain,
-};
-
-struct SwapChainQueueBinding {
-    ComPtr<IUnknown> swapChainIdentity;
-    ComPtr<ID3D12CommandQueue> commandQueue;
-};
-
-// Process-lifetime storage avoids releasing D3D12 references during static
-// destruction after D2R has already unloaded D3D12Core. Explicit shutdown and
-// ResizeBuffers still release every live reference deterministically. Every
-// COM-owning container belongs here too: a namespace-scope vector would run its
-// element destructors from the CRT exit table after D3D12 teardown has begun.
+// Process-lifetime storage: the loader skips DeviceClosing when it cannot
+// prove that the GPU is done, and then these references must outlive the DLL's
+// static destructors.
 struct RendererStorage {
-    std::vector<SwapChainQueueBinding> swapChainQueueBindings;
-    ComPtr<ID3D12CommandQueue> commandQueue;
-    ComPtr<ID3D12GraphicsCommandList> commandList;
-    ComPtr<ID3D12DescriptorHeap> rtvHeap;
     ComPtr<ID3D12DescriptorHeap> srvHeap;
     ComPtr<ID3D12Resource> primeMhChestTexture;
     ComPtr<ID3D12Resource> primeMhSuperChestTexture;
-    std::vector<ComPtr<ID3D12Resource>> primeMhTextureUploads;
     ComPtr<ID3D12Resource> automapSpriteTexture;
-    ComPtr<ID3D12Resource> automapSpriteUpload;
-    ComPtr<ID3D12Fence> fence;
-    HANDLE fenceEvent{};
-    std::vector<FrameContext> frames;
-    std::vector<OverlaySlot> overlaySlots;
+    std::array<ComPtr<ID3D12Resource>, 3> textureUploads;
 };
-
 RendererStorage* const ProcessRendererStorage = new RendererStorage{};
-auto& SwapChainQueueBindings =
-    ProcessRendererStorage->swapChainQueueBindings;
-auto& CommandQueue = ProcessRendererStorage->commandQueue;
-auto& CommandList = ProcessRendererStorage->commandList;
-auto& RtvHeap = ProcessRendererStorage->rtvHeap;
 auto& SrvHeap = ProcessRendererStorage->srvHeap;
 auto& PrimeMhChestTexture = ProcessRendererStorage->primeMhChestTexture;
 auto& PrimeMhSuperChestTexture =
     ProcessRendererStorage->primeMhSuperChestTexture;
-auto& PrimeMhTextureUploads =
-    ProcessRendererStorage->primeMhTextureUploads;
-auto& AutomapSpriteTexture =
-    ProcessRendererStorage->automapSpriteTexture;
-auto& AutomapSpriteUpload =
-    ProcessRendererStorage->automapSpriteUpload;
-auto& Fence = ProcessRendererStorage->fence;
-auto& FenceEvent = ProcessRendererStorage->fenceEvent;
-auto& Frames = ProcessRendererStorage->frames;
-std::uint64_t NextFenceValue{1};
+auto& AutomapSpriteTexture = ProcessRendererStorage->automapSpriteTexture;
+auto& TextureUploads = ProcessRendererStorage->textureUploads;
 std::chrono::steady_clock::time_point LastFrameTime{};
 
-std::atomic<ID3D12CommandQueue*> CapturedQueue{};
-std::atomic<bool> UnboundSwapChainWarningLogged{};
-std::atomic<bool> DeviceRemovalWarningLogged{};
-std::atomic<bool> PresentDiscoveryWaitingLogged{};
-std::atomic<bool> CompositionProbeFailureLogged{};
-std::atomic<bool> RealSwapChainFallbackLogged{};
-std::atomic<bool> RealSwapChainReplacementLogged{};
-std::atomic<bool> RealSwapChainCandidateConflictLogged{};
-std::atomic<bool> RealSwapChainSelectedConflictLogged{};
-std::atomic<bool> RealSwapChainQueryFailureLogged{};
-std::atomic<bool> RealSwapChainInvalidPairLogged{};
-std::atomic<bool> ProbeRealMismatchLogged{};
-std::atomic<bool> WrappedQueueDeviceInfoLogged{};
-std::atomic<bool> TransientMinHookInstallFailureLogged{};
-std::atomic<bool> PermanentMinHookInstallFailureLogged{};
-std::atomic<bool> PermanentMinHookInstallFailure{};
 std::atomic<bool> MenuOpen{};
-// True while an ImGui text box (the Drop Markers search) owns the keyboard.
-// Published once per frame; the window subclass swallows key messages then.
-std::atomic<bool> TextInputActive{};
-// A pending warm request is consumed by the first Present that
-// passes the swap-chain checks; armed stays set so a ResizeBuffers reset rebuilds
-// the renderer on the next Present instead of on the next automap open.
+// A pending warm request is consumed by the next render callback; armed stays
+// set so a release at a resize rebuilds the renderer before the next automap.
 std::atomic<bool> WarmRequestPending{};
 std::atomic<bool> WarmInitArmed{};
 std::atomic<std::uint8_t> WarmRequestReason{};
-std::atomic<bool> AwaitingFirstBounds{};
-std::atomic<std::uint32_t> OwnedMouseButtons{};
-std::atomic<std::uint32_t> CanceledMouseButtons{};
 std::atomic<HWND> PublishedGameWindow{};
-std::atomic<HWND> InputSubclassWindow{};
-std::atomic<HWND> RequestedSubclassWindow{};
-std::atomic<bool> InputSubclassInstalled{};
-std::atomic<bool> InputInstallQueued{};
-std::atomic<bool> InputQueueWarningLogged{};
-std::atomic<std::uint32_t> ActiveHookCalls{};
-std::atomic<bool> ClientsAccepting{true};
-
-// BoundsVersion is a small seqlock. Present is the only writer; the window
-// subclass may read from another thread without observing a torn rectangle.
-std::atomic<std::uint64_t> BoundsVersion{};
-std::atomic<bool> BoundsVisible{};
-std::atomic<float> BoundsLeft{};
-std::atomic<float> BoundsTop{};
-std::atomic<float> BoundsRight{};
-std::atomic<float> BoundsBottom{};
-
-std::atomic<std::uint64_t> PresentCalls{};
-std::atomic<std::uint64_t> ExactQueueBindings{};
-std::atomic<std::uint64_t> RendererInitAttempts{};
-std::atomic<std::uint64_t> RendererInitFailures{};
-std::atomic<std::uint64_t> RenderedFrames{};
-std::atomic<std::uint64_t> OverlayFramesSkipped{};
-auto& OverlaySlots = ProcessRendererStorage->overlaySlots;
-std::uint64_t OverlaySlotCursor{};
-std::atomic<std::uint32_t> LastInitFailureStage{};
-std::atomic<bool> HooksInstalledPublished{};
-std::atomic<bool> RendererInitializedPublished{};
-std::atomic<bool> InputSubclassInstalledPublished{};
-std::atomic<bool> PrimeMhTexturesReadyPublished{};
-std::atomic<bool> AutomapSpriteAtlasReadyPublished{};
-std::atomic<bool> ConfiguredPublished{};
 std::atomic<D3D12ImGuiLogCallback> InfoLogger{};
 std::atomic<D3D12ImGuiLogCallback> WarningLogger{};
 
-struct RealSwapChainCandidate {
-    HWND window{};
-    ComPtr<IUnknown> swapChainIdentity;
-    Detail::RendererMethodPair methods{};
-    bool conflicted{};
-    bool replacesElectedSameWindow{};
-    std::uint64_t generation{};
-};
+// Input state, all under HostMutex. Coordinates are target pixels; the loader
+// reports the pointer in client pixels.
+D3D12ImGuiPanelBounds PanelBounds{};
+bool AwaitingFirstBounds{};
+std::uint32_t OwnedMouseButtons{};
+ImVec2 ClientToTarget{1.0F, 1.0F};
+bool ClearImGuiFocus{};
+Input::TextSessionHandle TextSession{Input::InvalidTextSessionHandle};
+bool TextSessionRefusalLogged{};
+bool CaretVisible{};
+ImVec2 Caret{};
+float CaretHeight{};
+std::array<bool, 6> ShortcutKeysDown{};
 
-std::array<RealSwapChainCandidate, MaximumRealSwapChainCandidates>
-    RealSwapChainCandidates{};
-constexpr std::size_t NoRealSwapChainCandidate = MaximumRealSwapChainCandidates;
-std::size_t SelectedRealSwapChainCandidate{NoRealSwapChainCandidate};
-std::uint64_t NextRealSwapChainCandidateGeneration{1U};
-Detail::RendererMethodPair QualifiedForegroundRealSwapChainMethods{};
-bool SelectedRealSwapChainMethodsConflicted{};
-Detail::RendererMethodPair InstalledRendererMethods{};
-RendererMethodTargetSource InstalledRendererMethodSource{
-    RendererMethodTargetSource::None};
+D3D12ImGuiHostStatus Status{};
+constexpr std::uint32_t MaximumLoggedDeviceNotices = 40U;
+std::uint32_t LoggedDeviceNotices{};
+bool FirstFrameLogged{};
 
+void LogWarning(const char* message) noexcept;
 void LogInfo(const char* message) noexcept;
 
 constexpr float MapSenseDefaultFontSize = 15.0F;
@@ -590,8 +429,6 @@ std::vector<std::uint8_t> MapSenseTraditionalChineseFontBytes;
 std::wstring MapSenseAutomapFontPath;
 std::wstring MapSenseAutomapSpritePath;
 std::vector<std::uint8_t> MapSenseAutomapFontBytes;
-void LogWarning(const char* message) noexcept;
-void LogInfo(const char* message) noexcept;
 struct MapSenseMenuFontEntry {
     float scale{};
     ImFont* font{};
@@ -682,9 +519,9 @@ D3D12ImGuiTextureView AutomapSpriteTextureView{};
     }
 }
 
-// Run before the Present hooks are installed. Renderer initialization may be
-// reached from HookPresent, so that path only consumes these immutable bytes
-// and never performs filesystem I/O.
+// Run before the render listener is registered. Renderer initialization runs in
+// the render callback, so that path only consumes these immutable bytes and
+// never performs filesystem I/O.
 void PreloadLocalizedMapSenseFonts() noexcept {
     static_cast<void>(LoadAutomapFontFile(
         MapSenseAutomapFontPath,
@@ -732,9 +569,9 @@ void PreloadLocalizedMapSenseFonts() noexcept {
         ranges);
 }
 
-// Preserve the historical shared fallback for external clients. MapSense
+// The context's default font. MapSense
 // builds a separate locale-prioritized set when D2R's language becomes ready;
-// it never replaces this context default or an external client's ImFont.
+// it never replaces this default.
 // No font is redistributed with the plugin.
 [[nodiscard]] auto AddLocalizedMapSenseFont(
         ImFontAtlas& atlas,
@@ -1066,7 +903,7 @@ private:
     return true;
 }
 
-[[nodiscard]] auto RecordPrimeMhTextureUpload(
+[[nodiscard]] auto RecordTextureUpload(
         ID3D12Device* device,
         ID3D12GraphicsCommandList* commandList,
         const DecodedRgbaImage& image,
@@ -1114,10 +951,6 @@ private:
             IID_PPV_ARGS(&texture)))) {
         return false;
     }
-    GpuDiagnostics::NameObject(texture.Get(),
-        descriptorIndex == PrimeMhChestSrvDescriptorIndex ? L"RuffnecKk MapSense chest texture"
-        : descriptorIndex == PrimeMhSuperChestSrvDescriptorIndex ? L"RuffnecKk MapSense special chest texture"
-        : L"RuffnecKk MapSense automap sprite texture");
 
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     UINT rowCount{};
@@ -1166,7 +999,6 @@ private:
         texture.Reset();
         return false;
     }
-    GpuDiagnostics::NameObject(upload.Get(), L"RuffnecKk MapSense texture upload buffer");
 
     void* mapped{};
     D3D12_RANGE noReadRange{0U, 0U};
@@ -1239,105 +1071,6 @@ private:
     };
     return true;
 }
-
-[[nodiscard]] auto InitializePrimeMhChestTexturesLocked(
-        ID3D12Device* device) noexcept -> bool {
-    PrimeMhChestTextureView = {};
-    PrimeMhSuperChestTextureView = {};
-    PrimeMhChestTexture.Reset();
-    PrimeMhSuperChestTexture.Reset();
-    PrimeMhTextureUploads.clear();
-    if (device == nullptr
-        || !CommandQueue
-        || !CommandList
-        || Frames.empty()
-        || !Frames[0].allocator
-        || !Fence
-        || !FenceEvent) {
-        return false;
-    }
-
-    DecodedRgbaImage chestImage;
-    DecodedRgbaImage superChestImage;
-    if (!DecodePrimeMhPng(PrimeMhChestPngBase64, chestImage)
-        || !DecodePrimeMhPng(
-            PrimeMhSuperChestPngBase64, superChestImage)
-        || chestImage.width != 58U
-        || chestImage.height != 50U
-        || superChestImage.width != 69U
-        || superChestImage.height != 110U) {
-        return false;
-    }
-
-    if (FAILED(Frames[0].allocator->Reset())
-        || FAILED(CommandList->Reset(Frames[0].allocator.Get(), nullptr))) {
-        return false;
-    }
-
-    ComPtr<ID3D12Resource> chestUpload;
-    ComPtr<ID3D12Resource> superChestUpload;
-    const bool recorded = RecordPrimeMhTextureUpload(
-            device,
-            CommandList.Get(),
-            chestImage,
-            PrimeMhChestSrvDescriptorIndex,
-            PrimeMhChestTexture,
-            chestUpload,
-            PrimeMhChestTextureView)
-        && RecordPrimeMhTextureUpload(
-            device,
-            CommandList.Get(),
-            superChestImage,
-            PrimeMhSuperChestSrvDescriptorIndex,
-            PrimeMhSuperChestTexture,
-            superChestUpload,
-            PrimeMhSuperChestTextureView);
-    if (!recorded) {
-        static_cast<void>(CommandList->Close());
-        PrimeMhChestTextureView = {};
-        PrimeMhSuperChestTextureView = {};
-        PrimeMhChestTexture.Reset();
-        PrimeMhSuperChestTexture.Reset();
-        return false;
-    }
-
-    try {
-        PrimeMhTextureUploads.push_back(std::move(chestUpload));
-        PrimeMhTextureUploads.push_back(std::move(superChestUpload));
-    } catch (...) {
-        static_cast<void>(CommandList->Close());
-        PrimeMhChestTextureView = {};
-        PrimeMhSuperChestTextureView = {};
-        PrimeMhChestTexture.Reset();
-        PrimeMhSuperChestTexture.Reset();
-        PrimeMhTextureUploads.clear();
-        return false;
-    }
-
-    if (FAILED(CommandList->Close())) {
-        PrimeMhChestTextureView = {};
-        PrimeMhSuperChestTextureView = {};
-        PrimeMhChestTexture.Reset();
-        PrimeMhSuperChestTexture.Reset();
-        PrimeMhTextureUploads.clear();
-        return false;
-    }
-    ID3D12CommandList* const commandLists[]{CommandList.Get()};
-    CommandQueue->ExecuteCommandLists(1U, commandLists);
-    const std::uint64_t fenceValue = NextFenceValue++;
-    GpuDiagnostics::RecordSubmission(fenceValue, "PrimeMH texture upload");
-    if (!SignalGpuFenceLocked(fenceValue, "PrimeMH upload signal")
-        || !WaitForFenceValueLocked(fenceValue)) {
-        // The resources and upload buffers stay owned until renderer reset so
-        // a late GPU completion can never dereference released upload memory.
-        PrimeMhChestTextureView = {};
-        PrimeMhSuperChestTextureView = {};
-        return false;
-    }
-    PrimeMhTextureUploads.clear();
-    return true;
-}
-
 [[nodiscard]] auto LoadAutomapSpriteImage(
         DecodedRgbaImage& image) noexcept -> bool {
     image = {};
@@ -1377,181 +1110,6 @@ private:
     }
 }
 
-[[nodiscard]] auto InitializeAutomapSpriteTextureLocked(
-        ID3D12Device* device) noexcept -> bool {
-    AutomapSpriteTextureView = {};
-    AutomapSpriteTexture.Reset();
-    AutomapSpriteUpload.Reset();
-    if (device == nullptr
-        || !CommandQueue
-        || !CommandList
-        || Frames.empty()
-        || !Frames[0].allocator
-        || !Fence
-        || !FenceEvent) {
-        return false;
-    }
-    DecodedRgbaImage image;
-    if (!LoadAutomapSpriteImage(image)
-        || image.width != AutomapSpriteIndexAtlasWidth
-        || image.height != AutomapSpriteRgbaAtlasHeight) {
-        return false;
-    }
-    if (FAILED(Frames[0].allocator->Reset())
-        || FAILED(CommandList->Reset(Frames[0].allocator.Get(), nullptr))) {
-        return false;
-    }
-    if (!RecordPrimeMhTextureUpload(
-            device,
-            CommandList.Get(),
-            image,
-            AutomapSpriteSrvDescriptorIndex,
-            AutomapSpriteTexture,
-            AutomapSpriteUpload,
-            AutomapSpriteTextureView)) {
-        static_cast<void>(CommandList->Close());
-        AutomapSpriteTextureView = {};
-        AutomapSpriteTexture.Reset();
-        AutomapSpriteUpload.Reset();
-        return false;
-    }
-    if (FAILED(CommandList->Close())) {
-        AutomapSpriteTextureView = {};
-        AutomapSpriteTexture.Reset();
-        AutomapSpriteUpload.Reset();
-        return false;
-    }
-    ID3D12CommandList* const commandLists[]{CommandList.Get()};
-    CommandQueue->ExecuteCommandLists(1U, commandLists);
-    const std::uint64_t fenceValue = NextFenceValue++;
-    GpuDiagnostics::RecordSubmission(fenceValue, "automap sprite upload");
-    if (!SignalGpuFenceLocked(fenceValue, "automap sprite upload signal")
-        || !WaitForFenceValueLocked(fenceValue)) {
-        // Retain both resources until reset if the GPU completion is late.
-        AutomapSpriteTextureView = {};
-        return false;
-    }
-    AutomapSpriteUpload.Reset();
-    return true;
-}
-
-struct ExternalClientEntry {
-    std::array<char, 64> owner{};
-    RuffnecKk::OverlayHost::ContextCallbackV2 contextCreated{};
-    RuffnecKk::OverlayHost::ContextCallbackV2 contextDestroying{};
-    RuffnecKk::OverlayHost::HostStoppedCallbackV2 hostStopped{};
-    RuffnecKk::OverlayHost::BeforeFrameCallbackV2 beforeFrame{};
-    RuffnecKk::OverlayHost::RenderCallbackV2 render{};
-    void* userData{};
-};
-
-std::mutex ExternalClientMutex;
-std::array<ExternalClientEntry, MaximumExternalClients> ExternalClients{};
-
-int SubclassIdentity{};
-
-class HookCallGuard final {
-public:
-    HookCallGuard() noexcept {
-        ActiveHookCalls.fetch_add(1U, std::memory_order_acq_rel);
-    }
-
-    ~HookCallGuard() {
-        ActiveHookCalls.fetch_sub(1U, std::memory_order_acq_rel);
-    }
-
-    HookCallGuard(const HookCallGuard&) = delete;
-    auto operator=(const HookCallGuard&) -> HookCallGuard& = delete;
-};
-
-constexpr std::uint32_t LeftButtonBit = 1U << 0U;
-constexpr std::uint32_t RightButtonBit = 1U << 1U;
-constexpr std::uint32_t MiddleButtonBit = 1U << 2U;
-constexpr std::uint32_t XButton1Bit = 1U << 3U;
-constexpr std::uint32_t XButton2Bit = 1U << 4U;
-
-void PublishPanelBounds(const D3D12ImGuiPanelBounds& bounds) noexcept {
-    BoundsVersion.fetch_add(1, std::memory_order_acq_rel);
-    BoundsVisible.store(bounds.visible, std::memory_order_relaxed);
-    BoundsLeft.store(bounds.left, std::memory_order_relaxed);
-    BoundsTop.store(bounds.top, std::memory_order_relaxed);
-    BoundsRight.store(bounds.right, std::memory_order_relaxed);
-    BoundsBottom.store(bounds.bottom, std::memory_order_relaxed);
-    BoundsVersion.fetch_add(1, std::memory_order_release);
-}
-
-auto CopyExternalClients() noexcept
-    -> std::array<ExternalClientEntry, MaximumExternalClients> {
-    std::scoped_lock lock(ExternalClientMutex);
-    return ExternalClients;
-}
-
-auto HasExternalFrameClient(
-    const std::array<ExternalClientEntry, MaximumExternalClients>& clients)
-        noexcept -> bool {
-    for (const auto& client : clients) {
-        if (client.render != nullptr || client.beforeFrame != nullptr)
-            return true;
-    }
-    return false;
-}
-
-auto MakeExternalFrameContextLocked() noexcept
-    -> RuffnecKk::OverlayHost::FrameContextV2 {
-    RECT clientRect{};
-    if (GameWindow != nullptr) GetClientRect(GameWindow, &clientRect);
-    return {
-        .structSize = RuffnecKk::OverlayHost::FrameContextV2Size,
-        .version = RuffnecKk::OverlayHost::ApiVersion2,
-        .imguiContext = ImGuiContextCreated
-            ? ImGui::GetCurrentContext()
-            : nullptr,
-        .window = GameWindow,
-        .displayWidth = static_cast<float>(clientRect.right - clientRect.left),
-        .displayHeight = static_cast<float>(clientRect.bottom - clientRect.top),
-    };
-}
-
-void NotifyContextCreatedLocked(
-    const std::array<ExternalClientEntry, MaximumExternalClients>& clients)
-        noexcept {
-    const auto frame = MakeExternalFrameContextLocked();
-    for (const auto& client : clients) {
-        if (client.contextCreated != nullptr)
-            client.contextCreated(&frame, client.userData);
-    }
-    ContextCallbacksActive = true;
-}
-
-void NotifyContextDestroyingLocked(
-    const std::array<ExternalClientEntry, MaximumExternalClients>& clients)
-        noexcept {
-    if (!ContextCallbacksActive || !ImGuiContextCreated) return;
-    ContextCallbacksActive = false;
-    const auto frame = MakeExternalFrameContextLocked();
-    for (const auto& client : clients) {
-        if (client.contextDestroying != nullptr)
-            client.contextDestroying(&frame, client.userData);
-    }
-}
-
-auto ReadPanelBounds() noexcept -> D3D12ImGuiPanelBounds {
-    D3D12ImGuiPanelBounds bounds{};
-    for (;;) {
-        const std::uint64_t before = BoundsVersion.load(
-            std::memory_order_acquire);
-        if ((before & 1U) != 0U) continue;
-        bounds.visible = BoundsVisible.load(std::memory_order_relaxed);
-        bounds.left = BoundsLeft.load(std::memory_order_relaxed);
-        bounds.top = BoundsTop.load(std::memory_order_relaxed);
-        bounds.right = BoundsRight.load(std::memory_order_relaxed);
-        bounds.bottom = BoundsBottom.load(std::memory_order_relaxed);
-        const std::uint64_t after = BoundsVersion.load(
-            std::memory_order_acquire);
-        if (before == after) return bounds;
-    }
-}
-
 void LogInfo(const char* message) noexcept {
     if (const auto logger = InfoLogger.load(std::memory_order_acquire))
         logger(message);
@@ -1562,517 +1120,343 @@ void LogWarning(const char* message) noexcept {
         logger(message);
 }
 
-auto SubclassId() noexcept -> UINT_PTR {
-    return reinterpret_cast<UINT_PTR>(&SubclassIdentity);
+auto FeedMouseButtonLocked(std::uint32_t button, bool down) noexcept -> void {
+    if (ImGuiContextCreated && button >= 1U && button <= 5U)
+        ImGui::GetIO().AddMouseButtonEvent(static_cast<int>(button) - 1, down);
 }
 
-auto MousePointFromMessage(
-    HWND window,
-    UINT message,
-    LPARAM lParam) noexcept -> POINT {
-    POINT point{};
-    if (message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) {
-        point.x = GET_X_LPARAM(lParam);
-        point.y = GET_Y_LPARAM(lParam);
-        ScreenToClient(window, &point);
-        return point;
+// The loader keeps the ownership of a consumed press until its release, so the
+// game never sees that release even when the menu closed in between.
+void CancelOwnedMouseButtonsLocked() noexcept {
+    for (std::uint32_t button = 1U; button <= 5U; ++button) {
+        if ((OwnedMouseButtons & (1U << button)) != 0U)
+            FeedMouseButtonLocked(button, false);
     }
-    if (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST) {
-        point.x = GET_X_LPARAM(lParam);
-        point.y = GET_Y_LPARAM(lParam);
-        return point;
+    OwnedMouseButtons = 0U;
+}
+
+void FeedModifiersLocked(std::uint32_t modifiers) noexcept {
+    const auto held = [modifiers](Input::ModifierState left,
+            Input::ModifierState right) noexcept {
+        return (modifiers & (static_cast<std::uint32_t>(left)
+            | static_cast<std::uint32_t>(right))) != 0U;
+    };
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, held(Input::ModifierState::LeftControl,
+        Input::ModifierState::RightControl));
+    io.AddKeyEvent(ImGuiMod_Shift, held(Input::ModifierState::LeftShift,
+        Input::ModifierState::RightShift));
+    io.AddKeyEvent(ImGuiMod_Alt, held(Input::ModifierState::LeftAlt,
+        Input::ModifierState::RightAlt));
+}
+
+auto PointInsidePanelLocked(ImVec2 point) noexcept -> bool {
+    if (!RendererInitialized || State != DeviceState::Ready
+        || !MenuOpen.load(std::memory_order_acquire)) return false;
+    if (AwaitingFirstBounds) return true;
+    return PanelBounds.visible
+        && point.x >= PanelBounds.left && point.x < PanelBounds.right
+        && point.y >= PanelBounds.top && point.y < PanelBounds.bottom;
+}
+
+auto __cdecl OnInput(const D2RL::PluginContext*, Input::InputEvent* event,
+        void*) noexcept -> Input::InputEventResult {
+    using Kind = Input::InputEventKind;
+    constexpr auto Native = Input::InputEventResult::Native;
+    if (event == nullptr || event->structSize < Input::InputEventSize)
+        return Native;
+    std::scoped_lock lock(HostMutex);
+    if (!Configured) return Native;
+
+    if (event->device == Input::InputDevice::Keyboard) {
+        // Tab toggles the native automap and Escape opens the pause menu.
+        // MapSense drops its own automap pixels first and never keeps the key.
+        if (event->kind == Kind::Down
+            && (event->code == VK_TAB || event->code == VK_ESCAPE)
+            && Callbacks.ownedOverlayDismissal != nullptr) {
+            Callbacks.ownedOverlayDismissal(Callbacks.userData);
+        }
+        return Native;
     }
-    if (GetCursorPos(&point)) ScreenToClient(window, &point);
-    return point;
-}
+    if (event->kind == Kind::Cancel) {
+        CancelOwnedMouseButtonsLocked();
+        return Native;
+    }
 
-auto PointInsidePublishedPanel(POINT point) noexcept -> bool {
-    if (!MenuOpen.load(std::memory_order_acquire)) return false;
-    if (AwaitingFirstBounds.load(std::memory_order_acquire)) return true;
-    const auto bounds = ReadPanelBounds();
-    return bounds.visible
-        && static_cast<float>(point.x) >= bounds.left
-        && static_cast<float>(point.x) < bounds.right
-        && static_cast<float>(point.y) >= bounds.top
-        && static_cast<float>(point.y) < bounds.bottom;
-}
+    const bool open = MenuOpen.load(std::memory_order_acquire)
+        && RendererInitialized;
+    if (!open && OwnedMouseButtons == 0U) return Native;
+    const ImVec2 point{
+        static_cast<float>(event->pointerX) * ClientToTarget.x,
+        static_cast<float>(event->pointerY) * ClientToTarget.y};
+    if (ImGuiContextCreated) ImGui::GetIO().AddMousePosEvent(point.x, point.y);
+    const bool owned = OwnedMouseButtons != 0U
+        || PointInsidePanelLocked(point);
+    const auto result = owned ? Input::InputEventResult::Consume : Native;
 
-auto ButtonBitFromMessage(UINT message, WPARAM wParam) noexcept
-    -> std::uint32_t {
-    switch (message) {
-    case WM_LBUTTONDOWN:
-    case WM_LBUTTONDBLCLK:
-    case WM_LBUTTONUP:
-        return LeftButtonBit;
-    case WM_RBUTTONDOWN:
-    case WM_RBUTTONDBLCLK:
-    case WM_RBUTTONUP:
-        return RightButtonBit;
-    case WM_MBUTTONDOWN:
-    case WM_MBUTTONDBLCLK:
-    case WM_MBUTTONUP:
-        return MiddleButtonBit;
-    case WM_XBUTTONDOWN:
-    case WM_XBUTTONDBLCLK:
-    case WM_XBUTTONUP:
-        return GET_XBUTTON_WPARAM(wParam) == XBUTTON1
-            ? XButton1Bit
-            : XButton2Bit;
+    switch (event->kind) {
+    case Kind::Down:
+        if (!owned && TextSession != Input::InvalidTextSessionHandle) {
+            // A click in the world leaves the text box, so the game gets its
+            // keys back.
+            ClearImGuiFocus = true;
+        }
+        if (!owned || event->code < 1U || event->code > 5U) return Native;
+        OwnedMouseButtons |= 1U << event->code;
+        FeedModifiersLocked(event->modifiers);
+        FeedMouseButtonLocked(event->code, true);
+        ++Status.menuClicks;
+        return result;
+    case Kind::Up:
+        if (event->code > 5U
+            || (OwnedMouseButtons & (1U << event->code)) == 0U) return Native;
+        OwnedMouseButtons &= ~(1U << event->code);
+        FeedMouseButtonLocked(event->code, false);
+        return Input::InputEventResult::Consume;
+    case Kind::Wheel:
+        if (!owned) return Native;
+        ImGui::GetIO().AddMouseWheelEvent(
+            0.0F, static_cast<float>(event->wheelSteps));
+        ++Status.menuWheels;
+        return result;
+    case Kind::Move:
+        return result;
     default:
-        return 0U;
+        return Native;
     }
 }
 
-auto IsButtonDownMessage(UINT message) noexcept -> bool {
-    switch (message) {
-    case WM_LBUTTONDOWN:
-    case WM_LBUTTONDBLCLK:
-    case WM_RBUTTONDOWN:
-    case WM_RBUTTONDBLCLK:
-    case WM_MBUTTONDOWN:
-    case WM_MBUTTONDBLCLK:
-    case WM_XBUTTONDOWN:
-    case WM_XBUTTONDBLCLK:
-        return true;
-    default:
+// Runs after every other listener of the same stage, so it counts exactly the
+// presses that MapSense let through to the game. `mapsense status` prints them.
+auto __cdecl OnForwardedInput(const D2RL::PluginContext*,
+        Input::InputEvent* event, void*) noexcept -> Input::InputEventResult {
+    if (event != nullptr && event->structSize >= Input::InputEventSize) {
+        std::scoped_lock lock(HostMutex);
+        if (event->kind == Input::InputEventKind::Wheel) {
+            ++Status.gameWheels;
+        } else if (event->kind == Input::InputEventKind::Down) {
+            if (event->device == Input::InputDevice::Mouse) ++Status.gameClicks;
+            else if (event->code == VK_TAB) ++Status.gameTabs;
+            else if (event->code == VK_ESCAPE) ++Status.gameEscapes;
+            else ++Status.gameKeys;
+        }
+    }
+    return Input::InputEventResult::Native;
+}
+
+void __cdecl OnWindow(const D2RL::PluginContext*,
+        const Input::WindowEvent* event, void*) noexcept {
+    if (event == nullptr || event->structSize < Input::WindowEventSize) return;
+    const auto changed = [event](Input::WindowChange change) noexcept {
+        return (event->changes & static_cast<std::uint32_t>(change)) != 0U;
+    };
+    std::scoped_lock lock(HostMutex);
+    if (changed(Input::WindowChange::FocusLost)
+        || changed(Input::WindowChange::Minimized)) {
+        ++Status.focusLosses;
+        CancelOwnedMouseButtonsLocked();
+        ClearImGuiFocus = true;
+        if (ImGuiContextCreated) ImGui::GetIO().AddFocusEvent(false);
+    } else if (changed(Input::WindowChange::FocusGained)
+        && ImGuiContextCreated) {
+        ImGui::GetIO().AddFocusEvent(true);
+    }
+}
+
+[[nodiscard]] constexpr auto EditKeyToImGui(std::uint32_t key) noexcept
+        -> ImGuiKey {
+    switch (key) {
+    case VK_BACK: return ImGuiKey_Backspace;
+    case VK_DELETE: return ImGuiKey_Delete;
+    case VK_LEFT: return ImGuiKey_LeftArrow;
+    case VK_RIGHT: return ImGuiKey_RightArrow;
+    case VK_UP: return ImGuiKey_UpArrow;
+    case VK_DOWN: return ImGuiKey_DownArrow;
+    case VK_HOME: return ImGuiKey_Home;
+    case VK_END: return ImGuiKey_End;
+    case VK_RETURN: return ImGuiKey_Enter;
+    case VK_ESCAPE: return ImGuiKey_Escape;
+    default: return ImGuiKey_None;
+    }
+}
+
+void __cdecl OnText(const D2RL::PluginContext*, const Input::TextEvent* event,
+        void*) noexcept {
+    if (event == nullptr || event->structSize < Input::TextEventSize) return;
+    std::scoped_lock lock(HostMutex);
+    if (event->kind == Input::TextEventKind::Ended) {
+        TextSession = Input::InvalidTextSessionHandle;
+        ClearImGuiFocus = true;
+        return;
+    }
+    if (!ImGuiContextCreated) return;
+    auto& io = ImGui::GetIO();
+    if (event->kind == Input::TextEventKind::Character) {
+        if (event->codePoint < 0x20U || event->codePoint == 0x7FU) return;
+        io.AddInputCharacter(event->codePoint);
+        ++Status.menuCharacters;
+    } else if (event->kind == Input::TextEventKind::EditKey) {
+        if (event->virtualKey == VK_TAB) {
+            // D2RLoader keeps every key from the game while a session is open.
+            // Leaving the box ends it, so the next Tab opens the automap.
+            ClearImGuiFocus = true;
+            return;
+        }
+        const auto key = EditKeyToImGui(event->virtualKey);
+        if (key == ImGuiKey_None) return;
+        FeedModifiersLocked(event->modifiers);
+        io.AddKeyEvent(key, true);
+        io.AddKeyEvent(key, false);
+        ++Status.menuEditKeys;
+    }
+}
+
+// A text session sends characters and edit keys, but no modifier release and
+// not Ctrl+A, C, V, X, Y or Z. Those come from the key state once per frame.
+void FeedTextShortcutsLocked() noexcept {
+    constexpr std::array<std::pair<std::uint32_t, ImGuiKey>, 6> Keys{{
+        {'A', ImGuiKey_A}, {'C', ImGuiKey_C}, {'V', ImGuiKey_V},
+        {'X', ImGuiKey_X}, {'Y', ImGuiKey_Y}, {'Z', ImGuiKey_Z}}};
+    Input::InputState state{};
+    state.structSize = Input::InputStateSize;
+    const bool known = MenuOpen.load(std::memory_order_acquire)
+        && InputApi->getInputState(Callbacks.context, &state)
+            == Input::Result::Success;
+    const auto held = [&](std::uint32_t any, std::uint32_t left,
+            std::uint32_t right) {
+        return known && (Input::IsKeyHeld(state, any)
+            || Input::IsKeyHeld(state, left)
+            || Input::IsKeyHeld(state, right));
+    };
+    const bool controlHeld = held(VK_CONTROL, VK_LCONTROL, VK_RCONTROL);
+    const bool altHeld = held(VK_MENU, VK_LMENU, VK_RMENU);
+    auto& io = ImGui::GetIO();
+    io.AddKeyEvent(ImGuiMod_Ctrl, controlHeld);
+    io.AddKeyEvent(ImGuiMod_Shift, held(VK_SHIFT, VK_LSHIFT, VK_RSHIFT));
+    io.AddKeyEvent(ImGuiMod_Alt, altHeld);
+    // AltGr reports Ctrl and Alt together and types a character.
+    const bool control = controlHeld && !altHeld
+        && TextSession != Input::InvalidTextSessionHandle;
+    for (std::size_t index = 0U; index < Keys.size(); ++index) {
+        const bool down = control && Input::IsKeyHeld(state, Keys[index].first);
+        if (down == ShortcutKeysDown[index]) continue;
+        ShortcutKeysDown[index] = down;
+        io.AddKeyEvent(Keys[index].second, down);
+        if (down) ++Status.menuShortcuts;
+    }
+}
+
+void EndTextSessionLocked() noexcept {
+    if (TextSession == Input::InvalidTextSessionHandle) return;
+    static_cast<void>(InputApi->endTextSession(Callbacks.context, TextSession));
+    TextSession = Input::InvalidTextSessionHandle;
+}
+
+// Runs in the render callback, which is on the SDK UI thread as these calls
+// require. A game text box or another plugin keeps the keys while it has them.
+void UpdateTextSessionLocked(bool wanted) noexcept {
+    if (!wanted) {
+        EndTextSessionLocked();
+        return;
+    }
+    if (TextSession == Input::InvalidTextSessionHandle) {
+        const Input::TextSessionRegistration registration{
+            .structSize = Input::TextSessionRegistrationSize,
+            .callback = OnText};
+        const auto result = InputApi->beginTextSession(
+            Callbacks.context, &registration, &TextSession);
+        if (result != Input::Result::Success) {
+            TextSession = Input::InvalidTextSessionHandle;
+            if (!std::exchange(TextSessionRefusalLogged, true)) {
+                char message[128]{};
+                std::snprintf(message, sizeof(message),
+                    "MapSense: the text box could not take the keyboard (result %u).",
+                    static_cast<unsigned>(result));
+                LogWarning(message);
+            }
+            return;
+        }
+        ++Status.textSessions;
+    }
+    if (!CaretVisible || ClientToTarget.x <= 0.0F || ClientToTarget.y <= 0.0F)
+        return;
+    const Input::WindowRect rect{
+        static_cast<std::int32_t>(Caret.x / ClientToTarget.x),
+        static_cast<std::int32_t>(Caret.y / ClientToTarget.y),
+        1,
+        static_cast<std::int32_t>(CaretHeight / ClientToTarget.y)};
+    static_cast<void>(InputApi->setTextSessionRect(
+        Callbacks.context, TextSession, &rect));
+}
+
+void StoreCaret(ImGuiContext*, ImGuiViewport*, ImGuiPlatformImeData* data) {
+    CaretVisible = data->WantVisible;
+    Caret = data->InputPos;
+    CaretHeight = data->InputLineHeight;
+}
+
+[[nodiscard]] auto CreateBackendLocked() noexcept -> bool {
+    if (NextFontDescriptor >= FontSrvDescriptorCount) return false;
+    auto cpu = SrvHeap->GetCPUDescriptorHandleForHeapStart();
+    auto gpu = SrvHeap->GetGPUDescriptorHandleForHeapStart();
+    const auto offset = (FirstFontSrvDescriptorIndex + NextFontDescriptor)
+        * Device.device->GetDescriptorHandleIncrementSize(
+            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+    cpu.ptr += offset;
+    gpu.ptr += offset;
+    if (!ImGui_ImplDX12_Init(Device.device,
+            static_cast<int>(Device.backBufferCount + OverlayExtraFrames),
+            static_cast<DXGI_FORMAT>(Device.format), SrvHeap.Get(), cpu, gpu)) {
         return false;
     }
-}
-
-auto IsButtonUpMessage(UINT message) noexcept -> bool {
-    switch (message) {
-    case WM_LBUTTONUP:
-    case WM_RBUTTONUP:
-    case WM_MBUTTONUP:
-    case WM_XBUTTONUP:
-        return true;
-    default:
-        return false;
-    }
-}
-
-void FeedImGuiWin32Message(
-    HWND window,
-    UINT message,
-    WPARAM wParam,
-    LPARAM lParam) noexcept {
-    // Defense in depth: the window subclass normally rejects native automap
-    // Tab messages before reaching this helper. Keep the backend boundary
-    // closed as well so a later input branch cannot accidentally regress it.
-    if (!ShouldForwardWin32MessageToImGui(message, wParam)) return;
-    std::scoped_lock lock(HostMutex);
-    if (!RendererInitialized || !ImGuiContextCreated) return;
-    ImGui_ImplWin32_WndProcHandler(window, message, wParam, lParam);
-}
-
-auto RemoveInputSubclassMessage() noexcept -> UINT {
-    static const UINT message = RegisterWindowMessageW(
-        L"RuffnecKk.MapSense.RemoveInputSubclass.v1");
-    return message;
-}
-
-auto ConsumedButtonResult(UINT message) noexcept -> LRESULT {
-    return message == WM_XBUTTONDOWN
-            || message == WM_XBUTTONDBLCLK
-            || message == WM_XBUTTONUP
-        ? TRUE
-        : 0;
-}
-
-auto CancelOwnedMouseButtons() noexcept -> bool {
-    const std::uint32_t owned = OwnedMouseButtons.exchange(
-        0U, std::memory_order_acq_rel);
-    if (owned == 0U) return false;
-    CanceledMouseButtons.fetch_or(owned, std::memory_order_acq_rel);
-
-    std::scoped_lock lock(HostMutex);
-    if (ImGuiContextCreated) {
-        ImGuiIO& io = ImGui::GetIO();
-        if ((owned & LeftButtonBit) != 0U) io.AddMouseButtonEvent(0, false);
-        if ((owned & RightButtonBit) != 0U) io.AddMouseButtonEvent(1, false);
-        if ((owned & MiddleButtonBit) != 0U) io.AddMouseButtonEvent(2, false);
-        if ((owned & XButton1Bit) != 0U) io.AddMouseButtonEvent(3, false);
-        if ((owned & XButton2Bit) != 0U) io.AddMouseButtonEvent(4, false);
-    }
+    ++NextFontDescriptor;
+    if (!ImGui_ImplDX12_CreateDeviceObjects()) return false;
+    Built = Device;
     return true;
 }
 
-auto CALLBACK HostWindowSubclassProc(
-    HWND window,
-    UINT message,
-    WPARAM wParam,
-    LPARAM lParam,
-    UINT_PTR,
-    DWORD_PTR) noexcept -> LRESULT {
-    const UINT removeMessage = RemoveInputSubclassMessage();
-    if (removeMessage != 0U
-        && message == removeMessage
-        && wParam == SubclassId()) {
-        const bool releasedOwnedButton = CancelOwnedMouseButtons();
-        if (releasedOwnedButton && GetCapture() == window) ReleaseCapture();
-        const BOOL removed = RemoveWindowSubclass(
-            window, HostWindowSubclassProc, SubclassId());
-        if (removed) {
-            InputSubclassWindow.store(nullptr, std::memory_order_release);
-            InputSubclassInstalled.store(false, std::memory_order_release);
-            InputSubclassInstalledPublished.store(
-                false, std::memory_order_release);
-        }
-        return removed ? TRUE : FALSE;
+void ReleaseRetiredBackendsLocked() noexcept {
+    if (RetiredBackends.empty()) return;
+    auto& io = ImGui::GetIO();
+    auto* const live = io.BackendRendererUserData;
+    const auto* const name = io.BackendRendererName;
+    const auto flags = io.BackendFlags;
+    const auto texture = io.Fonts->TexID;
+    for (auto* const retired : RetiredBackends) {
+        io.BackendRendererUserData = retired;
+        ImGui_ImplDX12_Shutdown();
     }
-
-    if (IsInitialOwnedOverlayDismissalMessage(message, wParam, lParam)) {
-        // Present owns the same recursive mutex for its complete ImGui frame.
-        // Waiting here guarantees the invalidation finishes after any frame
-        // already being submitted and before D2R processes Tab or Escape.
-        std::scoped_lock lock(HostMutex);
-        if (Callbacks.ownedOverlayDismissal != nullptr) {
-            Callbacks.ownedOverlayDismissal(Callbacks.userData);
-        }
-    }
-
-    if (!ShouldForwardWin32MessageToImGui(message, wParam)) {
-        // Never consume Tab and never feed it to ImGui. D2R remains the sole
-        // owner of its native automap key, including key-up, system-key and
-        // translated character messages.
-        // A focused text box takes every key, Tab included: the automap must
-        // not toggle while the player types in the search box.
-        if (MenuOpen.load(std::memory_order_acquire)
-            && TextInputActive.load(std::memory_order_acquire)) return 0;
-        LogInfo(
-            "MapSense diagnostic input: native Tab message bypassed ImGui and was forwarded to D2R.");
-        return DefSubclassProc(window, message, wParam, lParam);
-    }
-
-    const std::uint32_t ownedBefore = OwnedMouseButtons.load(
-        std::memory_order_acquire);
-    const bool hasOwnedButton = ownedBefore != 0U;
-    // Only an open menu has a panel to hit; asking for the cursor position on
-    // every other message is a display-server round trip under Wine.
-    const bool insidePanel = MenuOpen.load(std::memory_order_acquire)
-        && PointInsidePublishedPanel(
-            MousePointFromMessage(window, message, lParam));
-
-    const std::uint32_t buttonBit = ButtonBitFromMessage(message, wParam);
-    const std::uint32_t canceledBefore = CanceledMouseButtons.load(
-        std::memory_order_acquire);
-    if (buttonBit != 0U && (canceledBefore & buttonBit) != 0U) {
-        if (IsButtonUpMessage(message)) {
-            CanceledMouseButtons.fetch_and(
-                ~buttonBit, std::memory_order_acq_rel);
-            return ConsumedButtonResult(message);
-        }
-        // A new down means the canceled press was released while D2R was not
-        // delivering messages (for example across GameLeft). Do not discard
-        // the first legitimate click of the next session.
-        if (IsButtonDownMessage(message)) {
-            CanceledMouseButtons.fetch_and(
-                ~buttonBit, std::memory_order_acq_rel);
-        }
-    }
-
-    if (buttonBit != 0U && IsButtonDownMessage(message)) {
-        if (insidePanel || hasOwnedButton) {
-            OwnedMouseButtons.fetch_or(buttonBit, std::memory_order_acq_rel);
-            FeedImGuiWin32Message(window, message, wParam, lParam);
-            SetCapture(window);
-            return ConsumedButtonResult(message);
-        }
-        return DefSubclassProc(window, message, wParam, lParam);
-    }
-
-    if (buttonBit != 0U && IsButtonUpMessage(message)) {
-        if ((ownedBefore & buttonBit) != 0U) {
-            FeedImGuiWin32Message(window, message, wParam, lParam);
-            const std::uint32_t remaining = OwnedMouseButtons.fetch_and(
-                ~buttonBit, std::memory_order_acq_rel) & ~buttonBit;
-            if (remaining == 0U && GetCapture() == window) ReleaseCapture();
-            return ConsumedButtonResult(message);
-        }
-        return DefSubclassProc(window, message, wParam, lParam);
-    }
-
-    switch (message) {
-    case WM_MOUSEMOVE:
-        if (MenuOpen.load(std::memory_order_acquire) || hasOwnedButton)
-            FeedImGuiWin32Message(window, message, wParam, lParam);
-        if (insidePanel || hasOwnedButton) return 0;
-        break;
-    case WM_MOUSEWHEEL:
-    case WM_MOUSEHWHEEL:
-        if (insidePanel || hasOwnedButton) {
-            FeedImGuiWin32Message(window, message, wParam, lParam);
-            return 0;
-        }
-        break;
-    case WM_INPUT:
-        if (insidePanel || hasOwnedButton) {
-            RAWINPUTHEADER header{};
-            UINT headerSize = sizeof(header);
-            const UINT copied = GetRawInputData(
-                reinterpret_cast<HRAWINPUT>(lParam),
-                RID_HEADER,
-                &header,
-                &headerSize,
-                sizeof(RAWINPUTHEADER));
-            if (copied == sizeof(header)
-                && header.dwType == RIM_TYPEMOUSE) {
-                // Foreground raw input still needs DefWindowProc cleanup, but
-                // bypasses D2R and every later subclass while the panel owns
-                // the pointer. Raw keyboard packets remain game-owned.
-                return DefWindowProcW(window, message, wParam, lParam);
-            }
-        }
-        break;
-    case WM_MOUSELEAVE:
-        if (MenuOpen.load(std::memory_order_acquire) || hasOwnedButton)
-            FeedImGuiWin32Message(window, message, wParam, lParam);
-        break;
-    case WM_CAPTURECHANGED:
-        if (reinterpret_cast<HWND>(lParam) != window)
-            CancelOwnedMouseButtons();
-        FeedImGuiWin32Message(window, message, wParam, lParam);
-        break;
-    case WM_KILLFOCUS:
-        CancelOwnedMouseButtons();
-        FeedImGuiWin32Message(window, message, wParam, lParam);
-        break;
-    case WM_KEYDOWN:
-    case WM_KEYUP:
-    case WM_SYSKEYDOWN:
-    case WM_SYSKEYUP:
-    case WM_CHAR:
-    case WM_SYSCHAR:
-    case WM_UNICHAR:
-        // A focused ImGui text box takes every key; D2R's hotkeys must not
-        // fire. Tab already returned above. Esc and Enter deactivate the box
-        // inside ImGui, which clears the flag on the next frame.
-        if (MenuOpen.load(std::memory_order_acquire)) {
-            FeedImGuiWin32Message(window, message, wParam, lParam);
-            if (TextInputActive.load(std::memory_order_acquire)) return 0;
-        }
-        break;
-    default:
-        // Keyboard and non-input messages remain D2R-owned. Feeding them to
-        // the backend keeps ImGui modifiers/focus correct without consuming
-        // the game's message. Native automap Tab messages already returned
-        // above and can never reach this backend.
-        if (MenuOpen.load(std::memory_order_acquire))
-            FeedImGuiWin32Message(window, message, wParam, lParam);
-        break;
-    }
-    return DefSubclassProc(window, message, wParam, lParam);
+    RetiredBackends.clear();
+    io.BackendRendererUserData = live;
+    io.BackendRendererName = name;
+    io.BackendFlags = flags;
+    io.Fonts->SetTexID(texture);
 }
 
-void InstallInputSubclassOnUiThread(void*) noexcept {
-    const HWND window = RequestedSubclassWindow.exchange(
-        nullptr, std::memory_order_acq_rel);
-    InputInstallQueued.store(false, std::memory_order_release);
-    if (window == nullptr || !IsWindow(window)) return;
-
-    DWORD processId{};
-    const DWORD ownerThreadId = GetWindowThreadProcessId(window, &processId);
-    if (ownerThreadId == 0U
-        || ownerThreadId != GetCurrentThreadId()
-        || processId != GetCurrentProcessId()) {
-        LogWarning(
-            "MapSense: refused to subclass D2R from a non-owner UI thread.");
-        return;
-    }
-
-    std::scoped_lock lock(HostMutex);
-    if (!RendererInitialized
-        || RendererResetPending
-        || GameWindow != window) {
-        return;
-    }
-    if (InputSubclassInstalled.load(std::memory_order_acquire)) {
-        if (InputSubclassWindow.load(std::memory_order_acquire) != window) {
-            LogWarning(
-                "MapSense: refused to replace an input subclass owned by another D2R window.");
-        }
-        return;
-    }
-    if (!SetWindowSubclass(
-            window, HostWindowSubclassProc, SubclassId(), 0U)) {
-        LogWarning("MapSense: D2R input subclass installation failed.");
-        return;
-    }
-    InputSubclassWindow.store(window, std::memory_order_release);
-    InputSubclassInstalled.store(true, std::memory_order_release);
-    InputSubclassInstalledPublished.store(true, std::memory_order_release);
-    AwaitingFirstBounds.store(
-        MenuOpen.load(std::memory_order_acquire),
-        std::memory_order_release);
-    InputQueueWarningLogged.store(false, std::memory_order_release);
-}
-
-auto QueueInputSubclassInstallLocked() noexcept -> bool {
-    if (GameWindow == nullptr || RendererResetPending) return false;
-    if (InputSubclassInstalled.load(std::memory_order_acquire)
-        && InputSubclassWindow.load(std::memory_order_acquire)
-            == GameWindow) {
-        return true;
-    }
-    if (InputInstallQueued.load(std::memory_order_acquire)) return true;
-    if (Callbacks.queueUiTask == nullptr) return false;
-
-    RequestedSubclassWindow.store(GameWindow, std::memory_order_release);
-    InputInstallQueued.store(true, std::memory_order_release);
-    if (Callbacks.queueUiTask(
-            InstallInputSubclassOnUiThread,
-            nullptr,
-            Callbacks.uiDispatcherUserData)) {
-        return true;
-    }
-    RequestedSubclassWindow.store(nullptr, std::memory_order_release);
-    InputInstallQueued.store(false, std::memory_order_release);
-    return false;
-}
-
-auto RemoveInputSubclassSynchronously() noexcept -> bool {
-    RequestedSubclassWindow.store(nullptr, std::memory_order_release);
-    InputInstallQueued.store(false, std::memory_order_release);
-    const HWND window = InputSubclassWindow.load(std::memory_order_acquire);
-    if (!InputSubclassInstalled.load(std::memory_order_acquire)
-        || window == nullptr) {
-        return true;
-    }
-    if (!IsWindow(window)) {
-        CancelOwnedMouseButtons();
-        InputSubclassWindow.store(nullptr, std::memory_order_release);
-        InputSubclassInstalled.store(false, std::memory_order_release);
-        InputSubclassInstalledPublished.store(
-            false, std::memory_order_release);
-        return true;
-    }
-
-    const UINT message = RemoveInputSubclassMessage();
-    DWORD processId{};
-    const DWORD ownerThreadId = GetWindowThreadProcessId(window, &processId);
-    if (message == 0U
-        || ownerThreadId == 0U
-        || processId != GetCurrentProcessId()) {
+// Uploads the font atlas again after a font was added. Dear ImGui's backend
+// would release objects that the GPU can still read, and the SDK has no way to
+// ask for GPU completion. So the old backend instance is kept whole until a
+// notice with GpuIdle and a new one takes its place.
+[[nodiscard]] auto RebuildBackendLocked() noexcept -> bool {
+    if (NextFontDescriptor >= FontSrvDescriptorCount) return false;
+    auto& io = ImGui::GetIO();
+    try {
+        RetiredBackends.push_back(io.BackendRendererUserData);
+    } catch (...) {
         return false;
     }
-
-    LRESULT result{};
-    if (ownerThreadId == GetCurrentThreadId()) {
-        result = SendMessageW(window, message, SubclassId(), 0);
-    }
-    else {
-        DWORD_PTR sendResult{};
-        if (SendMessageTimeoutW(
-                window,
-                message,
-                SubclassId(),
-                0,
-                SMTO_ABORTIFHUNG | SMTO_BLOCK,
-                FenceWaitMilliseconds,
-                &sendResult) == 0) {
-            // Unload safety is stricter than responsiveness: once the
-            // bounded attempt expires, wait for the owner thread rather than
-            // leave a callback pointing into a DLL that may be unloaded.
-            result = SendMessageW(window, message, SubclassId(), 0);
-        }
-        else {
-            result = static_cast<LRESULT>(sendResult);
-        }
-    }
-    (void)result;
-    if (!InputSubclassInstalled.load(std::memory_order_acquire)) return true;
-    if (!IsWindow(window)) {
-        CancelOwnedMouseButtons();
-        InputSubclassWindow.store(nullptr, std::memory_order_release);
-        InputSubclassInstalled.store(false, std::memory_order_release);
-        InputSubclassInstalledPublished.store(
-            false, std::memory_order_release);
-        return true;
-    }
-    return false;
+    io.BackendRendererUserData = nullptr;
+    ++Status.backendRebuilds;
+    return CreateBackendLocked();
 }
 
-auto PinHostModuleForResidualSubclass() noexcept -> bool {
-    HMODULE module{};
-    return GetModuleHandleExW(
-        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
-            | GET_MODULE_HANDLE_EX_FLAG_PIN,
-        reinterpret_cast<LPCWSTR>(static_cast<void*>(&SubclassIdentity)),
-        &module) != FALSE;
-}
-
-void RecordGpuFailureLocked(const char* operation, HRESULT result) noexcept {
-    if constexpr (GpuDiagnostics::Enabled) {
-        ComPtr<ID3D12Device> device;
-        if (CommandQueue != nullptr)
-            static_cast<void>(CommandQueue->GetDevice(IID_PPV_ARGS(&device)));
-        GpuDiagnostics::RecordFailure(device.Get(), operation, result, LogWarning);
-    }
-}
-
-auto WaitForFenceValueLocked(std::uint64_t value) noexcept -> bool {
-    if (!Fence || !FenceEvent) return value == 0U && !RendererPoisoned;
-    HRESULT armResult = S_OK;
-    const auto result = GpuDiagnostics::AwaitFence(
-        value,
-        []() noexcept { return Fence->GetCompletedValue(); },
-        [&](std::uint64_t target) noexcept {
-            armResult = Fence->SetEventOnCompletion(target, FenceEvent);
-            return SUCCEEDED(armResult);
-        },
-        []() noexcept {
-            return WaitForSingleObject(FenceEvent, FenceWaitMilliseconds)
-                == WAIT_OBJECT_0;
-        });
-    if (result == GpuDiagnostics::FenceResult::Complete) return true;
-    RendererPoisoned = true;
-    RendererInitializedPublished.store(false, std::memory_order_release);
-    const bool removed = result == GpuDiagnostics::FenceResult::DeviceRemoved;
-    RecordGpuFailureLocked(removed ? "fence device removal" : "fence completion",
-        removed ? DXGI_ERROR_DEVICE_REMOVED : FAILED(armResult) ? armResult : E_FAIL);
-    LogWarning(removed
-        ? "MapSense: GPU rendering disabled because its fence reports device removal; UINT64_MAX is not completion."
-        : "MapSense: GPU rendering disabled because fence completion was not proven after the wait.");
-    return false;
-}
-
-auto SignalGpuFenceLocked(std::uint64_t value, const char* operation) noexcept -> bool {
-    const HRESULT result = CommandQueue && Fence && value != GpuDiagnostics::RemovedFenceValue
-        ? CommandQueue->Signal(Fence.Get(), value) : E_INVALIDARG;
-    if (SUCCEEDED(result)) return true;
-    RendererPoisoned = true;
-    RendererInitializedPublished.store(false, std::memory_order_release);
-    RecordGpuFailureLocked(operation, result);
-    return false;
-}
-
-auto WaitForGpuIdleLocked() noexcept -> bool {
-    if (!CommandQueue || !Fence || !FenceEvent) return true;
-    const std::uint64_t value = NextFenceValue++;
-    if (!SignalGpuFenceLocked(value, "GPU idle signal")) return false;
-    return WaitForFenceValueLocked(value);
-}
-
-void ResetRendererStateLocked(bool clearInputSubclassState = true) noexcept {
+// Only valid while GpuProvenIdle, or before anything was recorded.
+void ReleaseRendererLocked() noexcept {
     RendererInitialized = false;
-    RendererInitializedPublished.store(false, std::memory_order_release);
-    PrimeMhTexturesReadyPublished.store(false, std::memory_order_release);
-    AutomapSpriteAtlasReadyPublished.store(
-        false, std::memory_order_release);
-    const bool gpuIdle = WaitForGpuIdleLocked();
-    if (!gpuIdle)
-        LogWarning("MapSense: timed out while waiting for submitted GPU work.");
-
-    NotifyContextDestroyingLocked(CopyExternalClients());
-    if (ImGuiDx12Initialized) {
-        ImGui_ImplDX12_Shutdown();
-        ImGuiDx12Initialized = false;
-    }
-    if (ImGuiWin32Initialized) {
-        ImGui_ImplWin32_Shutdown();
-        ImGuiWin32Initialized = false;
-    }
     if (ImGuiContextCreated) {
+        ReleaseRetiredBackendsLocked();
+        if (ImGui::GetIO().BackendRendererUserData != nullptr)
+            ImGui_ImplDX12_Shutdown();
         ImGui::DestroyContext();
         ImGuiContextCreated = false;
     }
@@ -2086,518 +1470,62 @@ void ResetRendererStateLocked(bool clearInputSubclassState = true) noexcept {
     LastRenderedMapSenseMenuScale = 0.0F;
     PrimeMhChestTextureView = {};
     PrimeMhSuperChestTextureView = {};
-    PrimeMhChestTexture.Reset();
-    PrimeMhSuperChestTexture.Reset();
-    PrimeMhTextureUploads.clear();
     AutomapSpriteTextureView = {};
-    AutomapSpriteTexture.Reset();
-    AutomapSpriteUpload.Reset();
-
-    ContextCallbacksActive = false;
-    RequestedSubclassWindow.store(nullptr, std::memory_order_release);
-    InputInstallQueued.store(false, std::memory_order_release);
-    if (clearInputSubclassState) {
-        InputSubclassWindow.store(nullptr, std::memory_order_release);
-        InputSubclassInstalled.store(false, std::memory_order_release);
-        InputSubclassInstalledPublished.store(
-            false, std::memory_order_release);
-    }
-    GameWindow = nullptr;
-    PublishedGameWindow.store(nullptr, std::memory_order_release);
-    ActiveSwapChain = nullptr;
-    Frames.clear();
-    OverlaySlots.clear();
-    OverlaySlotCursor = 0U;
-    CommandList.Reset();
-    RtvHeap.Reset();
-    SrvHeap.Reset();
-    Fence.Reset();
-    if (FenceEvent) {
-        CloseHandle(FenceEvent);
-        FenceEvent = nullptr;
-    }
-    NextFenceValue = 1U;
+    *ProcessRendererStorage = {};
+    NextFontDescriptor = 0U;
+    Built = {};
     LastFrameTime = {};
-    RendererResetPending = false;
-    PublishPanelBounds({});
+    OwnedMouseButtons = 0U;
+    ShortcutKeysDown = {};
+    CaretVisible = false;
+    PanelBounds = {};
+    AwaitingFirstBounds = MenuOpen.load(std::memory_order_acquire);
 }
 
-auto FailRendererInitialization(
-    std::uint32_t stage,
-    const char* message) noexcept -> bool {
-    RendererInitFailures.fetch_add(1, std::memory_order_relaxed);
-    LastInitFailureStage.store(stage, std::memory_order_relaxed);
+auto FailRendererInitialization(std::uint32_t stage,
+        const char* message) noexcept -> bool {
+    ++Status.rendererInitFailures;
+    Status.lastInitFailureStage = stage;
     LogWarning(message);
-    ResetRendererStateLocked();
+    RendererFailed = true;
+    if (GpuProvenIdle) ReleaseRendererLocked();
     return false;
 }
 
-auto SameComIdentity(IUnknown* left, IUnknown* right) noexcept -> bool {
-    if (left == nullptr || right == nullptr) return false;
-    ComPtr<IUnknown> leftIdentity;
-    ComPtr<IUnknown> rightIdentity;
-    return SUCCEEDED(left->QueryInterface(IID_PPV_ARGS(&leftIdentity)))
-        && SUCCEEDED(right->QueryInterface(IID_PPV_ARGS(&rightIdentity)))
-        && leftIdentity.Get() == rightIdentity.Get();
-}
-
-auto IsProcessMainWindowCandidate(HWND window) noexcept -> bool {
-    if (window == nullptr || !IsWindow(window)) return false;
-    DWORD processId{};
-    if (GetWindowThreadProcessId(window, &processId) == 0U
-        || processId != GetCurrentProcessId()
-        || GetAncestor(window, GA_ROOT) != window
-        || GetWindow(window, GW_OWNER) != nullptr) {
-        return false;
+void InitializeTexturesLocked(ID3D12GraphicsCommandList* commandList) noexcept {
+    DecodedRgbaImage chest;
+    DecodedRgbaImage superChest;
+    if (DecodePrimeMhPng(PrimeMhChestPngBase64, chest)
+        && DecodePrimeMhPng(PrimeMhSuperChestPngBase64, superChest)
+        && chest.width == 58U && chest.height == 50U
+        && superChest.width == 69U && superChest.height == 110U
+        && RecordTextureUpload(Device.device, commandList, chest,
+            PrimeMhChestSrvDescriptorIndex, PrimeMhChestTexture,
+            TextureUploads[0], PrimeMhChestTextureView)
+        && RecordTextureUpload(Device.device, commandList, superChest,
+            PrimeMhSuperChestSrvDescriptorIndex, PrimeMhSuperChestTexture,
+            TextureUploads[1], PrimeMhSuperChestTextureView)) {
+        LogInfo("MapSense: exact PrimeMH chest and special-chest textures are ready.");
+    } else {
+        PrimeMhChestTextureView = {};
+        PrimeMhSuperChestTextureView = {};
+        LogWarning("MapSense: PrimeMH chest textures could not be initialized; chest markers use the procedural fallback.");
     }
-    const LONG_PTR style = GetWindowLongPtrW(window, GWL_STYLE);
-    return (style & WS_CHILD) == 0;
-}
 
-auto IsForegroundProcessMainWindowCandidate(HWND window) noexcept -> bool {
-    return GetForegroundWindow() == window
-        && IsProcessMainWindowCandidate(window);
-}
-
-void PoisonRendererForMethodTargetMismatchLocked(
-    const char* message) noexcept {
-    SelectedRealSwapChainMethodsConflicted = true;
-    RendererPoisoned = true;
-    RendererInitializedPublished.store(false, std::memory_order_release);
-    if (!ProbeRealMismatchLogged.exchange(
-            true, std::memory_order_acq_rel)) {
-        LogWarning(message);
+    if (MapSenseAutomapSpritePath.empty()) return;
+    DecodedRgbaImage sprites;
+    if (LoadAutomapSpriteImage(sprites)
+        && sprites.width == AutomapSpriteIndexAtlasWidth
+        && sprites.height == AutomapSpriteRgbaAtlasHeight
+        && RecordTextureUpload(Device.device, commandList, sprites,
+            AutomapSpriteSrvDescriptorIndex, AutomapSpriteTexture,
+            TextureUploads[2], AutomapSpriteTextureView)) {
+        LogInfo("MapSense: exact automap sprite atlas is ready for the generated map underlay.");
+    } else {
+        LogWarning("MapSense: automap sprite atlas is unavailable or invalid; the generated map underlay remains fail-closed.");
     }
 }
 
-void PoisonRendererForSelectedRealSwapChainConflictLocked() noexcept {
-    SelectedRealSwapChainMethodsConflicted = true;
-    RendererPoisoned = true;
-    RendererInitializedPublished.store(false, std::memory_order_release);
-    if (!RealSwapChainSelectedConflictLogged.exchange(
-            true, std::memory_order_acq_rel)) {
-        LogWarning(
-            "MapSense: the elected real swap-chain identity reported conflicting renderer targets; MapSense GPU submission is fail-closed.");
-    }
-}
-
-auto FindRealSwapChainCandidateLocked(
-    IUnknown* swapChainIdentity,
-    HWND window) noexcept -> std::size_t {
-    for (std::size_t index = 0U; index < RealSwapChainCandidates.size(); ++index) {
-        const auto& candidate = RealSwapChainCandidates[index];
-        if (candidate.window == window && SameComIdentity(
-                candidate.swapChainIdentity.Get(), swapChainIdentity)) {
-            return index;
-        }
-    }
-    return NoRealSwapChainCandidate;
-}
-
-auto ReserveRealSwapChainCandidateLocked(
-    IUnknown* swapChainIdentity,
-    HWND window) noexcept -> std::size_t {
-    const auto existing = FindRealSwapChainCandidateLocked(
-        swapChainIdentity, window);
-    if (existing != NoRealSwapChainCandidate) return existing;
-    bool replacesElectedSameWindow{};
-    if (SelectedRealSwapChainCandidate != NoRealSwapChainCandidate) {
-        const auto& selected = RealSwapChainCandidates[
-            SelectedRealSwapChainCandidate];
-        if (selected.window == window
-            && !SameComIdentity(
-                selected.swapChainIdentity.Get(), swapChainIdentity)
-            && !RendererPoisoned) {
-            // A new same-HWND object supersedes the elected object. Preserve
-            // the installed method hooks, but require its first eligible
-            // Present to elect the replacement identity and initialize anew.
-            // The old physical HWND subclass may still be installed. Preserve
-            // its tracking so shutdown can remove it rather than forgetting
-            // the subclass while the same HWND remains in use.
-            ResetRendererStateLocked(false);
-            SelectedRealSwapChainCandidate = NoRealSwapChainCandidate;
-            SelectedRealSwapChainMethodsConflicted = false;
-            QualifiedForegroundRealSwapChainMethods = {};
-            replacesElectedSameWindow = true;
-            if (!RealSwapChainReplacementLogged.exchange(
-                    true, std::memory_order_acq_rel)) {
-                LogInfo(
-                    "MapSense: observed a same-window swap-chain replacement; awaiting its eligible Present before reinitializing the renderer.");
-            }
-        }
-    }
-    std::size_t replacement = NoRealSwapChainCandidate;
-    for (std::size_t index = 0U; index < RealSwapChainCandidates.size(); ++index) {
-        const auto& candidate = RealSwapChainCandidates[index];
-        if (candidate.swapChainIdentity == nullptr) {
-            replacement = index;
-            break;
-        }
-        if (index != SelectedRealSwapChainCandidate && candidate.window == window
-            && (replacement == NoRealSwapChainCandidate
-                || candidate.generation < RealSwapChainCandidates[
-                    replacement].generation)) {
-            replacement = index;
-        }
-    }
-    if (replacement == NoRealSwapChainCandidate) {
-        for (std::size_t index = 0U;
-             index < RealSwapChainCandidates.size(); ++index) {
-            const auto& candidate = RealSwapChainCandidates[index];
-            if (index == SelectedRealSwapChainCandidate) continue;
-            if (replacement == NoRealSwapChainCandidate
-                || candidate.generation < RealSwapChainCandidates[
-                    replacement].generation) {
-                replacement = index;
-            }
-        }
-    }
-    if (replacement == NoRealSwapChainCandidate) return replacement;
-
-    auto& candidate = RealSwapChainCandidates[replacement];
-    candidate = {};
-    candidate.window = window;
-    candidate.replacesElectedSameWindow = replacesElectedSameWindow;
-    candidate.generation = NextRealSwapChainCandidateGeneration;
-    if (NextRealSwapChainCandidateGeneration
-        != std::numeric_limits<std::uint64_t>::max()) {
-        ++NextRealSwapChainCandidateGeneration;
-    }
-    if (FAILED(swapChainIdentity->QueryInterface(
-            IID_PPV_ARGS(&candidate.swapChainIdentity)))) {
-        candidate = {};
-        return NoRealSwapChainCandidate;
-    }
-    return replacement;
-}
-
-auto SelectRealSwapChainCandidateLocked(
-    IDXGISwapChain3* presentedSwapChain) noexcept -> bool {
-    if (SelectedRealSwapChainCandidate != NoRealSwapChainCandidate) {
-        const auto& selected = RealSwapChainCandidates[
-            SelectedRealSwapChainCandidate];
-        return !selected.conflicted
-            && Detail::IsCompleteRendererMethodPair(selected.methods)
-            && SameComIdentity(
-                selected.swapChainIdentity.Get(), presentedSwapChain);
-    }
-    for (std::size_t index = 0U; index < RealSwapChainCandidates.size(); ++index) {
-        const auto& candidate = RealSwapChainCandidates[index];
-        if (!IsForegroundProcessMainWindowCandidate(candidate.window)
-            || !SameComIdentity(
-                candidate.swapChainIdentity.Get(), presentedSwapChain)) {
-            continue;
-        }
-        if (candidate.conflicted
-            || !Detail::IsCompleteRendererMethodPair(candidate.methods)) {
-            return false;
-        }
-        SelectedRealSwapChainCandidate = index;
-        QualifiedForegroundRealSwapChainMethods = candidate.methods;
-        SelectedRealSwapChainMethodsConflicted = false;
-        if (Detail::ReconcileRendererMethodPair(
-                InstalledRendererMethods, candidate.methods)
-            == Detail::RendererMethodReconciliation::Mismatch) {
-            PoisonRendererForMethodTargetMismatchLocked(
-                "MapSense: the elected real swap-chain targets differ from the installed renderer targets; MapSense GPU submission is fail-closed.");
-            return false;
-        }
-        return !RendererPoisoned;
-    }
-    return false;
-}
-
-void RefreshForegroundRealSwapChainMethodQualificationLocked() noexcept {
-    QualifiedForegroundRealSwapChainMethods = {};
-    if (SelectedRealSwapChainCandidate != NoRealSwapChainCandidate) {
-        const auto& selected = RealSwapChainCandidates[
-            SelectedRealSwapChainCandidate];
-        if (!selected.conflicted
-            && Detail::IsCompleteRendererMethodPair(selected.methods)) {
-            QualifiedForegroundRealSwapChainMethods = selected.methods;
-            if (Detail::ReconcileRendererMethodPair(
-                    InstalledRendererMethods, selected.methods)
-                == Detail::RendererMethodReconciliation::Mismatch) {
-                PoisonRendererForMethodTargetMismatchLocked(
-                    "MapSense: the elected real swap-chain targets differ from the installed renderer targets; MapSense GPU submission is fail-closed.");
-            }
-        }
-        return;
-    }
-
-    std::array<Detail::RendererCandidateLifecycle,
-        MaximumRealSwapChainCandidates> lifecycle{};
-    for (std::size_t index = 0U; index < RealSwapChainCandidates.size(); ++index) {
-        const auto& candidate = RealSwapChainCandidates[index];
-        lifecycle[index] = {
-            .live = IsProcessMainWindowCandidate(candidate.window),
-            .foreground = IsForegroundProcessMainWindowCandidate(
-                candidate.window),
-            .conflicted = candidate.conflicted,
-            .generation = candidate.generation,
-            .methods = candidate.methods,
-        };
-    }
-    const std::size_t qualified = Detail::SelectNewestQualifiedRendererCandidate(
-        lifecycle.data(), lifecycle.size());
-    if (qualified == Detail::NoRendererCandidate) return;
-
-    const auto& candidate = RealSwapChainCandidates[qualified];
-    QualifiedForegroundRealSwapChainMethods = candidate.methods;
-    if (Detail::ReconcileRendererMethodPair(
-            InstalledRendererMethods, candidate.methods)
-        == Detail::RendererMethodReconciliation::Mismatch) {
-        PoisonRendererForMethodTargetMismatchLocked(
-            "MapSense: newly qualified foreground real swap-chain targets differ from the installed renderer targets; MapSense GPU submission is fail-closed.");
-    }
-}
-
-void CaptureRealSwapChainMethodsLocked(
-    IDXGISwapChain3* swapChain,
-    IUnknown* swapChainIdentity,
-    HWND windowCandidate) noexcept {
-    if (swapChain == nullptr || swapChainIdentity == nullptr
-        || !IsProcessMainWindowCandidate(windowCandidate)) {
-        return;
-    }
-    const auto index = ReserveRealSwapChainCandidateLocked(
-        swapChainIdentity, windowCandidate);
-    if (index == NoRealSwapChainCandidate) return;
-    auto& candidate = RealSwapChainCandidates[index];
-    auto** const methods = *reinterpret_cast<void***>(swapChain);
-    if (methods == nullptr) return;
-    const Detail::RendererMethodPair incoming{
-        .present = methods[SwapChainPresentVtableSlot],
-        .resizeBuffers = methods[SwapChainResizeBuffersVtableSlot],
-    };
-    switch (Detail::CaptureRendererMethodPair(
-        candidate.methods, incoming)) {
-    case Detail::RendererMethodPairCapture::Accepted:
-        candidate.methods = incoming;
-        if (Detail::ReconcileReplacementRendererMethodPair(
-                candidate.replacesElectedSameWindow,
-                InstalledRendererMethods,
-                incoming) == Detail::RendererMethodReconciliation::Mismatch) {
-            PoisonRendererForMethodTargetMismatchLocked(
-                "MapSense: a same-window replacement swap-chain target differs from the installed renderer target; MapSense GPU submission is fail-closed.");
-            return;
-        }
-        LogInfo("MapSense: retained bounded direct-queue swap-chain targets for later foreground method qualification.");
-        return;
-    case Detail::RendererMethodPairCapture::Duplicate:
-        if (Detail::ReconcileReplacementRendererMethodPair(
-                candidate.replacesElectedSameWindow,
-                InstalledRendererMethods,
-                incoming) == Detail::RendererMethodReconciliation::Mismatch) {
-            PoisonRendererForMethodTargetMismatchLocked(
-                "MapSense: a same-window replacement swap-chain target differs from the installed renderer target; MapSense GPU submission is fail-closed.");
-        }
-        return;
-    case Detail::RendererMethodPairCapture::Conflict:
-        candidate.conflicted = true;
-        if (SelectedRealSwapChainCandidate == index) {
-            PoisonRendererForSelectedRealSwapChainConflictLocked();
-        } else if (!RealSwapChainCandidateConflictLogged.exchange(
-                       true, std::memory_order_acq_rel)) {
-            LogWarning(
-                "MapSense: a bounded swap-chain candidate reported conflicting renderer targets and was excluded from real-target qualification.");
-        }
-        return;
-    case Detail::RendererMethodPairCapture::Invalid:
-        if (!RealSwapChainInvalidPairLogged.exchange(
-                true, std::memory_order_acq_rel)) {
-            LogWarning(
-                "MapSense: real swap-chain renderer target capture was incomplete; fallback remains unavailable.");
-        }
-        return;
-    }
-}
-
-void RecordExactSwapChainQueue(
-    IUnknown* queueCandidate,
-    IUnknown* swapChainCandidate,
-    HWND windowCandidate) noexcept {
-    if (queueCandidate == nullptr || swapChainCandidate == nullptr) return;
-
-    ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<IUnknown> swapChainIdentity;
-    if (FAILED(queueCandidate->QueryInterface(IID_PPV_ARGS(&queue)))
-        || queue->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT
-        || FAILED(swapChainCandidate->QueryInterface(
-            IID_PPV_ARGS(&swapChainIdentity)))) {
-        return;
-    }
-
-    std::scoped_lock lock(HostMutex);
-    ComPtr<IDXGISwapChain3> swapChain3;
-    if (SUCCEEDED(swapChainCandidate->QueryInterface(
-            IID_PPV_ARGS(&swapChain3)))) {
-        CaptureRealSwapChainMethodsLocked(
-            swapChain3.Get(), swapChainIdentity.Get(), windowCandidate);
-    } else if (IsProcessMainWindowCandidate(windowCandidate)
-        && !RealSwapChainQueryFailureLogged.exchange(
-                   true, std::memory_order_acq_rel)) {
-        LogWarning(
-            "MapSense: exact direct-queue swap chain did not expose IDXGISwapChain3; real-target fallback remains unavailable.");
-    }
-    for (auto& binding : SwapChainQueueBindings) {
-        if (!SameComIdentity(
-                binding.swapChainIdentity.Get(), swapChainIdentity.Get())) {
-            continue;
-        }
-        binding.commandQueue = queue;
-        return;
-    }
-    if (SwapChainQueueBindings.size() >= MaximumSwapChainQueueBindings) {
-        LogWarning(
-            "MapSense: refused a swap-chain command queue because the exact-binding registry is full.");
-        return;
-    }
-    SwapChainQueueBindings.push_back(SwapChainQueueBinding{
-        .swapChainIdentity = std::move(swapChainIdentity),
-        .commandQueue = std::move(queue),
-    });
-    ExactQueueBindings.fetch_add(1U, std::memory_order_relaxed);
-    LogInfo(
-        "MapSense: recorded the exact DirectX 12 command queue supplied at swap-chain creation.");
-}
-
-auto SelectExactSwapChainQueueLocked(IDXGISwapChain3* swapChain) noexcept
-    -> bool {
-    if (swapChain == nullptr || RendererPoisoned) return false;
-    if (CommandQueue && ActiveSwapChain == swapChain) return true;
-
-    for (const auto& binding : SwapChainQueueBindings) {
-        if (!SameComIdentity(binding.swapChainIdentity.Get(), swapChain))
-            continue;
-        if (RendererInitialized && CommandQueue
-            && !SameComIdentity(CommandQueue.Get(), binding.commandQueue.Get())) {
-            RendererPoisoned = true;
-            RendererInitializedPublished.store(
-                false, std::memory_order_release);
-            LogWarning(
-                "MapSense: renderer disabled because an initialized swap chain changed command queues.");
-            return false;
-        }
-        CommandQueue = binding.commandQueue;
-        CapturedQueue.store(CommandQueue.Get(), std::memory_order_release);
-        UnboundSwapChainWarningLogged.store(false, std::memory_order_release);
-        return true;
-    }
-
-    if (!UnboundSwapChainWarningLogged.exchange(
-            true, std::memory_order_acq_rel)) {
-        LogWarning(
-            "MapSense: GPU rendering is fail-closed because Present has no exact swap-chain command-queue binding.");
-    }
-    return false;
-}
-
-auto STDMETHODCALLTYPE HookCreateSwapChain(
-    IDXGIFactory* factory,
-    IUnknown* queue,
-    DXGI_SWAP_CHAIN_DESC* description,
-    IDXGISwapChain** swapChain) noexcept -> HRESULT {
-    HookCallGuard hookCall;
-    CreateSwapChainFn original{};
-    {
-        std::scoped_lock lock(HostMutex);
-        original = OriginalCreateSwapChain;
-    }
-    const HRESULT result = original != nullptr
-        ? original(factory, queue, description, swapChain)
-        : DXGI_ERROR_INVALID_CALL;
-    if (SUCCEEDED(result) && swapChain != nullptr && *swapChain != nullptr)
-        RecordExactSwapChainQueue(queue,
-            *swapChain,
-            description != nullptr ? description->OutputWindow : nullptr);
-    return result;
-}
-
-auto STDMETHODCALLTYPE HookCreateSwapChainForHwnd(
-    IDXGIFactory2* factory,
-    IUnknown* queue,
-    HWND window,
-    const DXGI_SWAP_CHAIN_DESC1* description,
-    const DXGI_SWAP_CHAIN_FULLSCREEN_DESC* fullscreenDescription,
-    IDXGIOutput* restrictToOutput,
-    IDXGISwapChain1** swapChain) noexcept -> HRESULT {
-    HookCallGuard hookCall;
-    CreateSwapChainForHwndFn original{};
-    {
-        std::scoped_lock lock(HostMutex);
-        original = OriginalCreateSwapChainForHwnd;
-    }
-    const HRESULT result = original != nullptr
-        ? original(
-            factory,
-            queue,
-            window,
-            description,
-            fullscreenDescription,
-            restrictToOutput,
-            swapChain)
-        : DXGI_ERROR_INVALID_CALL;
-    if (SUCCEEDED(result) && swapChain != nullptr && *swapChain != nullptr)
-        RecordExactSwapChainQueue(queue, *swapChain, window);
-    return result;
-}
-
-auto STDMETHODCALLTYPE HookCreateSwapChainForCoreWindow(
-    IDXGIFactory2* factory,
-    IUnknown* queue,
-    IUnknown* window,
-    const DXGI_SWAP_CHAIN_DESC1* description,
-    IDXGIOutput* restrictToOutput,
-    IDXGISwapChain1** swapChain) noexcept -> HRESULT {
-    HookCallGuard hookCall;
-    CreateSwapChainForCoreWindowFn original{};
-    {
-        std::scoped_lock lock(HostMutex);
-        original = OriginalCreateSwapChainForCoreWindow;
-    }
-    const HRESULT result = original != nullptr
-        ? original(
-            factory,
-            queue,
-            window,
-            description,
-            restrictToOutput,
-            swapChain)
-        : DXGI_ERROR_INVALID_CALL;
-    if (SUCCEEDED(result) && swapChain != nullptr && *swapChain != nullptr)
-        RecordExactSwapChainQueue(queue, *swapChain, nullptr);
-    return result;
-}
-
-auto STDMETHODCALLTYPE HookCreateSwapChainForComposition(
-    IDXGIFactory2* factory,
-    IUnknown* queue,
-    const DXGI_SWAP_CHAIN_DESC1* description,
-    IDXGIOutput* restrictToOutput,
-    IDXGISwapChain1** swapChain) noexcept -> HRESULT {
-    HookCallGuard hookCall;
-    CreateSwapChainForCompositionFn original{};
-    {
-        std::scoped_lock lock(HostMutex);
-        original = OriginalCreateSwapChainForComposition;
-    }
-    const HRESULT result = original != nullptr
-        ? original(
-            factory,
-            queue,
-            description,
-            restrictToOutput,
-            swapChain)
-        : DXGI_ERROR_INVALID_CALL;
-    if (SUCCEEDED(result) && swapChain != nullptr && *swapChain != nullptr)
-        RecordExactSwapChainQueue(queue, *swapChain, nullptr);
-    return result;
-}
-
-// FNV-1a over the atlas as 64-bit words (the RGBA size is a
-// multiple of 4 bytes; a 4-byte tail is folded in last). Identical atlases give
-// identical values, so the log shows that a warm build matches the old one.
 [[nodiscard]] auto HashFontAtlasPixels(
         const unsigned char* pixels, std::size_t size) noexcept -> std::uint64_t {
     std::uint64_t hash = 0xcbf29ce484222325ULL;
@@ -2645,328 +1573,100 @@ void LogRendererInitTiming(
     return "warm";
 }
 
-auto InitializeRenderer(
-    IDXGISwapChain3* swapChain,
-    const std::array<ExternalClientEntry, MaximumExternalClients>&
-        externalClients,
-    const char* trigger) noexcept -> bool {
-    RendererInitAttempts.fetch_add(1, std::memory_order_relaxed);
+[[nodiscard]] auto InitializeRendererLocked(
+        const Graphics::RenderFrame& frame, const char* trigger) noexcept
+        -> bool {
+    ++Status.rendererInitAttempts;
     const auto initStarted = std::chrono::steady_clock::now();
     try {
-        ComPtr<ID3D12Device> swapChainDevice;
-        if (!swapChain
-            || FAILED(swapChain->GetDevice(IID_PPV_ARGS(&swapChainDevice)))) {
-            return FailRendererInitialization(
-                1,
-                "MapSense: renderer initialization failed at swap-chain device lookup.");
-        }
-
-        DXGI_SWAP_CHAIN_DESC swapDesc{};
-        if (FAILED(swapChain->GetDesc(&swapDesc))
-            || swapDesc.BufferCount == 0U
-            || !swapDesc.OutputWindow
-            || SelectedRealSwapChainCandidate == NoRealSwapChainCandidate
-            || swapDesc.OutputWindow != RealSwapChainCandidates[
-                SelectedRealSwapChainCandidate].window) {
-            return FailRendererInitialization(
-                2,
-                "MapSense: renderer initialization rejected a swap chain without the selected bounded window candidate.");
-        }
-
-        ComPtr<ID3D12Device> queueDevice;
-        const bool queueDeviceAvailable = CommandQueue
-            && SUCCEEDED(CommandQueue->GetDevice(
-                IID_PPV_ARGS(&queueDevice)))
-            && queueDevice != nullptr;
-        const bool sameDeviceIdentity = queueDeviceAvailable
-            && SameComIdentity(queueDevice.Get(), swapChainDevice.Get());
-        const auto deviceSelection = Detail::SelectRendererDevice(
-            true,
-            queueDeviceAvailable,
-            swapChainDevice != nullptr,
-            sameDeviceIdentity);
-        if (deviceSelection == Detail::RendererDeviceSelection::Rejected) {
-            RendererPoisoned = true;
-            return FailRendererInitialization(
-                3,
-                "MapSense: exact swap-chain command queue has no usable queue or swap-chain device; GPU rendering is disabled.");
-        }
-        ComPtr<ID3D12Device> device = queueDevice;
-
-        GameWindow = swapDesc.OutputWindow;
-        PublishedGameWindow.store(GameWindow, std::memory_order_release);
-        ActiveSwapChain = swapChain;
-        BackBufferFormat = swapDesc.BufferDesc.Format == DXGI_FORMAT_UNKNOWN
-            ? DXGI_FORMAT_R8G8B8A8_UNORM
-            : swapDesc.BufferDesc.Format;
-
-        D3D12_DESCRIPTOR_HEAP_DESC srvDesc{};
-        srvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        srvDesc.NumDescriptors = MapSenseSrvDescriptorCount;
-        srvDesc.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
-        if (deviceSelection
-                == Detail::RendererDeviceSelection::ExactCreationQueue
-            && !WrappedQueueDeviceInfoLogged.exchange(
-                true, std::memory_order_acq_rel)) {
-            LogInfo(
-                "MapSense: accepted the exact creation-time swap-chain command queue across distinct COM device wrappers after both device lookups succeeded.");
-        }
-        if (FAILED(device->CreateDescriptorHeap(
-                &srvDesc,
-                IID_PPV_ARGS(&SrvHeap)))) {
-            return FailRendererInitialization(
-                4,
+        const D3D12_DESCRIPTOR_HEAP_DESC srvDesc{
+            .Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+            .NumDescriptors = MapSenseSrvDescriptorCount,
+            .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+        if (FAILED(Device.device->CreateDescriptorHeap(
+                &srvDesc, IID_PPV_ARGS(&SrvHeap)))) {
+            return FailRendererInitialization(1,
                 "MapSense: renderer initialization failed at SRV heap creation.");
         }
-        GpuDiagnostics::NameObject(SrvHeap.Get(), L"RuffnecKk MapSense SRV heap");
-
-        D3D12_DESCRIPTOR_HEAP_DESC rtvDesc{};
-        rtvDesc.Type = D3D12_DESCRIPTOR_HEAP_TYPE_RTV;
-        rtvDesc.NumDescriptors = swapDesc.BufferCount;
-        if (FAILED(device->CreateDescriptorHeap(
-                &rtvDesc,
-                IID_PPV_ARGS(&RtvHeap)))) {
-            return FailRendererInitialization(
-                5,
-                "MapSense: renderer initialization failed at RTV heap creation.");
-        }
-        GpuDiagnostics::NameObject(RtvHeap.Get(), L"RuffnecKk MapSense RTV heap");
-
-        Frames.clear();
-        Frames.resize(swapDesc.BufferCount);
-        auto descriptor = RtvHeap->GetCPUDescriptorHandleForHeapStart();
-        const UINT descriptorSize = device->GetDescriptorHandleIncrementSize(
-            D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
-        for (UINT index = 0U; index < swapDesc.BufferCount; ++index) {
-            auto& frame = Frames[index];
-            if (FAILED(device->CreateCommandAllocator(
-                    D3D12_COMMAND_LIST_TYPE_DIRECT,
-                    IID_PPV_ARGS(&frame.allocator)))) {
-                return FailRendererInitialization(
-                    6,
-                    "MapSense: renderer initialization failed at command allocator creation.");
-            }
-            GpuDiagnostics::NameObject(frame.allocator.Get(), L"RuffnecKk MapSense frame allocator");
-            if (FAILED(swapChain->GetBuffer(
-                    index,
-                    IID_PPV_ARGS(&frame.renderTarget)))) {
-                return FailRendererInitialization(
-                    7,
-                    "MapSense: renderer initialization failed at back-buffer lookup.");
-            }
-            frame.descriptor = descriptor;
-            device->CreateRenderTargetView(
-                frame.renderTarget.Get(), nullptr, descriptor);
-            descriptor.ptr += descriptorSize;
-        }
-        OverlaySlots.clear();
-        OverlaySlots.resize(swapDesc.BufferCount + OverlayExtraSlots);
-        OverlaySlotCursor = 0U;
-        for (auto& slot : OverlaySlots) {
-            if (FAILED(device->CreateCommandAllocator(
-                    D3D12_COMMAND_LIST_TYPE_DIRECT,
-                    IID_PPV_ARGS(&slot.allocator)))) {
-                return FailRendererInitialization(
-                    6,
-                    "MapSense: renderer initialization failed at command allocator creation.");
-            }
-            GpuDiagnostics::NameObject(slot.allocator.Get(), L"RuffnecKk MapSense overlay allocator");
-        }
-        const auto backBufferDesc = Frames.front().renderTarget->GetDesc();
-        const auto menuScale = ComputeMapSenseMenuScale(backBufferDesc.Height);
-
-        if (FAILED(device->CreateCommandList(
-                0U,
-                D3D12_COMMAND_LIST_TYPE_DIRECT,
-                Frames[0].allocator.Get(),
-                nullptr,
-                IID_PPV_ARGS(&CommandList)))) {
-            return FailRendererInitialization(
-                8,
-                "MapSense: renderer initialization failed at command-list creation.");
-        }
-        GpuDiagnostics::NameObject(CommandList.Get(), L"RuffnecKk MapSense host command list");
-        if (FAILED(CommandList->Close())) {
-            return FailRendererInitialization(
-                9,
-                "MapSense: renderer initialization failed while closing the command list.");
-        }
-        if (FAILED(device->CreateFence(
-                0U,
-                D3D12_FENCE_FLAG_NONE,
-                IID_PPV_ARGS(&Fence)))) {
-            return FailRendererInitialization(
-                10,
-                "MapSense: renderer initialization failed at fence creation.");
-        }
-        GpuDiagnostics::NameObject(Fence.Get(), L"RuffnecKk MapSense submission fence");
-        FenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!FenceEvent) {
-            return FailRendererInitialization(
-                11,
-                "MapSense: renderer initialization failed at fence-event creation.");
-        }
+        static_cast<void>(SrvHeap->SetName(L"RuffnecKk MapSense SRV heap"));
 
         IMGUI_CHECKVERSION();
         if (ImGui::CreateContext() == nullptr) {
-            return FailRendererInitialization(
-                12,
+            return FailRendererInitialization(2,
                 "MapSense: renderer initialization failed at ImGui context creation.");
         }
         ImGuiContextCreated = true;
         ImGuiIO& io = ImGui::GetIO();
         io.IniFilename = nullptr;
+        io.LogFilename = nullptr;
         io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard;
-        // D2R remains the sole cursor owner. MapSense consumes panel mouse
-        // input without asking the Win32 backend to show a second OS cursor.
+        // D2R remains the sole cursor owner.
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
-        ImFont* const mapSenseDefaultFont =
+        ImGui::GetPlatformIO().Platform_SetImeDataFn = StoreCaret;
+        auto* const sharedFont =
             AddLocalizedMapSenseFont(*io.Fonts, MapSenseDefaultFontSize);
-        if (mapSenseDefaultFont == nullptr) {
-            return FailRendererInitialization(
-                13,
+        if (sharedFont == nullptr) {
+            return FailRendererInitialization(3,
                 "MapSense: renderer initialization failed while adding its localized font atlas.");
         }
-        io.FontDefault = mapSenseDefaultFont;
-        MapSenseAutomaticMenuScale = menuScale;
-        MapSenseMenuFontCount = 0U;
-        ActiveMapSenseFontProfile = ResolveLocalizedFontProfile(CurrentUiLanguage());
-        const auto menuFontsReady = AddMapSenseLanguageFonts(*io.Fonts,
-            ActiveMapSenseFontProfile, mapSenseDefaultFont);
-        if (!menuFontsReady) {
-            return FailRendererInitialization(
-                13,
+        io.FontDefault = sharedFont;
+        MapSenseAutomaticMenuScale = ComputeMapSenseMenuScale(Device.height);
+        ActiveMapSenseFontProfile =
+            ResolveLocalizedFontProfile(CurrentUiLanguage());
+        if (!AddMapSenseLanguageFonts(*io.Fonts,
+                ActiveMapSenseFontProfile, sharedFont)) {
+            return FailRendererInitialization(3,
                 "MapSense: renderer initialization failed while adding its selectable settings-menu fonts.");
         }
         MapSenseAutomapFont = AddAutomapMapSenseFont(*io.Fonts);
         if (!MapSenseAutomapFontPath.empty()
             && MapSenseAutomapFont == nullptr) {
-            LogWarning(
-                "MapSense: D2R Exocet font could not be loaded; automap labels use the localized system fallback.");
+            LogWarning("MapSense: D2R Exocet font could not be loaded; automap labels use the localized system fallback.");
         } else if (MapSenseAutomapFont != nullptr) {
-            LogInfo(
-                "MapSense: automap labels use D2R's Exocet font from the active mod package.");
+            LogInfo("MapSense: automap labels use D2R's Exocet font from the active mod package.");
         }
         ImGui::StyleColorsDark();
-        if (!ImGui_ImplWin32_Init(GameWindow)) {
-            return FailRendererInitialization(
-                14,
-                "MapSense: renderer initialization failed at ImGui Win32 startup.");
-        }
-        ImGuiWin32Initialized = true;
-        // MapSense owns the first/default atlas font. Optional clients attach
-        // their fonts before the DX12 backend creates the shared font texture.
-        NotifyContextCreatedLocked(externalClients);
-        if (!ImGui_ImplDX12_Init(
-                device.Get(),
-                static_cast<int>(OverlaySlots.size()),
-                BackBufferFormat,
-                SrvHeap.Get(),
-                SrvHeap->GetCPUDescriptorHandleForHeapStart(),
-                SrvHeap->GetGPUDescriptorHandleForHeapStart())) {
-            return FailRendererInitialization(
-                15,
+        if (!CreateBackendLocked()) {
+            return FailRendererInitialization(4,
                 "MapSense: renderer initialization failed at ImGui DirectX 12 startup.");
         }
-        ImGuiDx12Initialized = true;
-        if (!ImGui_ImplDX12_CreateDeviceObjects()) {
-            return FailRendererInitialization(
-                16,
-                "MapSense: renderer initialization failed while creating ImGui device objects.");
-        }
-        if (InitializePrimeMhChestTexturesLocked(device.Get())) {
-            PrimeMhTexturesReadyPublished.store(
-                true, std::memory_order_release);
-            LogInfo(
-                "MapSense: exact PrimeMH chest and special-chest textures are ready.");
-        } else {
-            PrimeMhTexturesReadyPublished.store(
-                false, std::memory_order_release);
-            LogWarning(
-                "MapSense: PrimeMH chest textures could not be initialized; chest markers use the procedural fallback.");
-        }
-        if (RendererPoisoned)
-            return FailRendererInitialization(18,
-                "MapSense: renderer initialization stopped after GPU synchronization failed.");
-        if (MapSenseAutomapSpritePath.empty()) {
-            // The duplicate external terrain underlay is intentionally
-            // retired. An absent path is the configured state, not a failed
-            // runtime asset, so keep the optional readiness flag false
-            // without emitting a misleading warning.
-            AutomapSpriteAtlasReadyPublished.store(
-                false, std::memory_order_release);
-        } else if (InitializeAutomapSpriteTextureLocked(device.Get())) {
-            AutomapSpriteAtlasReadyPublished.store(
-                true, std::memory_order_release);
-            LogInfo(
-                "MapSense: exact automap sprite atlas is ready for the generated map underlay.");
-        } else {
-            AutomapSpriteAtlasReadyPublished.store(
-                false, std::memory_order_release);
-            LogWarning(
-                "MapSense: automap sprite atlas is unavailable or invalid; the generated map underlay remains fail-closed.");
-        }
-
-        if (RendererPoisoned)
-            return FailRendererInitialization(18,
-                "MapSense: renderer initialization stopped after GPU synchronization failed.");
-        LastFrameTime = std::chrono::steady_clock::now();
+        // From here the frame's command list refers to our objects.
+        GpuProvenIdle = false;
+        InitializeTexturesLocked(frame.commandList);
         RendererInitialized = true;
-        RendererInitializedPublished.store(true, std::memory_order_release);
-        if (!QueueInputSubclassInstallLocked()
-            && !InputQueueWarningLogged.exchange(
-                true, std::memory_order_acq_rel)) {
-            LogWarning(
-                "MapSense: input subclass installation could not be queued on D2R's UI thread.");
-        }
-        std::array<char, 192> menuScaleMessage{};
-        const int menuScaleWritten = std::snprintf(
-            menuScaleMessage.data(),
-            menuScaleMessage.size(),
-            "MapSense: settings menu automatic scale %.3f for the %llux%llu D3D12 back buffer; %zu selectable font sizes are ready.",
+        char message[192]{};
+        std::snprintf(message, sizeof(message),
+            "MapSense: settings menu automatic scale %.3f for the %ux%u back buffer; %zu selectable font sizes are ready.",
             static_cast<double>(MapSenseAutomaticMenuScale),
-            static_cast<unsigned long long>(backBufferDesc.Width),
-            static_cast<unsigned long long>(backBufferDesc.Height),
-            MapSenseMenuFontCount);
-        if (menuScaleWritten > 0) LogInfo(menuScaleMessage.data());
-        LogInfo("MapSense: in-frame D3D12/ImGui host initialized on D2R's window.");
+            Device.width, Device.height, MapSenseMenuFontCount);
+        LogInfo(message);
         LogRendererInitTiming(trigger, initStarted);
         return true;
-    }
-    catch (...) {
-        return FailRendererInitialization(
-            17,
+    } catch (...) {
+        return FailRendererInitialization(5,
             "MapSense: renderer initialization failed with an unexpected exception.");
     }
 }
 
-// Language initialization can finish after graphics startup. Add only the
-// requested MapSense set, once per profile/context, at a GPU-idle frame
-// boundary. Existing ImFont objects and io.FontDefault stay intact for clients.
+// D2R's language can become ready after the renderer. Existing ImFont objects
+// and io.FontDefault stay intact.
 [[nodiscard]] auto EnsureMapSenseLanguageFontsLocked() noexcept -> bool {
     const auto language = CurrentUiLanguage();
     const auto profile = ResolveLocalizedFontProfile(language);
     if (profile == ActiveMapSenseFontProfile) return true;
     if (MapSenseLabelFonts[static_cast<std::size_t>(profile)] == nullptr) {
-        if (!WaitForGpuIdleLocked()) {
-            RendererPoisoned = true;
-            RendererInitializedPublished.store(false, std::memory_order_release);
-            LogWarning("MapSense: language font upload was refused because GPU work did not finish safely.");
-            return false;
-        }
-        ImGui_ImplDX12_InvalidateDeviceObjects();
         auto ready = false;
         try {
             auto& io = ImGui::GetIO();
             ready = AddMapSenseLanguageFonts(*io.Fonts, profile, io.FontDefault)
-                && ImGui_ImplDX12_CreateDeviceObjects();
+                && RebuildBackendLocked();
         } catch (...) {
             ready = false;
         }
         if (!ready) {
-            RendererPoisoned = true;
-            RendererInitializedPublished.store(false, std::memory_order_release);
-            LogWarning("MapSense: localized font upload failed; overlay submission stopped safely.");
+            RendererInitialized = false;
+            RendererFailed = true;
+            LogWarning("MapSense: localized font upload failed; overlay drawing stopped safely.");
             return false;
         }
     }
@@ -2980,689 +1680,274 @@ auto InitializeRenderer(
     return true;
 }
 
-auto RenderPanelFrame(
-    IDXGISwapChain3* swapChain,
-    const std::array<ExternalClientEntry, MaximumExternalClients>&
-        externalClients) noexcept -> bool {
-    const UINT frameIndex = swapChain->GetCurrentBackBufferIndex();
-    if (frameIndex >= Frames.size()) return false;
-    auto& frame = Frames[frameIndex];
-    if (OverlaySlots.empty()) return false;
-    auto& slot = OverlaySlots[OverlaySlotCursor % OverlaySlots.size()];
-    // Never begin a recording pass on an allocator (or reuse ImGui's frame
-    // buffers) before the GPU completed that slot's previous submission. The
-    // slot is OverlaySlots.size() overlay frames old, so it has completed
-    // unless the GPU is far behind; then this frame goes without the overlay
-    // instead of blocking D2R's present.
-    const auto completed = Fence ? Fence->GetCompletedValue() : 0U;
-    if (!Fence || completed == UINT64_MAX) {
-        if (!WaitForFenceValueLocked(slot.fenceValue)) {
-            RendererPoisoned = true;
-            RendererInitializedPublished.store(false, std::memory_order_release);
-            LogWarning(
-                "MapSense: the current overlay frame did not reach its fence safely.");
-            return false;
-        }
-    } else if (completed < slot.fenceValue) {
-        OverlayFramesSkipped.fetch_add(1U, std::memory_order_relaxed);
-        return true;
-    }
-
-    if (!EnsureMapSenseLanguageFontsLocked()) return false;
+void RenderPanelFrameLocked(const Graphics::RenderFrame& frame,
+        const Input::GameWindowInfo& window) noexcept {
     const auto now = std::chrono::steady_clock::now();
     const float deltaSeconds = LastFrameTime.time_since_epoch().count() == 0
-        ? (1.0F / 60.0F)
+        ? 0.0F
         : std::chrono::duration<float>(now - LastFrameTime).count();
     LastFrameTime = now;
 
-    auto externalFrame = MakeExternalFrameContextLocked();
-    for (const auto& client : externalClients) {
-        if (client.beforeFrame != nullptr)
-            client.beforeFrame(&externalFrame, client.userData);
-    }
-
-    ImGui_ImplDX12_NewFrame();
     ImGuiIO& io = ImGui::GetIO();
-    if (MenuOpen.load(std::memory_order_acquire)
-        || OwnedMouseButtons.load(std::memory_order_acquire) != 0U
-        || HasExternalFrameClient(externalClients)) {
-        ImGui_ImplWin32_NewFrame();
-    } else {
-        // Nothing reads ImGui input while only MapSense's own map overlay
-        // draws. The backend's new-frame would ask for the cursor position
-        // every frame (no mouse messages are fed with the menu closed), a
-        // display-server round trip under Wine; only the display size is needed.
-        RECT clientRect{};
-        if (GameWindow != nullptr) GetClientRect(GameWindow, &clientRect);
-        io.DisplaySize = ImVec2(
-            static_cast<float>(clientRect.right - clientRect.left),
-            static_cast<float>(clientRect.bottom - clientRect.top));
-    }
+    io.DisplaySize = ImVec2(static_cast<float>(frame.width),
+        static_cast<float>(frame.height));
     io.DeltaTime = deltaSeconds > 0.0F && deltaSeconds <= 0.1F
         ? deltaSeconds
         : (1.0F / 60.0F);
+    if (std::exchange(ClearImGuiFocus, false)) {
+        io.ClearInputKeys();
+        ImGui::SetWindowFocus(nullptr);
+    }
+    FeedTextShortcutsLocked();
+    ImGui_ImplDX12_NewFrame();
     ImGui::NewFrame();
 
     D3D12ImGuiPanelBounds bounds{};
     bool open = MenuOpen.load(std::memory_order_acquire);
-    const bool inputReady = InputSubclassInstalled.load(
-        std::memory_order_acquire);
-    if (open && inputReady && Callbacks.drawPanel) {
+    if (open && Callbacks.drawPanel) {
         const auto menuScale = ResolveActiveMapSenseMenuScale();
         auto* const menuFont = FindMapSenseMenuFont(menuScale);
         if (menuFont != nullptr) ImGui::PushFont(menuFont);
-        bounds = Callbacks.drawPanel(
-            &open,
-            menuScale,
-            Callbacks.userData);
+        bounds = Callbacks.drawPanel(&open, menuScale, Callbacks.userData);
         if (menuFont != nullptr) ImGui::PopFont();
         LogMapSenseMenuScaleSelection(menuScale);
     }
     if (!open) bounds = {};
-    TextInputActive.store(
-        open && ImGui::GetIO().WantTextInput, std::memory_order_release);
     MenuOpen.store(open, std::memory_order_release);
-    PublishPanelBounds(bounds);
-    AwaitingFirstBounds.store(
-        open && !inputReady, std::memory_order_release);
+    PanelBounds = bounds;
+    AwaitingFirstBounds = false;
+    const bool focused = (window.flags & static_cast<std::uint32_t>(
+        Input::GameWindowFlags::Focused)) != 0U;
+    const bool wantsText = open && focused && io.WantTextInput;
 
     if (Callbacks.drawOwnedOverlay != nullptr)
         Callbacks.drawOwnedOverlay(Callbacks.userData);
 
-    externalFrame.displayWidth = io.DisplaySize.x;
-    externalFrame.displayHeight = io.DisplaySize.y;
-    for (const auto& client : externalClients) {
-        if (client.render != nullptr)
-            client.render(&externalFrame, client.userData);
-    }
-
     ImGui::Render();
-    ImDrawData* const drawData = ImGui::GetDrawData();
+    UpdateTextSessionLocked(wantsText);
+    auto* const drawData = ImGui::GetDrawData();
     if (drawData == nullptr
         || !ShouldSubmitD3D12DrawData(
             drawData->CmdListsCount, drawData->TotalVtxCount)) {
-        return true;
-    }
-
-    HRESULT result = slot.allocator->Reset();
-    if (FAILED(result)) {
-        RendererPoisoned = true;
-        RendererInitializedPublished.store(false, std::memory_order_release);
-        RecordGpuFailureLocked("command allocator reset", result);
-        LogWarning(
-            "MapSense: GPU rendering disabled after command-allocator reset failed.");
-        return false;
-    }
-    result = CommandList->Reset(slot.allocator.Get(), nullptr);
-    if (FAILED(result)) {
-        RendererPoisoned = true;
-        RendererInitializedPublished.store(false, std::memory_order_release);
-        RecordGpuFailureLocked("command list reset", result);
-        LogWarning(
-            "MapSense: GPU rendering disabled after command-list reset failed.");
-        return false;
-    }
-
-    D3D12_RESOURCE_BARRIER barrier{};
-    barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    barrier.Transition.pResource = frame.renderTarget.Get();
-    barrier.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    barrier.Transition.StateBefore = D3D12_RESOURCE_STATE_PRESENT;
-    barrier.Transition.StateAfter = D3D12_RESOURCE_STATE_RENDER_TARGET;
-    CommandList->ResourceBarrier(1U, &barrier);
-    CommandList->OMSetRenderTargets(
-        1U, &frame.descriptor, FALSE, nullptr);
-    ID3D12DescriptorHeap* heaps[]{SrvHeap.Get()};
-    CommandList->SetDescriptorHeaps(1U, heaps);
-    ImGui_ImplDX12_RenderDrawData(drawData, CommandList.Get());
-    const auto oldState = barrier.Transition.StateBefore;
-    barrier.Transition.StateBefore = barrier.Transition.StateAfter;
-    barrier.Transition.StateAfter = oldState;
-    CommandList->ResourceBarrier(1U, &barrier);
-    result = CommandList->Close();
-    if (FAILED(result)) {
-        RendererPoisoned = true;
-        RendererInitializedPublished.store(false, std::memory_order_release);
-        RecordGpuFailureLocked("command list close", result);
-        LogWarning(
-            "MapSense: GPU rendering disabled after command-list close failed.");
-        return false;
-    }
-
-    ID3D12CommandList* commandLists[]{CommandList.Get()};
-    CommandQueue->ExecuteCommandLists(1U, commandLists);
-    const std::uint64_t fenceValue = NextFenceValue++;
-    GpuDiagnostics::RecordSubmission(fenceValue, "overlay draw");
-    if (!SignalGpuFenceLocked(fenceValue, "overlay signal")) {
-        RendererPoisoned = true;
-        RendererInitializedPublished.store(false, std::memory_order_release);
-        LogWarning(
-            "MapSense: GPU rendering disabled after command-queue signaling failed.");
-        return false;
-    }
-    slot.fenceValue = fenceValue;
-    frame.fenceValue = fenceValue;
-    ++OverlaySlotCursor;
-    RenderedFrames.fetch_add(1U, std::memory_order_relaxed);
-    return true;
-}
-
-auto IsDeviceRemovalResult(HRESULT result) noexcept -> bool {
-    return result == DXGI_ERROR_DEVICE_REMOVED
-        || result == DXGI_ERROR_DEVICE_HUNG
-        || result == DXGI_ERROR_DEVICE_RESET
-        || result == DXGI_ERROR_DRIVER_INTERNAL_ERROR;
-}
-
-void RecordDeviceRemovalLocked(
-    IDXGISwapChain3* swapChain,
-    HRESULT presentResult) noexcept {
-    RendererPoisoned = true;
-    RendererResetPending = true;
-    RendererInitializedPublished.store(false, std::memory_order_release);
-    if (DeviceRemovalWarningLogged.exchange(true, std::memory_order_acq_rel))
         return;
-
-    HRESULT deviceReason = presentResult;
-    ComPtr<ID3D12Device> device;
-    if (swapChain != nullptr
-        && SUCCEEDED(swapChain->GetDevice(IID_PPV_ARGS(&device)))) {
-        deviceReason = device->GetDeviceRemovedReason();
     }
-    GpuDiagnostics::RecordFailure(device.Get(), "Present", presentResult, LogWarning);
-    char message[256]{};
-    const int written = std::snprintf(
-        message,
-        sizeof(message),
-        "MapSense: Present reported device removal (present=0x%08lX, reason=0x%08lX); all further plugin GPU submissions are blocked.",
-        static_cast<unsigned long>(
-            static_cast<std::uint32_t>(presentResult)),
-        static_cast<unsigned long>(
-            static_cast<std::uint32_t>(deviceReason)));
-    if (written > 0) LogWarning(message);
+    GpuProvenIdle = false;
+    ID3D12DescriptorHeap* const heaps[]{SrvHeap.Get()};
+    frame.commandList->SetDescriptorHeaps(1U, heaps);
+    ImGui_ImplDX12_RenderDrawData(drawData, frame.commandList);
+    ++Status.renderedFrames;
+    if (!std::exchange(FirstFrameLogged, true)) {
+        char message[192]{};
+        std::snprintf(message, sizeof(message),
+            "MapSense: first overlay frame recorded into the loader's command list; target=%ux%u format=%u client=%dx%d buffers=%u.",
+            frame.width, frame.height, frame.format, window.clientWidth,
+            window.clientHeight, Device.backBufferCount);
+        LogInfo(message);
+    }
 }
 
-auto STDMETHODCALLTYPE HookPresent(
-    IDXGISwapChain3* swapChain,
-    UINT syncInterval,
-    UINT flags) noexcept -> HRESULT {
-    HookCallGuard hookCall;
-    PresentCalls.fetch_add(1U, std::memory_order_relaxed);
-    PresentFn original{};
-    {
-        std::scoped_lock lock(HostMutex);
-        original = OriginalPresent;
-        if (original != nullptr
-            && !RendererPoisoned
-            && !RendererResetPending) {
-            // Registration and rendering share HostMutex, so this is the one
-            // stable client snapshot used for this complete Present pass.
-            const auto externalClients = CopyExternalClients();
-            const bool hasExternalClient = HasExternalFrameClient(
-                externalClients);
-            const bool wantsOwnedOverlay
-                = Callbacks.wantsOwnedOverlay != nullptr
-                && Callbacks.wantsOwnedOverlay(Callbacks.userData);
-            const bool wantsFrame = MenuOpen.load(std::memory_order_acquire)
-                || OwnedMouseButtons.load(std::memory_order_acquire) != 0U
-                || wantsOwnedOverlay
-                || hasExternalClient;
-            const auto work = Detail::SelectPresentRendererWork(
-                wantsFrame,
-                WarmRequestPending.load(std::memory_order_acquire),
-                RendererInitialized);
-            if (work != Detail::PresentRendererWork::None
-                && (!RendererInitialized
-                    || ActiveSwapChain == swapChain)
-                && SelectRealSwapChainCandidateLocked(swapChain)
-                && SelectExactSwapChainQueueLocked(swapChain)) {
-                if (work != Detail::PresentRendererWork::Frame) {
-                    // One attempt per request: a failed warm build is not
-                    // retried per Present; the on-demand path still applies.
-                    const auto reason = WarmRequestReason.load(
-                        std::memory_order_acquire);
-                    WarmRequestPending.store(false, std::memory_order_release);
-                    if (work == Detail::PresentRendererWork::WarmInitialize) {
-                        InitializeRenderer(swapChain, externalClients,
-                            WarmInitTriggerName(reason));
-                    } else {
-                        static_cast<void>(EnsureMapSenseLanguageFontsLocked());
-                    }
-                } else if (!RendererInitialized) {
-                    InitializeRenderer(swapChain, externalClients,
-                        "overlay-frame");
-                }
-                if (work == Detail::PresentRendererWork::Frame
-                    && RendererInitialized) {
-                    if (!InputSubclassInstalled.load(
-                            std::memory_order_acquire)
-                        && !QueueInputSubclassInstallLocked()
-                        && !InputQueueWarningLogged.exchange(
-                            true, std::memory_order_acq_rel)) {
-                        LogWarning(
-                            "MapSense: input subclass installation retry could not be queued.");
-                    }
-                    // Client overlays remain live while the MapSense settings
-                    // panel is collapsed.
-                    RenderPanelFrame(swapChain, externalClients);
-                }
-            }
-        }
+void __cdecl OnRender(const D2RL::PluginContext*,
+        const Graphics::RenderFrame* frame, void*) noexcept {
+    if (frame == nullptr || frame->structSize < Graphics::RenderFrameSize)
+        return;
+    std::scoped_lock lock(HostMutex);
+    if (!Configured) return;
+    ++Status.renderCallbacks;
+
+    const bool wantsFrame = MenuOpen.load(std::memory_order_acquire)
+        || OwnedMouseButtons != 0U
+        || (Callbacks.wantsOwnedOverlay != nullptr
+            && Callbacks.wantsOwnedOverlay(Callbacks.userData));
+    const bool warm = WarmRequestPending.load(std::memory_order_acquire);
+    if (!wantsFrame && !warm) {
+        EndTextSessionLocked();
+        return;
     }
-    // Never hold HostMutex across D2R/DXGI code. Shutdown disables hooks and
-    // waits for HookCallGuard before removing the trampoline behind this copy.
-    const HRESULT result = original != nullptr
-        ? original(swapChain, syncInterval, flags)
-        : DXGI_ERROR_INVALID_CALL;
-    if (IsDeviceRemovalResult(result)) {
-        std::scoped_lock lock(HostMutex);
-        RecordDeviceRemovalLocked(swapChain, result);
+
+    Input::GameWindowInfo window{};
+    window.structSize = Input::GameWindowInfoSize;
+    if (State != DeviceState::Ready || RendererFailed
+        || frame->commandList == nullptr || frame->format != Device.format
+        || frame->width == 0U || frame->height == 0U
+        || InputApi->getGameWindowInfo(Callbacks.context, &window)
+            != Input::Result::Success
+        || window.clientWidth <= 0 || window.clientHeight <= 0
+        || (window.flags & static_cast<std::uint32_t>(
+            Input::GameWindowFlags::Minimized)) != 0U) {
+        ++Status.framesSkipped;
+        // A menu that is not drawn owns no input.
+        AwaitingFirstBounds = false;
+        PanelBounds = {};
+        EndTextSessionLocked();
+        return;
     }
-    return result;
+    PublishedGameWindow.store(reinterpret_cast<HWND>(window.window),
+        std::memory_order_release);
+    ClientToTarget = {
+        static_cast<float>(frame->width)
+            / static_cast<float>(window.clientWidth),
+        static_cast<float>(frame->height)
+            / static_cast<float>(window.clientHeight)};
+
+    // One attempt per warm request; the first wanted frame also builds.
+    WarmRequestPending.store(false, std::memory_order_release);
+    if (!RendererInitialized && !InitializeRendererLocked(*frame, wantsFrame
+            ? "overlay-frame"
+            : WarmInitTriggerName(
+                WarmRequestReason.load(std::memory_order_acquire)))) {
+        return;
+    }
+    if (!EnsureMapSenseLanguageFontsLocked()) return;
+    if (wantsFrame) RenderPanelFrameLocked(*frame, window);
 }
 
-auto STDMETHODCALLTYPE HookResizeBuffers(
-    IDXGISwapChain3* swapChain,
-    UINT bufferCount,
-    UINT width,
-    UINT height,
-    DXGI_FORMAT format,
-    UINT flags) noexcept -> HRESULT {
-    HookCallGuard hookCall;
-    ResizeBuffersFn original{};
-    bool resetRenderer{};
-    {
-        std::scoped_lock lock(HostMutex);
-        original = OriginalResizeBuffers;
-        resetRenderer = RendererInitialized && ActiveSwapChain == swapChain;
-        if (resetRenderer) {
-            RendererResetPending = true;
-            RendererInitializedPublished.store(
-                false, std::memory_order_release);
-        }
-    }
-    if (resetRenderer && !RemoveInputSubclassSynchronously()) {
-        std::scoped_lock lock(HostMutex);
-        RendererResetPending = false;
-        RendererInitializedPublished.store(
-            RendererInitialized, std::memory_order_release);
-        LogWarning(
-            "MapSense: ResizeBuffers was deferred because the D2R input subclass could not be removed safely.");
-        return DXGI_ERROR_INVALID_CALL;
-    }
-    if (resetRenderer) {
-        std::scoped_lock lock(HostMutex);
-        if (RendererInitialized && ActiveSwapChain == swapChain)
-            ResetRendererStateLocked();
-        if (WarmInitArmed.load(std::memory_order_acquire)) {
-            WarmRequestReason.store(static_cast<std::uint8_t>(
-                D3D12ImGuiWarmInitReason::ResizeBuffers),
-                std::memory_order_release);
-            WarmRequestPending.store(true, std::memory_order_release);
-        }
-    }
-    return original != nullptr
-        ? original(
-            swapChain, bufferCount, width, height, format, flags)
-        : DXGI_ERROR_INVALID_CALL;
+void LogDeviceNoticeLocked(const Graphics::DeviceEvent& event) noexcept {
+    if (LoggedDeviceNotices >= MaximumLoggedDeviceNotices) return;
+    ++LoggedDeviceNotices;
+    constexpr std::array<const char*, 4> Names{
+        "DeviceReady", "BeforeResize", "AfterResize", "DeviceClosing"};
+    const auto change = static_cast<std::size_t>(event.change);
+    char message[224]{};
+    std::snprintf(message, sizeof(message),
+        "MapSense: device notice %s; gpu-idle=%s; %ux%u format=%u buffers=%u; renderer=%s.",
+        change < Names.size() ? Names[change] : "unknown",
+        GpuProvenIdle ? "yes" : "no", event.info.width, event.info.height,
+        event.info.format, event.info.backBufferCount,
+        RendererInitialized ? "built" : "none");
+    LogInfo(message);
 }
 
-auto ResolveD3D12CreateDevice() noexcept -> D3D12CreateDeviceFn {
-    HMODULE d3d12Module = GetModuleHandleW(L"d3d12.dll");
-    if (!d3d12Module) d3d12Module = LoadLibraryW(L"d3d12.dll");
-    return d3d12Module
-        ? reinterpret_cast<D3D12CreateDeviceFn>(
-            GetProcAddress(d3d12Module, "D3D12CreateDevice"))
-        : nullptr;
-}
+// Can run on another thread than the UI thread. The loader never runs it
+// beside a render callback of this plugin.
+void __cdecl OnDevice(const D2RL::PluginContext*,
+        const Graphics::DeviceEvent* event, void*) noexcept {
+    if (event == nullptr || event->structSize < Graphics::DeviceEventSize)
+        return;
+    std::scoped_lock lock(HostMutex);
+    if ((event->flags & static_cast<std::uint32_t>(
+            Graphics::DeviceEventFlags::GpuIdle)) != 0U) GpuProvenIdle = true;
+    LogDeviceNoticeLocked(*event);
+    ++Status.deviceNotices;
 
-auto BuildFactoryMethodTable() noexcept -> bool {
-    ComPtr<IDXGIFactory2> factory;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
-    std::memcpy(
-        FactoryMethods.data(),
-        *reinterpret_cast<void***>(factory.Get()),
-        FactoryMethodCount * sizeof(void*));
-    return true;
-}
-
-enum class CompositionProbeStage {
-    D3D12Resolve,
-    Factory,
-    Device,
-    Queue,
-    Allocator,
-    CommandList,
-    SwapChain,
-    SwapChain3,
-};
-
-struct CompositionProbeResult {
-    CompositionProbeStage stage{CompositionProbeStage::D3D12Resolve};
-    HRESULT result{E_FAIL};
-};
-
-[[nodiscard]] auto CompositionProbeStageName(
-    CompositionProbeStage stage) noexcept -> const char* {
-    switch (stage) {
-    case CompositionProbeStage::D3D12Resolve: return "d3d12-resolve";
-    case CompositionProbeStage::Factory: return "factory";
-    case CompositionProbeStage::Device: return "device";
-    case CompositionProbeStage::Queue: return "queue";
-    case CompositionProbeStage::Allocator: return "allocator";
-    case CompositionProbeStage::CommandList: return "command-list";
-    case CompositionProbeStage::SwapChain: return "composition-swap-chain";
-    case CompositionProbeStage::SwapChain3: return "swap-chain3";
-    }
-    return "unknown";
-}
-
-auto BuildMethodTableWithoutWindow(
-    CompositionProbeResult* probeResult) noexcept -> bool {
-    if (probeResult == nullptr) return false;
-    const auto createDevice = ResolveD3D12CreateDevice();
-    if (!createDevice) {
-        probeResult->stage = CompositionProbeStage::D3D12Resolve;
-        probeResult->result = HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
-        return false;
+    switch (event->change) {
+    case Graphics::DeviceChange::BeforeResize:
+        // No back buffer or view of ours survives a render callback.
+        State = DeviceState::Resizing;
+        return;
+    case Graphics::DeviceChange::DeviceClosing:
+        ReleaseRendererLocked();
+        Device = {};
+        State = DeviceState::None;
+        return;
+    case Graphics::DeviceChange::DeviceReady:
+    case Graphics::DeviceChange::AfterResize:
+        break;
+    default:
+        return;
     }
 
-    ComPtr<IDXGIFactory2> factory;
-    ComPtr<ID3D12Device> device;
-    ComPtr<ID3D12CommandQueue> queue;
-    ComPtr<ID3D12CommandAllocator> allocator;
-    ComPtr<ID3D12GraphicsCommandList> commandList;
-    ComPtr<IDXGISwapChain1> swapChain1;
-    ComPtr<IDXGISwapChain3> swapChain3;
+    Device = event->info;
+    State = Device.device != nullptr && Device.backBufferCount != 0U
+        ? DeviceState::Ready : DeviceState::None;
+    if (RendererFailed && GpuProvenIdle) {
+        ReleaseRendererLocked();
+        RendererFailed = false;
+    }
+    if (!RendererInitialized) return;
 
-    HRESULT result = CreateDXGIFactory1(IID_PPV_ARGS(&factory));
-    if (FAILED(result)) {
-        probeResult->stage = CompositionProbeStage::Factory;
-        probeResult->result = result;
-        return false;
-    }
-    result = createDevice(
-            nullptr,
-            D3D_FEATURE_LEVEL_11_0,
-            IID_PPV_ARGS(&device));
-    if (FAILED(result)) {
-        probeResult->stage = CompositionProbeStage::Device;
-        probeResult->result = result;
-        return false;
-    }
-    D3D12_COMMAND_QUEUE_DESC queueDesc{};
-    queueDesc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-    result = device->CreateCommandQueue(
-            &queueDesc,
-            IID_PPV_ARGS(&queue));
-    if (FAILED(result)) {
-        probeResult->stage = CompositionProbeStage::Queue;
-        probeResult->result = result;
-        return false;
-    }
-    result = device->CreateCommandAllocator(
-            D3D12_COMMAND_LIST_TYPE_DIRECT,
-            IID_PPV_ARGS(&allocator));
-    if (FAILED(result)) {
-        probeResult->stage = CompositionProbeStage::Allocator;
-        probeResult->result = result;
-        return false;
-    }
-    result = device->CreateCommandList(
-            0U,
-            D3D12_COMMAND_LIST_TYPE_DIRECT,
-            allocator.Get(),
-            nullptr,
-            IID_PPV_ARGS(&commandList));
-    if (FAILED(result)) {
-        probeResult->stage = CompositionProbeStage::CommandList;
-        probeResult->result = result;
-        return false;
-    }
-
-    DXGI_SWAP_CHAIN_DESC1 swapDesc{};
-    swapDesc.Width = 100U;
-    swapDesc.Height = 100U;
-    swapDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    swapDesc.SampleDesc.Count = 1U;
-    swapDesc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    swapDesc.BufferCount = 2U;
-    swapDesc.Scaling = DXGI_SCALING_STRETCH;
-    swapDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
-    swapDesc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-    const HRESULT swapChainResult
-        = FactoryHooksInstalled
-            && OriginalCreateSwapChainForComposition != nullptr
-        ? OriginalCreateSwapChainForComposition(
-            factory.Get(), queue.Get(), &swapDesc, nullptr, &swapChain1)
-        : factory->CreateSwapChainForComposition(
-            queue.Get(), &swapDesc, nullptr, &swapChain1);
-    if (FAILED(swapChainResult)) {
-        probeResult->stage = CompositionProbeStage::SwapChain;
-        probeResult->result = swapChainResult;
-        return false;
-    }
-    result = swapChain1.As(&swapChain3);
-    if (FAILED(result)) {
-        probeResult->stage = CompositionProbeStage::SwapChain3;
-        probeResult->result = result;
-        return false;
-    }
-
-    std::memcpy(
-        Methods.data(),
-        *reinterpret_cast<void***>(device.Get()),
-        44U * sizeof(void*));
-    std::memcpy(
-        Methods.data() + 44U,
-        *reinterpret_cast<void***>(queue.Get()),
-        19U * sizeof(void*));
-    std::memcpy(
-        Methods.data() + 63U,
-        *reinterpret_cast<void***>(allocator.Get()),
-        9U * sizeof(void*));
-    std::memcpy(
-        Methods.data() + 72U,
-        *reinterpret_cast<void***>(commandList.Get()),
-        60U * sizeof(void*));
-    std::memcpy(
-        Methods.data() + SwapChainMethodTableOffset,
-        *reinterpret_cast<void***>(swapChain3.Get()),
-        18U * sizeof(void*));
-    probeResult->stage = CompositionProbeStage::SwapChain;
-    probeResult->result = S_OK;
-    return true;
-}
-
-auto BuildMethodTableFromCapturedRealSwapChain() noexcept -> bool {
-    if (Detail::SelectRendererMethodDiscoveryPath(
-            false,
-            {},
-            QualifiedForegroundRealSwapChainMethods,
-            false)
-        != Detail::RendererMethodDiscoveryPath::CapturedRealSwapChain) {
-        return false;
-    }
-    Methods[PresentMethod] = QualifiedForegroundRealSwapChainMethods.present;
-    Methods[ResizeBuffersMethod] =
-        QualifiedForegroundRealSwapChainMethods.resizeBuffers;
-    return true;
-}
-
-[[nodiscard]] auto RendererMethodTargetSourceName(
-    RendererMethodTargetSource source) noexcept -> const char* {
-    switch (source) {
-    case RendererMethodTargetSource::None: return "none";
-    case RendererMethodTargetSource::CompositionProbe:
-        return "composition-probe";
-    case RendererMethodTargetSource::CapturedRealSwapChain:
-        return "bounded-real-swap-chain";
-    }
-    return "unknown";
-}
-
-[[nodiscard]] auto IsPermanentMinHookFailure(MH_STATUS status) noexcept
-    -> bool {
-    return status == MH_ERROR_ALREADY_CREATED
-        || status == MH_ERROR_NOT_EXECUTABLE
-        || status == MH_ERROR_UNSUPPORTED_FUNCTION
-        || status == MH_ERROR_MODULE_NOT_FOUND
-        || status == MH_ERROR_FUNCTION_NOT_FOUND;
-}
-
-void LogMinHookInstallationFailure(
-    const char* stage,
-    const char* source,
-    MH_STATUS status) noexcept {
-    const bool permanent = IsPermanentMinHookFailure(status);
-    if (permanent)
-        PermanentMinHookInstallFailure.store(true, std::memory_order_release);
-    if (permanent) {
-        if (PermanentMinHookInstallFailureLogged.exchange(
-                true, std::memory_order_acq_rel)) {
+    const bool compatible = Built.device == Device.device
+        && Built.format == Device.format
+        && Built.backBufferCount == Device.backBufferCount;
+    // The menu font sizes follow the height of the picture.
+    if (compatible && ComputeMapSenseMenuScale(Device.height)
+            == MapSenseAutomaticMenuScale) {
+        if (GpuProvenIdle) ReleaseRetiredBackendsLocked();
+        if (!GpuProvenIdle || NextFontDescriptor < FontSrvDescriptorCount / 2U)
             return;
+    }
+    if (!GpuProvenIdle) {
+        if (compatible) {
+            LogWarning("MapSense: the menu keeps its previous font sizes; the GPU was not idle at this resize.");
+        } else {
+            State = DeviceState::WaitingForGpu;
+            LogWarning("MapSense: drawing paused until the loader confirms that the GPU is idle.");
         }
-    } else if (TransientMinHookInstallFailureLogged.exchange(
-                   true, std::memory_order_acq_rel)) {
         return;
     }
-    char message[320]{};
-    const int written = std::snprintf(
-        message,
-        sizeof(message),
-        "MapSense: MinHook installation failed (stage=%s, source=%s, status=%s, permanent=%s).",
-        stage != nullptr ? stage : "unknown",
-        source != nullptr ? source : "unknown",
-        MH_StatusToString(status),
-        permanent ? "true" : "false");
-    if (written > 0) LogWarning(message);
+    ReleaseRendererLocked();
+    if (WarmInitArmed.load(std::memory_order_acquire)) {
+        WarmRequestReason.store(static_cast<std::uint8_t>(
+            D3D12ImGuiWarmInitReason::ResizeBuffers),
+            std::memory_order_release);
+        WarmRequestPending.store(true, std::memory_order_release);
+    }
 }
 
-auto CreateAndEnableHook(
-    std::size_t methodIndex,
-    void* detour,
-    void** original,
-    const char* stage,
-    RendererMethodTargetSource source) noexcept -> bool {
-    if (methodIndex >= Methods.size() || !Methods[methodIndex]) {
-        LogMinHookInstallationFailure(
-            stage, RendererMethodTargetSourceName(source),
-            MH_ERROR_NOT_EXECUTABLE);
+[[nodiscard]] auto RegisterListeners(
+        const D2RL::PluginContext* context) noexcept -> bool {
+    using Event = Input::InputEventMask;
+    const Graphics::DeviceListenerRegistration device{
+        .structSize = Graphics::DeviceListenerRegistrationSize,
+        .callback = OnDevice};
+    const Graphics::RenderListenerRegistration render{
+        .structSize = Graphics::RenderListenerRegistrationSize,
+        .phase = D2RL::Overlay::Phase::AfterGameUi,
+        .callback = OnRender};
+    Input::InputListenerRegistration input{
+        .structSize = Input::InputListenerRegistrationSize,
+        .stage = Input::InputStage::First,
+        .devices = static_cast<std::uint32_t>(Input::InputDeviceMask::Mouse)
+            | static_cast<std::uint32_t>(Input::InputDeviceMask::Keyboard),
+        .events = static_cast<std::uint32_t>(Event::MouseMove)
+            | static_cast<std::uint32_t>(Event::MouseButton)
+            | static_cast<std::uint32_t>(Event::Wheel)
+            | static_cast<std::uint32_t>(Event::Key),
+        .callback = OnInput};
+    const Input::WindowListenerRegistration window{
+        .structSize = Input::WindowListenerRegistrationSize,
+        .callback = OnWindow};
+    if (GraphicsApi->registerDeviceListener(context, &device, &Listeners.device)
+            != Graphics::Result::Success
+        || GraphicsApi->registerRenderListener(
+            context, &render, &Listeners.render) != Graphics::Result::Success
+        || InputApi->registerInputListener(context, &input, &Listeners.input)
+            != Input::Result::Success
+        || InputApi->registerWindowListener(
+            context, &window, &Listeners.window) != Input::Result::Success) {
         return false;
     }
-    const MH_STATUS created = MH_CreateHook(
-        Methods[methodIndex], detour, original);
-    if (created != MH_OK) {
-        LogMinHookInstallationFailure(
-            stage, RendererMethodTargetSourceName(source), created);
-        return false;
-    }
-    const MH_STATUS enabled = MH_EnableHook(Methods[methodIndex]);
-    if (enabled == MH_OK) return true;
-    LogMinHookInstallationFailure(
-        stage, RendererMethodTargetSourceName(source), enabled);
-    MH_RemoveHook(Methods[methodIndex]);
-    if (original) *original = nullptr;
-    return false;
+    input.priority = INT_MIN;
+    input.events &= ~static_cast<std::uint32_t>(Event::MouseMove);
+    input.callback = OnForwardedInput;
+    return InputApi->registerInputListener(
+        context, &input, &Listeners.forwarded) == Input::Result::Success;
 }
 
-auto CreateAndEnableFactoryHook(
-    std::size_t methodIndex,
-    void* detour,
-    void** original,
-    const char* stage) noexcept -> bool {
-    if (methodIndex >= FactoryMethods.size()
-        || !FactoryMethods[methodIndex]) {
-        LogMinHookInstallationFailure(
-            stage, "factory-ownership", MH_ERROR_NOT_EXECUTABLE);
-        return false;
+// Waits for running callbacks, so the caller must not hold HostMutex.
+void UnregisterListeners(const D2RL::PluginContext* context,
+        bool includeDevice) noexcept {
+    if (Listeners.render != Graphics::InvalidListenerHandle)
+        static_cast<void>(GraphicsApi->unregisterListener(
+            context, Listeners.render));
+    for (const auto handle : {
+            Listeners.input, Listeners.forwarded, Listeners.window}) {
+        if (handle != Input::InvalidListenerHandle)
+            static_cast<void>(InputApi->unregisterListener(context, handle));
     }
-    const MH_STATUS created = MH_CreateHook(
-        FactoryMethods[methodIndex], detour, original);
-    if (created != MH_OK) {
-        LogMinHookInstallationFailure(stage, "factory-ownership", created);
-        return false;
-    }
-    const MH_STATUS enabled = MH_EnableHook(FactoryMethods[methodIndex]);
-    if (enabled == MH_OK) return true;
-    LogMinHookInstallationFailure(stage, "factory-ownership", enabled);
-    MH_RemoveHook(FactoryMethods[methodIndex]);
-    if (original) *original = nullptr;
-    return false;
+    if (includeDevice && Listeners.device != Graphics::InvalidListenerHandle)
+        static_cast<void>(GraphicsApi->unregisterListener(
+            context, Listeners.device));
+    Listeners = {.device = includeDevice
+        ? Graphics::InvalidListenerHandle : Listeners.device};
 }
 
-void RemoveOwnedHook(std::size_t methodIndex) noexcept {
-    if (methodIndex >= Methods.size() || !Methods[methodIndex]) return;
-    MH_DisableHook(Methods[methodIndex]);
-    MH_RemoveHook(Methods[methodIndex]);
-}
-
-void RemoveOwnedFactoryHook(std::size_t methodIndex) noexcept {
-    if (methodIndex >= FactoryMethods.size()
-        || !FactoryMethods[methodIndex]) {
-        return;
-    }
-    MH_DisableHook(FactoryMethods[methodIndex]);
-    MH_RemoveHook(FactoryMethods[methodIndex]);
-}
-
-void WaitForActiveHookCalls() noexcept {
-    while (ActiveHookCalls.load(std::memory_order_acquire) != 0U)
-        Sleep(1U);
-}
-
-auto AttachClientToLiveContextLocked(
-    const ExternalClientEntry& incoming,
-    const ExternalClientEntry* replaced) noexcept -> bool {
-    if (!ContextCallbacksActive || !ImGuiContextCreated) return true;
-    const bool contextChanged = replaced == nullptr
-        || replaced->contextCreated != incoming.contextCreated
-        || replaced->contextDestroying != incoming.contextDestroying
-        || replaced->userData != incoming.userData;
-    if (!contextChanged) return true;
-    if (!WaitForGpuIdleLocked()) {
-        LogWarning(
-            "MapSense: a late overlay client could not join while GPU work was active.");
-        return false;
-    }
-
-    if (ImGuiDx12Initialized) ImGui_ImplDX12_InvalidateDeviceObjects();
-    const auto frame = MakeExternalFrameContextLocked();
-    if (replaced != nullptr && replaced->contextDestroying != nullptr)
-        replaced->contextDestroying(&frame, replaced->userData);
-    if (incoming.contextCreated != nullptr)
-        incoming.contextCreated(&frame, incoming.userData);
-
-    if (!ImGuiDx12Initialized || ImGui_ImplDX12_CreateDeviceObjects())
-        return true;
-
-    // Restore the previous client lifecycle if the shared atlas could not be
-    // uploaded. Registration remains transactional from the registry's view.
-    if (incoming.contextDestroying != nullptr)
-        incoming.contextDestroying(&frame, incoming.userData);
-    if (replaced != nullptr && replaced->contextCreated != nullptr)
-        replaced->contextCreated(&frame, replaced->userData);
-    if (ImGuiDx12Initialized
-        && !ImGui_ImplDX12_CreateDeviceObjects()) {
-        LogWarning(
-            "MapSense: the ImGui device objects could not be restored after a client registration failure.");
-    }
-    return false;
-}
 } // namespace
 
 void SetD3D12ImGuiAutomapFontPath(const wchar_t* path) noexcept {
     std::scoped_lock lock(HostMutex);
-    if (Configured || HooksInstalled || RendererInitialized) return;
-    MapSenseAutomapFontPath.clear();
-    if (path == nullptr) return;
-    constexpr std::size_t MaximumFontPathCharacters = 32'767U;
-    std::size_t length{};
-    while (length < MaximumFontPathCharacters && path[length] != L'\0')
-        ++length;
-    if (length == MaximumFontPathCharacters) return;
+    if (Configured || RendererInitialized) return;
     try {
-        MapSenseAutomapFontPath.assign(path, length);
+        MapSenseAutomapFontPath = path != nullptr ? path : L"";
     } catch (...) {
         MapSenseAutomapFontPath.clear();
     }
@@ -3670,24 +1955,16 @@ void SetD3D12ImGuiAutomapFontPath(const wchar_t* path) noexcept {
 
 void SetD3D12ImGuiAutomapSpritePath(const wchar_t* path) noexcept {
     std::scoped_lock lock(HostMutex);
-    if (Configured || HooksInstalled || RendererInitialized) return;
-    MapSenseAutomapSpritePath.clear();
-    if (path == nullptr) return;
-    constexpr std::size_t MaximumPathCharacters = 32'767U;
-    std::size_t length{};
-    while (length < MaximumPathCharacters && path[length] != L'\0')
-        ++length;
-    if (length == MaximumPathCharacters) return;
+    if (Configured || RendererInitialized) return;
     try {
-        MapSenseAutomapSpritePath.assign(path, length);
+        MapSenseAutomapSpritePath = path != nullptr ? path : L"";
     } catch (...) {
         MapSenseAutomapSpritePath.clear();
     }
 }
 
 auto GetD3D12ImGuiAutomapFont() noexcept -> ImFont* {
-    // Called only from callbacks serialized by HostMutex on Present. Reset
-    // clears the pointer before destroying the atlas.
+    // Called only from draw callbacks, which hold HostMutex.
     return MapSenseAutomapFont;
 }
 
@@ -3703,9 +1980,6 @@ auto GetD3D12ImGuiAutomapSpriteTexture() noexcept
 
 auto GetD3D12ImGuiPrimeMhChestTexture(
         bool specialChest) noexcept -> D3D12ImGuiTextureView {
-    // The Present callbacks and renderer lifecycle are serialized by the
-    // recursive host mutex. Taking it here also keeps this accessor safe for
-    // future diagnostics outside the render callback.
     std::scoped_lock lock(HostMutex);
     return specialChest
         ? PrimeMhSuperChestTextureView
@@ -3714,338 +1988,66 @@ auto GetD3D12ImGuiPrimeMhChestTexture(
 
 auto InitializeD3D12ImGuiHost(
     D3D12ImGuiHostCallbacks callbacks) noexcept -> bool {
-    const bool configured = callbacks.drawPanel != nullptr
-        && callbacks.ownedOverlayDismissal != nullptr
-        && callbacks.queueUiTask != nullptr;
-    if (configured) PreloadLocalizedMapSenseFonts();
+    if (callbacks.context == nullptr || callbacks.drawPanel == nullptr
+        || callbacks.ownedOverlayDismissal == nullptr) return false;
+    InfoLogger.store(callbacks.info, std::memory_order_release);
+    WarningLogger.store(callbacks.warning, std::memory_order_release);
+    if (callbacks.context->QueryService(&GraphicsApi)
+            != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasGraphicsServiceField(
+            GraphicsApi, D2RL::GraphicsServiceUnregisterListenerFieldEnd)
+        || callbacks.context->QueryService(&InputApi)
+            != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasInputServiceField(
+            InputApi, D2RL::InputServiceUnregisterListenerFieldEnd)) {
+        LogWarning("MapSense: D2RLoader's GraphicsService v1 or InputService listeners are unavailable; the overlay is off.");
+        return false;
+    }
+    PreloadLocalizedMapSenseFonts();
     {
         std::scoped_lock lock(HostMutex);
         Callbacks = callbacks;
-        Configured = configured;
-        ClientsAccepting.store(true, std::memory_order_release);
-        ConfiguredPublished.store(Configured, std::memory_order_release);
-        InfoLogger.store(callbacks.info, std::memory_order_release);
-        WarningLogger.store(callbacks.warning, std::memory_order_release);
+        Configured = true;
     }
-    if (!configured) return false;
-    return TryInstallD3D12ImGuiHooks();
-}
-
-auto TryInstallD3D12ImGuiHooks() noexcept -> bool {
-    std::scoped_lock lock(HostMutex);
-    if (!Configured) return false;
-    if (SelectedRealSwapChainMethodsConflicted) return false;
-    if (HooksInstalled) {
-        // Retry keeps qualifying only bounded foreground HWND candidates. It
-        // deliberately cannot elect a COM identity; HookPresent does that for
-        // the exact object that is actually presented.
-        RefreshForegroundRealSwapChainMethodQualificationLocked();
-        return !RendererPoisoned
-            && SelectedRealSwapChainCandidate != NoRealSwapChainCandidate;
-    }
-    if (RendererPoisoned) return false;
-    if (PermanentMinHookInstallFailure.load(std::memory_order_acquire))
-        return false;
-    GpuDiagnostics::ConfigureBeforeDeviceCreation(LogInfo, LogWarning);
-
-    if (!MinHookReady) {
-        const MH_STATUS initialized = MH_Initialize();
-        if (initialized != MH_OK
-            && initialized != MH_ERROR_ALREADY_INITIALIZED) {
-            LogMinHookInstallationFailure(
-                "initialize", "host", initialized);
-            return false;
-        }
-        MinHookReady = true;
-        MinHookInitializedByHost = initialized == MH_OK;
-    }
-
-    const auto rollbackFactoryHooks = []() noexcept -> bool {
-        if (OriginalCreateSwapChainForComposition != nullptr)
-            RemoveOwnedFactoryHook(CreateSwapChainForCompositionMethod);
-        if (OriginalCreateSwapChainForCoreWindow != nullptr)
-            RemoveOwnedFactoryHook(CreateSwapChainForCoreWindowMethod);
-        if (OriginalCreateSwapChainForHwnd != nullptr)
-            RemoveOwnedFactoryHook(CreateSwapChainForHwndMethod);
-        if (OriginalCreateSwapChain != nullptr)
-            RemoveOwnedFactoryHook(CreateSwapChainMethod);
-        OriginalResizeBuffers = nullptr;
-        OriginalPresent = nullptr;
-        OriginalCreateSwapChainForComposition = nullptr;
-        OriginalCreateSwapChainForCoreWindow = nullptr;
-        OriginalCreateSwapChainForHwnd = nullptr;
-        OriginalCreateSwapChain = nullptr;
-        FactoryHooksInstalled = false;
-        FactoryMethods = {};
-        if (MinHookInitializedByHost) MH_Uninitialize();
-        MinHookReady = false;
-        MinHookInitializedByHost = false;
-        return false;
-    };
-
-    if (!FactoryHooksInstalled) {
-        FactoryMethods = {};
-        if (!BuildFactoryMethodTable()
-            || !CreateAndEnableFactoryHook(
-                CreateSwapChainMethod,
-                reinterpret_cast<void*>(HookCreateSwapChain),
-                reinterpret_cast<void**>(&OriginalCreateSwapChain),
-                "factory-create-swap-chain")
-            || !CreateAndEnableFactoryHook(
-                CreateSwapChainForHwndMethod,
-                reinterpret_cast<void*>(HookCreateSwapChainForHwnd),
-                reinterpret_cast<void**>(&OriginalCreateSwapChainForHwnd),
-                "factory-create-swap-chain-for-hwnd")
-            || !CreateAndEnableFactoryHook(
-                CreateSwapChainForCoreWindowMethod,
-                reinterpret_cast<void*>(HookCreateSwapChainForCoreWindow),
-                reinterpret_cast<void**>(
-                    &OriginalCreateSwapChainForCoreWindow),
-                "factory-create-swap-chain-for-core-window")
-            || !CreateAndEnableFactoryHook(
-                CreateSwapChainForCompositionMethod,
-                reinterpret_cast<void*>(HookCreateSwapChainForComposition),
-                reinterpret_cast<void**>(
-                    &OriginalCreateSwapChainForComposition),
-                "factory-create-swap-chain-for-composition")) {
-            return rollbackFactoryHooks();
-        }
-        FactoryHooksInstalled = true;
-        LogInfo(
-            "MapSense: early DXGI swap-chain ownership hooks installed before D2R graphics initialization.");
-    }
-
-    RefreshForegroundRealSwapChainMethodQualificationLocked();
-
-    Methods = {};
-    CompositionProbeResult compositionProbe{};
-    const bool compositionProbeReady = BuildMethodTableWithoutWindow(
-        &compositionProbe);
-    if (!compositionProbeReady) {
-        if (!CompositionProbeFailureLogged.exchange(
-                true, std::memory_order_acq_rel)) {
-            char message[256]{};
-            const int written = std::snprintf(
-                message,
-                sizeof(message),
-                "MapSense: D3D12 composition method discovery is unavailable (stage=%s, result=0x%08lX).",
-                CompositionProbeStageName(compositionProbe.stage),
-                static_cast<unsigned long>(
-                    static_cast<std::uint32_t>(compositionProbe.result)));
-            if (written > 0) LogInfo(message);
-        }
-    }
-    const Detail::RendererMethodPair compositionProbeMethods{
-        .present = Methods[PresentMethod],
-        .resizeBuffers = Methods[ResizeBuffersMethod],
-    };
-    RendererMethodTargetSource selectedMethodSource{
-        RendererMethodTargetSource::None};
-    switch (Detail::SelectRendererMethodDiscoveryPath(
-        compositionProbeReady,
-        compositionProbeMethods,
-        QualifiedForegroundRealSwapChainMethods,
-        false)) {
-    case Detail::RendererMethodDiscoveryPath::CompositionProbe:
-        selectedMethodSource = RendererMethodTargetSource::CompositionProbe;
-        break;
-    case Detail::RendererMethodDiscoveryPath::CapturedRealSwapChain:
-        Methods = {};
-        if (BuildMethodTableFromCapturedRealSwapChain()) {
-            if (!RealSwapChainFallbackLogged.exchange(
-                true, std::memory_order_acq_rel)) {
-                LogInfo(
-                    "MapSense: using consistent Present and ResizeBuffers targets captured from a bounded real direct-queue swap chain.");
-            }
-            selectedMethodSource = RendererMethodTargetSource::CapturedRealSwapChain;
-        } else {
-            Methods = {};
-        }
-        break;
-    case Detail::RendererMethodDiscoveryPath::ProbeRealMismatch:
-        Methods = {};
-        PoisonRendererForMethodTargetMismatchLocked(
-            "MapSense: composition probe targets differ from bounded real swap-chain targets; MapSense GPU submission is fail-closed.");
-        break;
-    case Detail::RendererMethodDiscoveryPath::Unavailable:
-        Methods = {};
-        break;
-    }
-    if (Methods[PresentMethod] == nullptr || Methods[ResizeBuffersMethod] == nullptr) {
-        if (!PresentDiscoveryWaitingLogged.exchange(
-                true, std::memory_order_acq_rel)) {
-            LogInfo(
-                "MapSense: D3D12 Present method discovery is pending while early swap-chain ownership hooks remain active.");
-        }
+    if (!RegisterListeners(callbacks.context)) {
+        LogWarning("MapSense: D2RLoader refused a graphics or input listener; the overlay is off.");
+        UnregisterListeners(callbacks.context, true);
+        std::scoped_lock lock(HostMutex);
+        Configured = false;
+        Callbacks = {};
         return false;
     }
-
-    const auto rollbackRenderHooks = []() noexcept -> bool {
-        if (OriginalResizeBuffers != nullptr)
-            RemoveOwnedHook(ResizeBuffersMethod);
-        if (OriginalPresent != nullptr) RemoveOwnedHook(PresentMethod);
-        OriginalResizeBuffers = nullptr;
-        OriginalPresent = nullptr;
-        InstalledRendererMethods = {};
-        InstalledRendererMethodSource = RendererMethodTargetSource::None;
-        return false;
-    };
-    if (!CreateAndEnableHook(
-            PresentMethod,
-            reinterpret_cast<void*>(HookPresent),
-            reinterpret_cast<void**>(&OriginalPresent),
-            "present",
-            selectedMethodSource)
-        || !CreateAndEnableHook(
-            ResizeBuffersMethod,
-            reinterpret_cast<void*>(HookResizeBuffers),
-            reinterpret_cast<void**>(&OriginalResizeBuffers),
-            "resize-buffers",
-            selectedMethodSource)) {
-        return rollbackRenderHooks();
+    {
+        std::scoped_lock lock(HostMutex);
+        Status.listenersRegistered = true;
     }
-
-    InstalledRendererMethods = {
-        .present = Methods[PresentMethod],
-        .resizeBuffers = Methods[ResizeBuffersMethod],
-    };
-    InstalledRendererMethodSource = selectedMethodSource;
-    HooksInstalled = true;
-    HooksInstalledPublished.store(true, std::memory_order_release);
-    PresentDiscoveryWaitingLogged.store(false, std::memory_order_release);
-    LogInfo(
-        "MapSense: fail-closed D3D12 hooks installed with exact swap-chain command-queue ownership.");
-    // Keep the bounded retry worker alive until HookPresent elects the exact
-    // foreground COM identity. This lets late foreground evidence reconcile
-    // composition-first targets without letting retry select an identity.
-    return SelectedRealSwapChainCandidate != NoRealSwapChainCandidate;
+    LogInfo("MapSense: GraphicsService host registered (device, render, input and window listeners); no presentation hook and no window subclass.");
+    return true;
 }
 
 void ShutdownD3D12ImGuiHost() noexcept {
+    const D2RL::PluginContext* context{};
+    bool gpuObjects{};
     {
         std::scoped_lock lock(HostMutex);
-        if (HooksInstalled) {
-            // Disable first so no new hook entry can race resource teardown.
-            MH_DisableHook(Methods[ResizeBuffersMethod]);
-            MH_DisableHook(Methods[PresentMethod]);
-            HooksInstalledPublished.store(false, std::memory_order_release);
-        }
-        if (FactoryHooksInstalled) {
-            MH_DisableHook(
-                FactoryMethods[CreateSwapChainForCompositionMethod]);
-            MH_DisableHook(
-                FactoryMethods[CreateSwapChainForCoreWindowMethod]);
-            MH_DisableHook(FactoryMethods[CreateSwapChainForHwndMethod]);
-            MH_DisableHook(FactoryMethods[CreateSwapChainMethod]);
-        }
-        RendererResetPending = true;
-        MenuOpen.store(false, std::memory_order_release);
-        AwaitingFirstBounds.store(false, std::memory_order_release);
-        PublishPanelBounds({});
-    }
-
-    WaitForActiveHookCalls();
-    const bool inputSubclassRemoved = RemoveInputSubclassSynchronously();
-    if (!inputSubclassRemoved) {
-        if (!PinHostModuleForResidualSubclass()) {
-            LogWarning(
-                "MapSense: waiting for the D2R input subclass to acknowledge removal before unload.");
-            while (!RemoveInputSubclassSynchronously()) Sleep(1U);
-        }
-        else {
-            LogWarning(
-                "MapSense: D2R retained the input subclass; the host module was pinned for process-lifetime safety.");
-        }
-    }
-
-    {
-        std::scoped_lock lock(HostMutex);
-        ResetRendererStateLocked(
-            inputSubclassRemoved
-                || !InputSubclassInstalled.load(std::memory_order_acquire));
-        CommandQueue.Reset();
-        CapturedQueue.store(nullptr, std::memory_order_release);
-        SwapChainQueueBindings.clear();
-        if (HooksInstalled) {
-            MH_RemoveHook(Methods[ResizeBuffersMethod]);
-            MH_RemoveHook(Methods[PresentMethod]);
-        }
-        if (FactoryHooksInstalled) {
-            MH_RemoveHook(
-                FactoryMethods[CreateSwapChainForCompositionMethod]);
-            MH_RemoveHook(
-                FactoryMethods[CreateSwapChainForCoreWindowMethod]);
-            MH_RemoveHook(FactoryMethods[CreateSwapChainForHwndMethod]);
-            MH_RemoveHook(FactoryMethods[CreateSwapChainMethod]);
-        }
-        if (MinHookInitializedByHost) MH_Uninitialize();
-        MinHookReady = false;
-        MinHookInitializedByHost = false;
-        HooksInstalled = false;
-        FactoryHooksInstalled = false;
-        HooksInstalledPublished.store(false, std::memory_order_release);
-        OriginalResizeBuffers = nullptr;
-        OriginalPresent = nullptr;
-        OriginalCreateSwapChainForComposition = nullptr;
-        OriginalCreateSwapChainForCoreWindow = nullptr;
-        OriginalCreateSwapChainForHwnd = nullptr;
-        OriginalCreateSwapChain = nullptr;
-        Methods = {};
-        FactoryMethods = {};
-        RendererPoisoned = false;
-        UnboundSwapChainWarningLogged.store(false, std::memory_order_release);
-        DeviceRemovalWarningLogged.store(false, std::memory_order_release);
-        PresentDiscoveryWaitingLogged.store(false, std::memory_order_release);
-        CompositionProbeFailureLogged.store(false, std::memory_order_release);
-        RealSwapChainFallbackLogged.store(false, std::memory_order_release);
-        RealSwapChainReplacementLogged.store(false, std::memory_order_release);
-        RealSwapChainCandidateConflictLogged.store(
-            false, std::memory_order_release);
-        RealSwapChainSelectedConflictLogged.store(
-            false, std::memory_order_release);
-        RealSwapChainQueryFailureLogged.store(false, std::memory_order_release);
-        RealSwapChainInvalidPairLogged.store(false, std::memory_order_release);
-        ProbeRealMismatchLogged.store(false, std::memory_order_release);
-        WrappedQueueDeviceInfoLogged.store(false, std::memory_order_release);
-        TransientMinHookInstallFailureLogged.store(
-            false, std::memory_order_release);
-        PermanentMinHookInstallFailureLogged.store(
-            false, std::memory_order_release);
-        PermanentMinHookInstallFailure.store(false, std::memory_order_release);
-        RealSwapChainCandidates = {};
-        SelectedRealSwapChainCandidate = NoRealSwapChainCandidate;
-        NextRealSwapChainCandidateGeneration = 1U;
-        QualifiedForegroundRealSwapChainMethods = {};
-        SelectedRealSwapChainMethodsConflicted = false;
-        InstalledRendererMethods = {};
-        InstalledRendererMethodSource = RendererMethodTargetSource::None;
-        MenuOpen.store(false, std::memory_order_release);
-        AwaitingFirstBounds.store(false, std::memory_order_release);
-        PublishPanelBounds({});
-        Callbacks = {};
+        if (!Configured) return;
         Configured = false;
-        ConfiguredPublished.store(false, std::memory_order_release);
-        InfoLogger.store(nullptr, std::memory_order_release);
-        WarningLogger.store(nullptr, std::memory_order_release);
+        context = Callbacks.context;
+        Status.listenersRegistered = false;
+        MenuOpen.store(false, std::memory_order_release);
+        // The loader sends DeviceClosing before it unloads a plugin. When it
+        // could not, it keeps this DLL loaded and the GPU objects stay alive.
+        if (SrvHeap && GpuProvenIdle) ReleaseRendererLocked();
+        gpuObjects = SrvHeap != nullptr;
+        if (gpuObjects) {
+            LogWarning("MapSense: the loader has not confirmed that the GPU is idle; renderer objects stay alive.");
+        }
     }
-}
-
-void ShutdownD3D12ImGuiHostAndNotifyClients() noexcept {
-    ClientsAccepting.store(false, std::memory_order_release);
-    ShutdownD3D12ImGuiHost();
-
-    std::array<ExternalClientEntry, MaximumExternalClients> clients{};
-    {
-        std::scoped_lock lock(ExternalClientMutex);
-        clients = ExternalClients;
-        ExternalClients = {};
-    }
-    // Renderer resources and all MapSense hooks are already gone. A client
-    // may now safely install its autonomous host from this callback.
-    for (const auto& client : clients) {
-        if (client.hostStopped != nullptr)
-            client.hostStopped(client.userData);
-    }
+    UnregisterListeners(context, !gpuObjects);
+    std::scoped_lock lock(HostMutex);
+    Callbacks = {};
+    InfoLogger.store(nullptr, std::memory_order_release);
+    WarningLogger.store(nullptr, std::memory_order_release);
 }
 
 void RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason reason) noexcept {
@@ -4057,44 +2059,20 @@ void RequestD3D12ImGuiWarmInit(D3D12ImGuiWarmInitReason reason) noexcept {
 
 void ToggleD3D12ImGuiMenu() noexcept {
     std::scoped_lock lock(HostMutex);
-    bool wasOpen = MenuOpen.load(std::memory_order_acquire);
-    while (!MenuOpen.compare_exchange_weak(
-        wasOpen,
-        !wasOpen,
-        std::memory_order_acq_rel,
-        std::memory_order_acquire)) {
-    }
-    const bool isOpen = !wasOpen;
-    AwaitingFirstBounds.store(isOpen, std::memory_order_release);
-    if (!isOpen) {
-        const bool releasedOwnedButton = CancelOwnedMouseButtons();
-        const HWND window = PublishedGameWindow.load(std::memory_order_acquire);
-        if (releasedOwnedButton && window != nullptr && GetCapture() == window) {
-            ReleaseCapture();
-        }
-        PublishPanelBounds({});
-    }
+    SetD3D12ImGuiMenuOpen(!MenuOpen.load(std::memory_order_acquire));
 }
 
 void SetD3D12ImGuiMenuOpen(bool open) noexcept {
-    // RenderPanelFrame reads, lets the panel mutate, and republishes this state
-    // while holding HostMutex. Serialize lifecycle changes with that complete
-    // transition so a late Present cannot undo GameLeft or LocalPlayerReady.
+    // The render callback reads, lets the panel mutate, and republishes this
+    // state under HostMutex, so a late frame cannot undo GameLeft.
     std::scoped_lock lock(HostMutex);
     const bool changed = MenuOpen.exchange(open, std::memory_order_acq_rel)
         != open;
-    if (changed && open)
-        AwaitingFirstBounds.store(true, std::memory_order_release);
+    if (changed && open) AwaitingFirstBounds = true;
     if (!open) {
-        const bool releasedOwnedButton = CancelOwnedMouseButtons();
-        const HWND window = PublishedGameWindow.load(std::memory_order_acquire);
-        if (releasedOwnedButton
-            && window != nullptr
-            && GetCapture() == window) {
-            ReleaseCapture();
-        }
-        AwaitingFirstBounds.store(false, std::memory_order_release);
-        PublishPanelBounds({});
+        CancelOwnedMouseButtonsLocked();
+        AwaitingFirstBounds = false;
+        PanelBounds = {};
     }
 }
 
@@ -4103,158 +2081,20 @@ auto IsD3D12ImGuiMenuOpen() noexcept -> bool {
 }
 
 auto GetD3D12ImGuiHostStatus() noexcept -> D3D12ImGuiHostStatus {
-    return D3D12ImGuiHostStatus{
-        .presentCalls = PresentCalls.load(std::memory_order_relaxed),
-        .directQueueCaptures = ExactQueueBindings.load(
-            std::memory_order_relaxed),
-        .rendererInitAttempts = RendererInitAttempts.load(
-            std::memory_order_relaxed),
-        .rendererInitFailures = RendererInitFailures.load(
-            std::memory_order_relaxed),
-        .renderedFrames = RenderedFrames.load(std::memory_order_relaxed),
-        .overlayFramesSkipped = OverlayFramesSkipped.load(std::memory_order_relaxed),
-        .lastInitFailureStage = LastInitFailureStage.load(
-            std::memory_order_relaxed),
-        .configured = ConfiguredPublished.load(std::memory_order_acquire),
-        .hooksInstalled = HooksInstalledPublished.load(
-            std::memory_order_acquire),
-        .commandQueueReady = CapturedQueue.load(
-            std::memory_order_acquire) != nullptr,
-        .rendererInitialized = RendererInitializedPublished.load(
-            std::memory_order_acquire),
-        .inputSubclassInstalled = InputSubclassInstalledPublished.load(
-            std::memory_order_acquire),
-        .primeMhChestTexturesReady = PrimeMhTexturesReadyPublished.load(
-            std::memory_order_acquire),
-        .automapSpriteAtlasReady = AutomapSpriteAtlasReadyPublished.load(
-            std::memory_order_acquire),
-        .menuOpen = MenuOpen.load(std::memory_order_acquire),
-        .gameWindow = PublishedGameWindow.load(std::memory_order_acquire),
-    };
+    std::scoped_lock lock(HostMutex);
+    auto status = Status;
+    status.rendererInitialized = RendererInitialized;
+    status.primeMhChestTexturesReady =
+        static_cast<bool>(PrimeMhChestTextureView);
+    status.menuOpen = MenuOpen.load(std::memory_order_acquire);
+    status.panelBounds = PanelBounds;
+    status.textSessionActive = TextSession != Input::InvalidTextSessionHandle;
+    status.gameWindow = PublishedGameWindow.load(std::memory_order_acquire);
+    return status;
 }
 
-auto RegisterD3D12ImGuiClientV2(
-        const RuffnecKk::OverlayHost::ClientV2* client) noexcept -> bool {
-    if (client == nullptr
-        || client->structSize < RuffnecKk::OverlayHost::ClientV2Size
-        || client->version != RuffnecKk::OverlayHost::ApiVersion2
-        || client->imguiAbiFingerprint
-            != RuffnecKk::OverlayHost::ImGuiAbiFingerprint
-        || client->owner == nullptr
-        || client->owner[0] == '\0'
-        || strnlen_s(client->owner, 64U) >= 64U
-        || (client->contextCreated == nullptr
-            && client->contextDestroying == nullptr
-            && client->hostStopped == nullptr
-            && client->beforeFrame == nullptr
-            && client->render == nullptr)
-        || !ClientsAccepting.load(std::memory_order_acquire)) {
-        return false;
-    }
-
-    std::scoped_lock hostLock(HostMutex);
-    if (!ClientsAccepting.load(std::memory_order_acquire)) return false;
-
-    ExternalClientEntry incoming{};
-    strncpy_s(
-        incoming.owner.data(),
-        incoming.owner.size(),
-        client->owner,
-        _TRUNCATE);
-    incoming.contextCreated = client->contextCreated;
-    incoming.contextDestroying = client->contextDestroying;
-    incoming.hostStopped = client->hostStopped;
-    incoming.beforeFrame = client->beforeFrame;
-    incoming.render = client->render;
-    incoming.userData = client->userData;
-
-    std::size_t selected = MaximumExternalClients;
-    ExternalClientEntry replaced{};
-    bool replacing{};
-    {
-        std::scoped_lock registryLock(ExternalClientMutex);
-        for (std::size_t index = 0U;
-             index < ExternalClients.size();
-             ++index) {
-            const auto& entry = ExternalClients[index];
-            if (entry.owner[0] != '\0'
-                && std::strcmp(entry.owner.data(), client->owner) == 0) {
-                selected = index;
-                replaced = entry;
-                replacing = true;
-                break;
-            }
-            if (entry.owner[0] == '\0'
-                && selected == MaximumExternalClients) {
-                selected = index;
-            }
-        }
-    }
-    if (selected == MaximumExternalClients) return false;
-    if (!AttachClientToLiveContextLocked(
-            incoming, replacing ? &replaced : nullptr)) {
-        return false;
-    }
-    {
-        std::scoped_lock registryLock(ExternalClientMutex);
-        ExternalClients[selected] = incoming;
-    }
-    return true;
-}
-
-auto UnregisterD3D12ImGuiClientV2(const char* owner) noexcept -> bool {
-    if (owner == nullptr || owner[0] == '\0') return false;
-    std::scoped_lock hostLock(HostMutex);
-    std::size_t selected = MaximumExternalClients;
-    ExternalClientEntry removed{};
-    {
-        std::scoped_lock registryLock(ExternalClientMutex);
-        for (std::size_t index = 0U;
-             index < ExternalClients.size();
-             ++index) {
-            const auto& entry = ExternalClients[index];
-            if (entry.owner[0] != '\0'
-                && std::strcmp(entry.owner.data(), owner) == 0) {
-                selected = index;
-                removed = entry;
-                break;
-            }
-        }
-    }
-    if (selected == MaximumExternalClients) return true;
-
-    if (ContextCallbacksActive && ImGuiContextCreated) {
-        if (!WaitForGpuIdleLocked()) {
-            LogWarning(
-                "MapSense: GPU idle wait failed while unregistering an overlay client.");
-        }
-        const auto frame = MakeExternalFrameContextLocked();
-        if (removed.contextDestroying != nullptr)
-            removed.contextDestroying(&frame, removed.userData);
-    }
-    {
-        std::scoped_lock registryLock(ExternalClientMutex);
-        ExternalClients[selected] = {};
-    }
-    return true;
-}
-
-void ClearD3D12ImGuiClientsV2() noexcept {
-    std::scoped_lock hostLock(HostMutex);
-    const auto clients = CopyExternalClients();
-    if (ContextCallbacksActive && ImGuiContextCreated) {
-        if (!WaitForGpuIdleLocked()) {
-            LogWarning(
-                "MapSense: GPU idle wait failed while clearing overlay clients.");
-        }
-        const auto frame = MakeExternalFrameContextLocked();
-        for (const auto& client : clients) {
-            if (client.contextDestroying != nullptr)
-                client.contextDestroying(&frame, client.userData);
-        }
-    }
-    std::scoped_lock registryLock(ExternalClientMutex);
-    ExternalClients = {};
+auto GetD3D12ImGuiGameWindow() noexcept -> HWND {
+    return PublishedGameWindow.load(std::memory_order_acquire);
 }
 
 } // namespace RuffnecKk::MapSense

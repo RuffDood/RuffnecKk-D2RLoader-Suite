@@ -429,18 +429,7 @@ auto InitializeGpsCollisionProbe(const D2RL::PluginContext* context) noexcept ->
     (void)context;
     return true;
 #else
-    ShutdownGpsCollisionProbe();
-    if (!D2RL::HasContext(context) || context->exeBase == 0U) return false;
-    if (!GameSites::Ready(GameSites::Table::Feature_collision_probe)) {
-        context->LogError("MapSense: GPS collision probe game code not found; diagnostic disabled.");
-        return false;
-    }
-    AllocateGrid.store(reinterpret_cast<NativeGridFn>(
-        context->exeBase + CollisionAllocateGridRva), std::memory_order_release);
-    FreeGrid.store(reinterpret_cast<NativeGridFn>(
-        context->exeBase + CollisionFreeGridRva), std::memory_order_release);
-    Active.store(true, std::memory_order_release);
-    return true;
+#error "The GPS collision probe needs ten game addresses that this source no longer has. The last source with them is RuffnecKk-D2RLoader-Suite commit de36649b."
 #endif
 }
 

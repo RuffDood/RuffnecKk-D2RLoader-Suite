@@ -1,21 +1,17 @@
-# Use I Hate TOMLs for supported live changes. Manual edits require a restart.
-# The master enabled switch always applies after restart.
-# TOML takes precedence over the legacy BulkSkillPointAllocation.json.
+# Bulk Skill Point Allocation. Changes made by hand apply after a restart; I Hate TOMLs applies them at once.
 enabled = true
+# Skill points that Ctrl + click spends, 1 to 1000. Shift + click spends all of them, as in the stock game.
 skillPointsPerCtrlClick = 5
-confirmShiftAllocation = false
+# Writes one log line for each Ctrl + click and each refused refund.
 diagnostics = false
 
 [refund]
-# Remove one invested point from the clicked skill.
+# false: the plugin only spends points. In TCP/IP games it must be on for you and the host.
+enabled = true
+# Buttons: RightClick, MiddleClick, Mouse4, Mouse5. One optional modifier: Ctrl+, Shift+ or Alt+.
 single_removal = "RightClick"
-# Remove up to batch_points invested points from the clicked skill.
 batch_removal = "Ctrl+RightClick"
-# Remove all refundable invested points from the clicked skill.
 all_removal = "Shift+RightClick"
-# Maximum number of points removed by batch_removal.
+# Points that batch_removal takes back, 1 to 1000.
 batch_points = 5
-
-# Invested dependent skills protect their prerequisite's last invested point.
-# Example: with two points in a prerequisite, a batch removes one and leaves one.
-# An unlocked child with no invested points does not prevent removal.
+# A skill that another invested skill needs keeps its last point.

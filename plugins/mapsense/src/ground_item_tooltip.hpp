@@ -1,7 +1,7 @@
 #pragma once
 
 #include "game_sites.hpp"
-#include "tracked_native_transform_compat.hpp"
+#include "unit_reads.hpp"
 
 #include <algorithm>
 #include <cfloat>
@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -19,41 +20,15 @@ namespace RuffnecKk::MapSense::GroundItemTooltip {
 namespace {
 
 const std::uintptr_t& HitTest = GameSites::Rva(GameSites::Table::TooltipHitTest);
-const std::uintptr_t& Lookup = GameSites::Rva(GameSites::Table::GetUnitByIdAndType);
 const std::uintptr_t& SelectedUnit = GameSites::Rva(GameSites::Table::TooltipSelectedUnit);
-const std::uintptr_t& LocalContext = GameSites::Rva(GameSites::Table::GetLocalDataContext);
-const std::uintptr_t& LocalPlayer = GameSites::Rva(GameSites::Table::GetLocalPlayer);
-const std::uintptr_t& CheckFlag = GameSites::Rva(GameSites::Table::TooltipCheckFlag);
-const std::uintptr_t& BuildTooltip = GameSites::Rva(GameSites::Table::TooltipBuild);
-const std::uintptr_t& GetAllocator = GameSites::Rva(GameSites::Table::TooltipGetAllocator);
-constexpr auto InlineStorage = std::uint64_t{1} << 63;
-constexpr unsigned ItemType = 4U;
-constexpr unsigned GroundMode = 3U;
-constexpr unsigned Identified = 0x10U;
+// The client's slot, 0 to 7, that SelectedUnit takes. It is not the data context of a map or a
+// unit, which selects the data bank (1 to 3); no service gives it.
+const std::uintptr_t& LocalClient = GameSites::Rva(GameSites::Table::GetLocalDataContext);
 constexpr ULONGLONG MaximumAge = 100U;
 
-struct NativeString {
-    char* data;
-    std::uint64_t length;
-    std::uint64_t capacity;
-    char inlineData[16];
-};
-struct TooltipInput {
-    const void* auxiliary{};
-    std::uint8_t mode{};
-};
-static_assert(offsetof(NativeString, inlineData) == 24);
-static_assert(offsetof(TooltipInput, mode) == 8);
-
 using HitTestFn = bool(__fastcall*)(void*, const void*, bool) noexcept;
-using LookupFn = const void*(__fastcall*)(std::uint32_t, unsigned) noexcept;
-using ContextFn = unsigned(__fastcall*)() noexcept;
-using PlayerFn = const void*(__fastcall*)(unsigned) noexcept;
-using CheckFlagFn = int(__fastcall*)(const void*, unsigned) noexcept;
-using BuilderFn = NativeString*(__fastcall*)(NativeString*, const void*, const void*,
-    const void*, unsigned, bool, bool, const void*, TooltipInput*) noexcept;
-using AllocatorFn = void*(__fastcall*)() noexcept;
-using FreeFn = void(__fastcall*)(void*, void*) noexcept;
+using ClientFn = unsigned(__fastcall*)() noexcept;
+using SelectedUnitFn = const void*(__fastcall*)(unsigned) noexcept;
 
 HitTestFn Original{};
 std::uintptr_t Base{};
@@ -114,27 +89,13 @@ bool HitTestCursorLocked(POINT& out) noexcept {
     return HitTestCursor.valid;
 }
 
-void ReleaseString(const NativeString& result) noexcept {
-    if (!result.data || result.data == result.inlineData
-        || (result.capacity & InlineStorage) != 0) return;
-    auto* allocator = At<AllocatorFn>(GetAllocator)();
-    if (allocator != nullptr) {
-        const auto table = *static_cast<const std::uintptr_t* const*>(allocator);
-        reinterpret_cast<FreeFn>(table[4])(allocator, result.data);
-    }
-}
-
-std::string CopyTooltip(const NativeString& result) {
-    if (!result.data || result.length == 0 || result.length > 8192
-        || result.length > (result.capacity & ~InlineStorage)
-        || ((result.capacity & InlineStorage) != 0
-            && (result.data != result.inlineData || result.length >= sizeof(result.inlineData)))
-        || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, result.data,
-                               static_cast<int>(result.length), nullptr, 0)) return {};
+std::string CopyTooltip(const std::string& text) {
+    if (text.empty() || !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text.data(),
+                            static_cast<int>(text.size()), nullptr, 0)) return {};
     std::string plain;
-    for (std::size_t i = 0; i < result.length; ++i) {
-        const auto* c = result.data + i;
-        if (i + 3 < result.length && std::memcmp(c, "\xEE\x81\xBE", 3) == 0) {
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const auto* c = text.data() + i;
+        if (i + 3 < text.size() && std::memcmp(c, "\xEE\x81\xBE", 3) == 0) {
             i += 3;
             continue;
         }
@@ -154,11 +115,25 @@ std::string CopyTooltip(const NativeString& result) {
     return display;
 }
 
-const void* FindIdentifiedGroundItem(std::uint32_t id) noexcept {
-    const auto* item = At<LookupFn>(Lookup)(id, ItemType);
-    if (!item || ReadField(item, 0) != ItemType || ReadField(item, 0x0C) != GroundMode
-        || !At<CheckFlagFn>(CheckFlag)(item, Identified)) return nullptr;
-    return item;
+// The item of a label, and the unit the game has selected.
+struct LabelUnits {
+    UnitReads::ItemState item;
+    D2RL::UnitHandle selected{};
+
+    bool Shown() const noexcept {
+        return item.handle != D2RL::InvalidUnitHandle && item.onGround && item.identified
+            && selected == item.handle;
+    }
+};
+
+// No value means a service could not answer: the current tooltip then stays until its age ends it.
+std::optional<LabelUnits> ReadLabelUnits(std::uint32_t id) noexcept {
+    const auto client = At<ClientFn>(LocalClient)();
+    if (client >= 8U) return LabelUnits{};
+    const auto item = UnitReads::ItemById(id);
+    const auto selected = UnitReads::HandleFromNative(At<SelectedUnitFn>(SelectedUnit)(client));
+    if (!item || !selected) return std::nullopt;
+    return LabelUnits{*item, *selected};
 }
 
 bool __fastcall ObserveHit(void* labels, const void* record, bool selected) noexcept {
@@ -182,18 +157,18 @@ bool __fastcall ObserveHit(void* labels, const void* record, bool selected) noex
     }
     if (!SamePoint(before, cursor)) return handled;
     const auto id = ReadField(record, 0x10);
-    const auto client = At<ContextFn>(LocalContext)();
     // A handled miss can clear native selection and still return true.
-    const auto* item = handled && client < 8U ? FindIdentifiedGroundItem(id) : nullptr;
-    const auto* active = handled && client < 8U ? At<PlayerFn>(SelectedUnit)(client) : nullptr;
+    const auto units = handled ? ReadLabelUnits(id) : std::optional<LabelUnits>{LabelUnits{}};
+    if (!units) return handled;
 
     const auto now = GetTickCount64();
     {
         const std::lock_guard lock(SnapshotMutex);
         if (!Enabled.load(std::memory_order_relaxed) || epoch != Epoch) return handled;
-        if (!item || active != item) {
+        if (!units->Shown()) {
             if (Current.id == id || !SamePoint(Current.cursor, cursor)
-                || (active && ReadField(active, 0) == ItemType && ReadField(active, 0x08) == id))
+                || (units->selected != D2RL::InvalidUnitHandle
+                    && units->selected == units->item.handle))
                 Current = {};
             return handled;
         }
@@ -205,19 +180,10 @@ bool __fastcall ObserveHit(void* labels, const void* record, bool selected) noex
         Current = {};
     }
 
-    const auto* player = At<PlayerFn>(LocalPlayer)(client);
-    if (!player) return handled;
-
-    TooltipInput input{};
-    NativeString result{};
-    // Native caller 0x87E882 passes the same player in RDX and R8,
-    // with a zeroed auxiliary input and an output owned by the game's allocator.
-    const auto* returned = At<BuilderFn>(BuildTooltip)(
-        &result, player, player, item, 0, true, false, nullptr, &input);
+    std::string native;
     std::string text;
-    if (returned == &result) {
-        try { text = CopyTooltip(result); } catch (...) {}
-        ReleaseString(result);
+    if (UnitReads::ItemTooltip(units->item.handle, native)) {
+        try { text = CopyTooltip(native); } catch (...) {}
     }
     if (!text.empty()) {
         const std::lock_guard lock(SnapshotMutex);
@@ -231,9 +197,8 @@ void __cdecl ValidateOnUi(const D2RL::PluginContext*, void*) noexcept {
     const std::lock_guard lock(SnapshotMutex);
     ValidationQueued.store(false, std::memory_order_release);
     if (!Enabled.load(std::memory_order_relaxed) || Current.text.empty()) return;
-    const auto client = At<ContextFn>(LocalContext)();
-    const auto* item = FindIdentifiedGroundItem(Current.id);
-    if (client >= 8U || !item || At<PlayerFn>(SelectedUnit)(client) != item) Current = {};
+    const auto units = ReadLabelUnits(Current.id);
+    if (units && !units->Shown()) Current = {};
 }
 
 void RequestValidation(const D2RL::PluginContext* context,
@@ -246,15 +211,11 @@ void RequestValidation(const D2RL::PluginContext* context,
 }
 
 bool Initialize(const D2RL::PluginContext* context) noexcept {
-    // Ground-label hit-test entry and its selected-item branch, plus native item/player lookup,
-    // identification, builder and allocator entry witnesses: all found by their bytes at load
-    // (game_patterns.h, feature "item_tooltip").
-    constexpr std::array<std::uint8_t, 41> lookupBody{0x48, 0x63, 0xc2, 0x48, 0x8b, 0x04, 0xc1, 0x48, 0x85, 0xc0, 0x74, 0x1a,
-            0x44, 0x39, 0x40, 0x08, 0x75, 0x05, 0x44, 0x39, 0x08, 0x74, 0x11, 0x48,
-            0x8b, 0x88, 0x58, 0x01, 0x00, 0x00, 0x48, 0x8b, 0xc1, 0x48, 0x85, 0xc9,
-            0xeb, 0xe4, 0x33, 0xc0, 0xc3};
+    // Ground-label hit-test entry and its selected-item branch, the selected unit and the client
+    // slot it takes: all found by their bytes at load (game_patterns.h, feature "item_tooltip").
+    // The item and its text come from UnitService and ItemService.
     if (!GameSites::Ready(GameSites::Table::Feature_item_tooltip)
-        || !Detail::ValidateClientUnitHashLookup(context, lookupBody, true)) return false;
+        || !UnitReads::BindItems(context)) return false;
 
     Base = static_cast<std::uintptr_t>(context->exeBase);
     constexpr unsigned char entry[] = {0x48,0x89,0x5c,0x24,0x08,0x48,0x89,0x6c,0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,0x89,0x7c,0x24,0x20,0x41,0x54,0x41,0x56,0x41,0x57};
@@ -308,7 +269,7 @@ void Draw(const D2RL::PluginContext* context,
           const D2RL::ThreadService* threadService) noexcept {
     POINT screen{};
     if (!HasFreshTooltip(screen)) return;
-    const auto window = GetD3D12ImGuiHostStatus().gameWindow;
+    const auto window = GetD3D12ImGuiGameWindow();
     if (!window || GetForegroundWindow() != window) return;
     // Validate even if pickup removed the label and no further hit test runs.
     RequestValidation(context, threadService);

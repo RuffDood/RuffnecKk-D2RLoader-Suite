@@ -1,210 +1,73 @@
 #include "native_ui_state.hpp"
-#include "game_sites.hpp"
 
-#include <windows.h>
-
-#include <RuffnecKk/seh_call.hpp>
-
-#include <array>
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 
 namespace RuffnecKk::MapSense {
 namespace {
 
-const std::uintptr_t& UiStateTableRva = GameSites::Rva(GameSites::Table::UiStateTable);
-const std::uintptr_t& FindTopLevelPanelRva = GameSites::Rva(GameSites::Table::FindTopLevelPanel);
-constexpr std::size_t WidgetVisibleOffset = 0x51U;
-
-// The three witnesses (OpenUiStateReadWitness, CloseUiStateWriteWitness,
-// ToggleUiStateReadWitness in game_patterns.h) prove the table RVA, its 32-entry bound, and
-// native byte semantics without borrowing UI_GetState, whose entry may be owned by RemoteStash
-// in the same complete plugin stack. Their patterns keep the table's displacement literal.
-
-constexpr std::array QuestPanelNames{
-    "QuestLogPanelExpansion",
-    "QuestLogPanelOriginal",
-};
-
-using FindTopLevelPanelFn = void*(__fastcall*)(const char*) noexcept;
-
-const volatile std::uint8_t* UiStateTable{};
-FindTopLevelPanelFn FindTopLevelPanel{};
+const D2RL::PluginContext* Context{};
+const D2RL::PanelService* Panels{};
 std::atomic_bool Active{};
-std::atomic_bool QuestVisibilityKnown{};
-std::atomic_bool QuestPanelVisible{};
-std::atomic_uint32_t LastActiveMask{};
-std::atomic_uint32_t LastBlockingPanelMask{};
-std::atomic_uint32_t LastUnknownStateMask{};
 std::atomic_uint64_t ReadFailures{};
-std::atomic_uint64_t QuestVisibilityTick{};
-std::atomic_uint64_t QuestVisibilityReadFailures{};
 
 } // namespace
 
 auto InitializeNativeUiState(
         const D2RL::PluginContext* context) noexcept -> bool {
     ShutdownNativeUiState();
-    if (!D2RL::HasContext(context) || context->exeBase == 0U) return false;
-    if (!GameSites::Ready(GameSites::Table::Feature_ui_state)) {
-        context->LogError(
-            "MapSense: D2R native panel-state telemetry fingerprint mismatch; native automap clipping remains authoritative.");
-        ShutdownNativeUiState();
+    if (!D2RL::HasContext(context)) return false;
+    const D2RL::PanelService* service{};
+    if (context->QueryService(&service) != D2RL::ServiceQueryResult::Success
+        || !D2RL::HasPanelServiceField(
+            service, D2RL::PanelServiceGetUiStateFieldEnd)
+        || service->getUiState == nullptr) {
         return false;
     }
-
-    UiStateTable = reinterpret_cast<const volatile std::uint8_t*>(
-        context->exeBase + UiStateTableRva);
-    FindTopLevelPanel = reinterpret_cast<FindTopLevelPanelFn>(
-        context->exeBase + FindTopLevelPanelRva);
+    Context = context;
+    Panels = service;
     Active.store(true, std::memory_order_release);
     return true;
 }
 
+// Panels and Context stay set: the drawing callbacks are gone before this
+// runs, and Active alone decides whether a read happens.
 void ShutdownNativeUiState() noexcept {
     Active.store(false, std::memory_order_release);
-    UiStateTable = nullptr;
-    FindTopLevelPanel = nullptr;
-    QuestVisibilityKnown.store(false, std::memory_order_relaxed);
-    QuestPanelVisible.store(false, std::memory_order_relaxed);
-    LastActiveMask.store(0U, std::memory_order_relaxed);
-    LastBlockingPanelMask.store(0U, std::memory_order_relaxed);
-    LastUnknownStateMask.store(0U, std::memory_order_relaxed);
     ReadFailures.store(0U, std::memory_order_relaxed);
-    QuestVisibilityTick.store(0U, std::memory_order_relaxed);
-    QuestVisibilityReadFailures.store(0U, std::memory_order_relaxed);
-}
-
-auto RefreshNativeUiPanelVisibilityOnUiThread() noexcept -> bool {
-    if (!Active.load(std::memory_order_acquire)
-        || FindTopLevelPanel == nullptr) {
-        return false;
-    }
-
-    bool visible{};
-    if (!RuffnecKk::SehCall([&] {
-            for (const auto* const name : QuestPanelNames) {
-                auto* const panel = FindTopLevelPanel(name);
-                if (panel != nullptr
-                    && *(static_cast<const volatile std::uint8_t*>(panel)
-                        + WidgetVisibleOffset) != 0U) {
-                    visible = true;
-                    break;
-                }
-            }
-        })) {
-        QuestVisibilityKnown.store(false, std::memory_order_release);
-        QuestPanelVisible.store(false, std::memory_order_release);
-        QuestVisibilityTick.store(0U, std::memory_order_release);
-        QuestVisibilityReadFailures.fetch_add(1U, std::memory_order_relaxed);
-        return false;
-    }
-
-    QuestPanelVisible.store(visible, std::memory_order_release);
-    QuestVisibilityTick.store(
-        static_cast<std::uint64_t>(GetTickCount64()),
-        std::memory_order_release);
-    QuestVisibilityKnown.store(true, std::memory_order_release);
-    return true;
-}
-
-void ResetNativeUiPanelVisibility() noexcept {
-    QuestVisibilityKnown.store(false, std::memory_order_release);
-    QuestPanelVisible.store(false, std::memory_order_release);
-    QuestVisibilityTick.store(0U, std::memory_order_release);
-}
-
-auto HasBlockingNativeUiPanel() noexcept -> bool {
-    NativeUiStateStatus status{};
-    if (!AcquireNativeUiStateStatus(status)) return true;
-    return status.blockingPanelMask != 0U;
 }
 
 auto AcquireNativeUiStateStatus(
         NativeUiStateStatus& status) noexcept -> bool {
     status = {};
-    if (!Active.load(std::memory_order_acquire) || UiStateTable == nullptr) {
+    if (!Active.load(std::memory_order_acquire)) return false;
+
+    D2RL::Panels::UiState state{};
+    state.structSize = D2RL::Panels::UiStateSize;
+    const auto result = Panels->getUiState(Context, &state);
+    if (result != D2RL::Panels::Result::Success) {
+        const auto failures =
+            ReadFailures.fetch_add(1U, std::memory_order_relaxed) + 1U;
+        status.readFailures = failures;
+        if (failures == 1U) {
+            D2RL::LogWarnF(Context,
+                "MapSense: PanelService.getUiState failed (result=%u); map pixels stay hidden while it fails.",
+                static_cast<unsigned>(result));
+        }
         return false;
     }
-
-    std::array<std::uint8_t, NativeUiStateCount> states{};
-    bool statesValid = true;
-    if (!RuffnecKk::SehCall([&] {
-            for (std::size_t state = 0U; state < states.size(); ++state) {
-                states[state] = UiStateTable[state];
-                if (states[state] > 1U) {
-                    ReadFailures.fetch_add(1U, std::memory_order_relaxed);
-                    statesValid = false;
-                    return;
-                }
-            }
-        })) {
-        ReadFailures.fetch_add(1U, std::memory_order_relaxed);
-        return false;
-    }
-    if (!statesValid) return false;
-
-    const auto nativeActiveMask = NativeUiStateMask(states);
-    const auto currentTick = static_cast<std::uint64_t>(GetTickCount64());
-    const auto questVisibilityTick = QuestVisibilityTick.load(
-        std::memory_order_acquire);
-    const auto questVisibilityKnown =
-        QuestVisibilityKnown.load(std::memory_order_acquire)
-        && questVisibilityTick != 0U && currentTick >= questVisibilityTick
-        && currentTick - questVisibilityTick
-            <= NativeUiPanelVisibilityLifetimeMilliseconds;
-    const auto questPanelVisible = questVisibilityKnown
-        && QuestPanelVisible.load(std::memory_order_acquire);
-    const auto activeMask = questPanelVisible
-        ? nativeActiveMask
-            | (std::uint32_t{1U} << NativeUiQuestPanelState)
-        : nativeActiveMask;
-    const auto blockingMask = NativeUiBlockingPanelMask(states)
-        | (questPanelVisible
-            ? (std::uint32_t{1U} << NativeUiQuestPanelState)
-            : 0U);
-    const auto unknownStateMask = NativeUiUnknownStateMask(nativeActiveMask);
-    const auto retainAutomapProjection =
-        ShouldRetainNativeAutomapProjectionForQuest(
-            nativeActiveMask,
-            questVisibilityKnown,
-            questPanelVisible,
-            questVisibilityTick,
-            currentTick);
-    LastActiveMask.store(activeMask, std::memory_order_relaxed);
-    LastBlockingPanelMask.store(blockingMask, std::memory_order_relaxed);
-    LastUnknownStateMask.store(unknownStateMask, std::memory_order_relaxed);
+    const auto activeMask = NativeUiStateMask(
+        state.mode, state.openStockPanels);
     status = {
         .active = true,
-        .questVisibilityKnown = questVisibilityKnown,
-        .questPanelVisible = questPanelVisible,
-        .retainAutomapProjection = retainAutomapProjection,
+        .retainAutomapProjection =
+            ShouldRetainNativeAutomapProjectionForQuest(activeMask),
         .activeMask = activeMask,
-        .blockingPanelMask = blockingMask,
-        .unknownStateMask = unknownStateMask,
+        .blockingPanelMask = activeMask & NativeUiKnownPanelStateMask,
+        .otherStockPanels = NativeUiOtherStockPanels(state.openStockPanels),
         .readFailures = ReadFailures.load(std::memory_order_relaxed),
-        .questVisibilityReadFailures =
-            QuestVisibilityReadFailures.load(std::memory_order_relaxed),
     };
     return true;
-}
-
-auto GetNativeUiStateStatus() noexcept -> NativeUiStateStatus {
-    return {
-        .active = Active.load(std::memory_order_acquire),
-        .questVisibilityKnown =
-            QuestVisibilityKnown.load(std::memory_order_acquire),
-        .questPanelVisible = QuestPanelVisible.load(std::memory_order_acquire),
-        .activeMask = LastActiveMask.load(std::memory_order_relaxed),
-        .blockingPanelMask = LastBlockingPanelMask.load(
-            std::memory_order_relaxed),
-        .unknownStateMask = LastUnknownStateMask.load(
-            std::memory_order_relaxed),
-        .readFailures = ReadFailures.load(std::memory_order_relaxed),
-        .questVisibilityReadFailures =
-            QuestVisibilityReadFailures.load(std::memory_order_relaxed),
-    };
 }
 
 } // namespace RuffnecKk::MapSense

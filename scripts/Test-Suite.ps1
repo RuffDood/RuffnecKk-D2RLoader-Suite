@@ -30,6 +30,8 @@ $expectedSdkV060Components = @(
     'ruffneckk-floating-damage'
     'ruffneckk-terror-zone-chests'
     'ruffneckk-remote-stash'
+    'ruffneckk-bulk-skill-point-allocation'
+    'ruffneckk-charm-aura-trigger-fix'
 )
 
 if ($hasReleaseAllowlist) {
@@ -399,35 +401,19 @@ foreach ($entry in $pluginEntries) {
         }
     }
     elseif ($slug -eq 'mapsense') {
-        $approvedD3D12Lookup = $sourceText -match 'GetProcAddress\s*\(\s*d3d12Module\s*,\s*"D3D12CreateDevice"\s*\)'
-        $approvedD3D12DebugLookup = $sourceText -match 'GetProcAddress\s*\(\s*module\s*,\s*"D3D12GetDebugInterface"\s*\)'
         $approvedIsInGameLookup = $sourceText -match 'GetProcAddress\s*\(\s*core\s*,\s*D2RL::CoreExports::IsInGameInfo\.name\s*\)'
         $approvedCommandLookup = $sourceText -match 'GetProcAddress\s*\(\s*core\s*,\s*D2RL::CoreExports::ExecuteConsoleCommandInfo\.name\s*\)'
-        $approvedFloatingDamageLookup = $sourceText -match 'GetProcAddress\s*\(\s*floatingDamage\s*,\s*"RuffnecKkFloatingDamageUseMapSenseOverlayHost"\s*\)'
         $approvedMapsStatOwnershipLookup =
             $sourceText -match 'GetProcAddress\(module,\s*"D2RLMapsOwnsStatReaderHook"\)'
         if (-not $approvedMapsStatOwnershipLookup) {
             $errors.Add("mapsense must validate the exact Reimagined Maps stat-reader ownership export.")
         }
-        $approvedSeedArtworkLookup = $sourceText -match
-            'constexpr\s+std::uint16_t\s+FileOpenOrdinal\s*=\s*160;' -and
-            $sourceText -match 'GetProcAddress\(core,\s*MAKEINTRESOURCEA\(FileOpenOrdinal\)\)'
-        if ($getProcAddressMatches.Count -ne 7 -or -not $approvedD3D12Lookup -or
-            -not $approvedD3D12DebugLookup -or
-            -not $approvedIsInGameLookup -or -not $approvedCommandLookup -or
-            -not $approvedFloatingDamageLookup -or -not $approvedSeedArtworkLookup) {
-            $errors.Add('mapsense may resolve only its approved D3D12, D2RCore, Maps ownership, Floating Damage and seed artwork exports.')
+        if ($getProcAddressMatches.Count -ne 3 -or
+            -not $approvedIsInGameLookup -or -not $approvedCommandLookup) {
+            $errors.Add('mapsense may resolve only its approved D2RCore and Maps ownership exports.')
         }
-        $rendererStorageOwnsSwapChainRegistry = $sourceText -match
-            '(?s)struct\s+RendererStorage\s*\{\s*std::vector<SwapChainQueueBinding>\s+swapChainQueueBindings\s*;'
-        $swapChainRegistryUsesProcessStorage = $sourceText -match
-            'ProcessRendererStorage->swapChainQueueBindings'
-        $hasStaticSwapChainRegistry = $sourceText -match
-            'std::vector<SwapChainQueueBinding>\s+SwapChainQueueBindings\s*\{'
-        if (-not $rendererStorageOwnsSwapChainRegistry -or
-            -not $swapChainRegistryUsesProcessStorage -or
-            $hasStaticSwapChainRegistry) {
-            $errors.Add('mapsense must keep its COM-owning swap-chain registry in process-lifetime RendererStorage.')
+        if ($sourceText -match '(?<![A-Za-z0-9_])(?:D3D12CreateDevice|IDXGISwapChain|ID3D12CommandQueue)') {
+            $errors.Add('mapsense draws through the PluginSDK and may not use DirectX itself.')
         }
         $activeSettingsPanelPath = Join-Path $pluginDirectory 'src\imgui_settings_panel.cpp'
         $activeSettingsPanelText = Get-Content -LiteralPath $activeSettingsPanelPath -Raw
@@ -454,12 +440,6 @@ foreach ($entry in $pluginEntries) {
             $sourceText -notmatch 'DataCatalogAttemptLogged\.exchange' -or
             $localizationText -notmatch '(?s)FindUiLanguageFingerprint.*fingerprint\s*==\s*nullptr.*return false') {
             $errors.Add('mapsense menu localization must reject early key echo, run independently before optional TXT catalog readiness, and deduplicate catalog diagnostics.')
-        }
-        $d3d12HostPath = Join-Path $pluginDirectory 'src\d3d12_imgui_host.cpp'
-        $d3d12HostText = Get-Content -LiteralPath $d3d12HostPath -Raw
-        if ($d3d12HostText -notmatch '(?s)MapSenseAutomapSpritePath\.empty\(\).*AutomapSpriteAtlasReadyPublished\.store' -or
-            $d3d12HostText -notmatch 'PresentDiscoveryWaitingLogged\.exchange') {
-            $errors.Add('mapsense must treat the retired terrain underlay as configured-off and deduplicate pending Present discovery diagnostics.')
         }
         $shippedConfigPath = Join-Path $pluginDirectory 'config\ruffneckk-mapsense.toml'
         $shippedConfigText = Get-Content -LiteralPath $shippedConfigPath -Raw
@@ -540,8 +520,8 @@ foreach ($entry in $pluginEntries) {
         $runtimeSourceText -match 'validating the native foundation' -or
         $runtimeSourceText -match 'native fingerprint accepted' -or
         $runtimeSourceText -match 'complete fail-closed fingerprint'
-    # Floating Damage touches no game code, so it has no fingerprint to check.
-    $hasNativeWork = $slug -ne 'floating-damage'
+    # These touch no game code, so they have no fingerprint to check.
+    $hasNativeWork = $slug -notin 'floating-damage', 'bulk-skill-point-allocation', 'charm-aura-trigger-fix'
     if (-not $hasBuildDiagnostic -or ($hasNativeWork -and -not $hasFingerprintDiagnostic)) {
         $errors.Add("$slug must log the observed build name and gate native work through its fingerprint checks.")
     }
@@ -564,8 +544,11 @@ foreach ($entry in $pluginEntries) {
         $errors.Add("$slug may have at most one justified public configuration entry in the release allowlist.")
     }
     if ($tomlFiles.Count -gt 0) {
-        if ($tomlFiles.Count -ne 1 -or $tomlFiles[0].Name -ne "$pluginId.toml") {
-            $errors.Add("$slug must contain exactly config/$pluginId.toml when it uses TOML.")
+        # Bulk Skill keeps its 1.x file name and lets each mod have its own file, so it finds and writes the file itself.
+        $keepsOwnConfigFile = $slug -eq 'bulk-skill-point-allocation'
+        $configName = if ($keepsOwnConfigFile) { 'BulkSkillPointAllocation' } else { $pluginId }
+        if ($tomlFiles.Count -ne 1 -or $tomlFiles[0].Name -ne "$configName.toml") {
+            $errors.Add("$slug must contain exactly config/$configName.toml when it uses TOML.")
         }
         # D2RLoader 1.4.2 appends embedded default settings that a config file lacks, which breaks a plugin
         # with two config formats. Such a plugin writes its default with EnsureConfig instead.
@@ -574,13 +557,13 @@ foreach ($entry in $pluginEntries) {
                 $errors.Add("$slug must write its default config with EnsureConfig and embed none.")
             }
         }
-        elseif ($cmakeText -notmatch 'd2rlplugin_embed_config') {
+        elseif (-not $keepsOwnConfigFile -and $cmakeText -notmatch 'd2rlplugin_embed_config') {
             $errors.Add("$slug does not embed its TOML through the SDK helper.")
         }
         if ($manifestConfigs.Count -eq 1) {
             $manifestConfig = $manifestConfigs[0]
-            $expectedSource = "plugins/$slug/config/$pluginId.toml"
-            $expectedDestination = "config/$pluginId.toml"
+            $expectedSource = "plugins/$slug/config/$configName.toml"
+            $expectedDestination = "config/$configName.toml"
             $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tomlFiles[0].FullName).Hash
             if ([string]$manifestConfig.kind -ne 'plugin-config-toml' -or
                 [string]$manifestConfig.source -cne $expectedSource -or

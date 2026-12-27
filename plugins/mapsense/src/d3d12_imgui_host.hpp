@@ -1,60 +1,21 @@
 #pragma once
 
-// The D3D12 interception and ImGui submission path is an adapted derivative
+// The ImGui submission path is an adapted derivative
 // of locbones/D2RHUD-2.4 at b9373f8508282948ceb3e2b56f892d9eba475744.
 // Credit: locbones
 // (https://github.com/locbones/D2RHUD-2.4).
 
 #include <windows.h>
 
-#include "overlay_host_api.hpp"
-
 #include <cstdint>
 
 struct ImFont;
+namespace D2RL { struct PluginContext; }
 
 namespace RuffnecKk::MapSense {
 
-// Tab is owned exclusively by D2R's native automap. This policy is evaluated
-// by the actual D2R window subclass before the ImGui Win32 backend sees a
-// message. Shift/Ctrl do not change wParam for Tab, so the same rule covers
-// every modifier combination. A false result must still be forwarded to D2R
-// through DefSubclassProc.
-[[nodiscard]] constexpr auto ShouldForwardWin32MessageToImGui(
-        UINT message,
-        WPARAM wParam) noexcept -> bool {
-    switch (message) {
-        case WM_KEYDOWN:
-        case WM_KEYUP:
-        case WM_SYSKEYDOWN:
-        case WM_SYSKEYUP:
-            return wParam != static_cast<WPARAM>(VK_TAB);
-        case WM_CHAR:
-        case WM_SYSCHAR:
-            return wParam != static_cast<WPARAM>(L'\t');
-        default:
-            return true;
-    }
-}
-
-// Tab toggles the native automap and Escape transfers the screen to or from
-// D2R's pause menu. Either initial key-down must discard MapSense-owned
-// automap pixels before D2R processes the transition. Bit 30 is the Win32
-// previous-key-state bit, so holding either key cannot repeatedly invalidate.
-[[nodiscard]] constexpr auto IsInitialOwnedOverlayDismissalMessage(
-        UINT message,
-        WPARAM wParam,
-        LPARAM lParam) noexcept -> bool {
-    constexpr auto PreviousKeyStateMask = std::uint64_t{1} << 30U;
-    return (message == WM_KEYDOWN || message == WM_SYSKEYDOWN)
-        && (wParam == static_cast<WPARAM>(VK_TAB)
-            || wParam == static_cast<WPARAM>(VK_ESCAPE))
-        && (static_cast<std::uint64_t>(lParam) & PreviousKeyStateMask) == 0U;
-}
-
-// A registered client keeps the CPU-side ImGui frame alive, but an empty
-// frame must never reach D2R's GPU queue. This keeps the shared host dormant
-// between visible MapSense/Floating Damage draws.
+// An empty ImGui frame must never reach D2R's GPU queue. This keeps the host
+// dormant between visible MapSense draws.
 [[nodiscard]] constexpr auto ShouldSubmitD3D12DrawData(
         int commandListCount,
         int vertexCount) noexcept -> bool {
@@ -75,9 +36,9 @@ namespace RuffnecKk::MapSense {
         / static_cast<float>(ReferenceHeight);
 }
 
-// Client-space bounds of the one interactive MapSense surface drawn during
-// the current ImGui frame. The host publishes these through atomics for the
-// D2R window subclass; no separate overlay HWND is created.
+// Bounds of the one interactive MapSense surface drawn in the current ImGui
+// frame, in pixels of the render target. The input listener keeps the mouse
+// events inside them.
 struct D3D12ImGuiPanelBounds {
     bool visible{};
     float left{};
@@ -138,7 +99,7 @@ struct PrimeMhChestImagePlacement {
     };
 }
 
-// The callback runs on D2R's Present thread between ImGui::NewFrame() and
+// The callback runs in the loader's render callback between ImGui::NewFrame() and
 // ImGui::Render(). It may change *open (for example, from a close button) and
 // must return the complete interactive bounds of the rendered surface.
 using D3D12ImGuiDrawPanelCallback = D3D12ImGuiPanelBounds (*)(
@@ -154,19 +115,13 @@ using D3D12ImGuiResolveMenuScaleCallback = float (*)(
 // frame. Unlike drawPanel, this callback never publishes input bounds.
 using D3D12ImGuiDrawOwnedOverlayCallback = void (*)(
     void* userData) noexcept;
-// Returns true when MapSense has an owned visual ready and Present must submit
-// a frame even while the settings panel is closed and no external client is
-// registered.
+// Returns true when MapSense has an owned visual ready and the host must submit
+// a frame even while the settings panel is closed.
 using D3D12ImGuiWantsOwnedOverlayCallback = bool (*)(
     void* userData) noexcept;
 using D3D12ImGuiOwnedOverlayDismissalCallback = void (*)(
     void* userData) noexcept;
 using D3D12ImGuiLogCallback = void (*)(const char* message) noexcept;
-using D3D12ImGuiUiTaskCallback = void (*)(void* taskUserData) noexcept;
-using D3D12ImGuiQueueUiTaskCallback = bool (*)(
-    D3D12ImGuiUiTaskCallback task,
-    void* taskUserData,
-    void* dispatcherUserData) noexcept;
 
 struct D3D12ImGuiHostCallbacks {
     D3D12ImGuiDrawPanelCallback drawPanel{};
@@ -175,37 +130,45 @@ struct D3D12ImGuiHostCallbacks {
     D3D12ImGuiWantsOwnedOverlayCallback wantsOwnedOverlay{};
     D3D12ImGuiOwnedOverlayDismissalCallback ownedOverlayDismissal{};
     void* userData{};
-    // The dispatcher must enqueue task(taskUserData) through D2RLoader's
-    // runOnUiThread service. It must not call SetWindowSubclass itself.
-    D3D12ImGuiQueueUiTaskCallback queueUiTask{};
-    void* uiDispatcherUserData{};
+    const D2RL::PluginContext* context{};
     D3D12ImGuiLogCallback info{};
     D3D12ImGuiLogCallback warning{};
 };
 
 struct D3D12ImGuiHostStatus {
-    std::uint64_t presentCalls{};
-    // Retained field name for internal diagnostic compatibility. Each count
-    // now represents an exact CreateSwapChain binding, never a queue guess.
-    std::uint64_t directQueueCaptures{};
+    std::uint64_t renderCallbacks{};
+    std::uint64_t renderedFrames{};
+    std::uint64_t framesSkipped{};
     std::uint64_t rendererInitAttempts{};
     std::uint64_t rendererInitFailures{};
-    std::uint64_t renderedFrames{};
-    std::uint64_t overlayFramesSkipped{};
+    std::uint64_t backendRebuilds{};
+    std::uint64_t deviceNotices{};
+    std::uint64_t focusLosses{};
+    // Input that the menu kept.
+    std::uint64_t menuClicks{};
+    std::uint64_t menuWheels{};
+    std::uint64_t menuCharacters{};
+    std::uint64_t menuEditKeys{};
+    std::uint64_t menuShortcuts{};
+    std::uint64_t textSessions{};
+    // Presses that MapSense let through to the game.
+    std::uint64_t gameClicks{};
+    std::uint64_t gameWheels{};
+    std::uint64_t gameTabs{};
+    std::uint64_t gameEscapes{};
+    std::uint64_t gameKeys{};
     std::uint32_t lastInitFailureStage{};
-    bool configured{};
-    bool hooksInstalled{};
-    bool commandQueueReady{};
+    bool listenersRegistered{};
     bool rendererInitialized{};
-    bool inputSubclassInstalled{};
     bool primeMhChestTexturesReady{};
-    bool automapSpriteAtlasReady{};
     bool menuOpen{};
+    bool textSessionActive{};
+    D3D12ImGuiPanelBounds panelBounds{};
     HWND gameWindow{};
 };
 
 // Configure a player-owned D2R font before host initialization. The host
-// copies the path and preloads the bytes before any Present hook can run.
+// copies the path and preloads the bytes before the first render callback.
 // Passing nullptr clears the optional font and preserves the localized system
 // fallback used by the menu and unsupported scripts.
 void SetD3D12ImGuiAutomapFontPath(const wchar_t* path) noexcept;
@@ -213,33 +176,22 @@ void SetD3D12ImGuiAutomapFontPath(const wchar_t* path) noexcept;
 // Missing or invalid data disables only the atlas underlay.
 void SetD3D12ImGuiAutomapSpritePath(const wchar_t* path) noexcept;
 [[nodiscard]] auto GetD3D12ImGuiAutomapFont() noexcept -> ImFont*;
-// Present-thread only. MapSense's locale-prioritized fallback, not the shared
-// context default used by Floating Damage and other overlay clients.
+// Draw callbacks only. MapSense's locale-prioritized fallback, not the ImGui
+// context's default font.
 [[nodiscard]] auto GetD3D12ImGuiLocalizedFont() noexcept -> ImFont*;
 [[nodiscard]] auto GetD3D12ImGuiAutomapSpriteTexture() noexcept
     -> D3D12ImGuiTextureView;
 [[nodiscard]] auto GetD3D12ImGuiPrimeMhChestTexture(
     bool specialChest) noexcept -> D3D12ImGuiTextureView;
 
-// Stores the callbacks and attempts to install the process-wide D3D12 hooks.
-// It is safe to call this repeatedly from a short-lived plugin retry worker;
-// rendering itself always occurs synchronously inside D2R's Present call.
+// Queries GraphicsService and InputService and registers the device, render,
+// input and window listeners. Call it during plugin load. Drawing runs in the
+// loader's render callback on the SDK UI thread.
 [[nodiscard]] auto InitializeD3D12ImGuiHost(
     D3D12ImGuiHostCallbacks callbacks) noexcept -> bool;
 
-// Retries only hook installation after InitializeD3D12ImGuiHost has supplied
-// the callbacks. This never starts a render thread and never creates an HWND.
-[[nodiscard]] auto TryInstallD3D12ImGuiHooks() noexcept -> bool;
-
-// Removes the input subclass, waits for submitted MapSense GPU work, releases
-// the ImGui/D3D12 resources, and removes only the hooks owned by this host.
+// Removes the listeners and releases the renderer when the GPU is proven idle.
 void ShutdownD3D12ImGuiHost() noexcept;
-
-// Full host-owner shutdown. Registered clients first receive
-// contextDestroying while the ImGui context is valid. hostStopped is invoked
-// only after the renderer resources and all owned hooks are gone, allowing an
-// autonomous client to claim the D3D12 methods without racing MapSense.
-void ShutdownD3D12ImGuiHostAndNotifyClients() noexcept;
 
 // Why the overlay renderer is built ahead of its first frame.
 enum class D3D12ImGuiWarmInitReason : std::uint8_t {
@@ -248,7 +200,7 @@ enum class D3D12ImGuiWarmInitReason : std::uint8_t {
     ResizeBuffers = 3,
 };
 
-// Asks the next Present on D2R's swap chain to build the overlay
+// Asks the next render callback to build the overlay
 // renderer now (one attempt), or, if it already exists, to bring its language
 // font set up to date, so neither cost lands on the first automap or menu frame.
 // Called on game events only; the same initialization code runs as on demand.
@@ -259,13 +211,8 @@ void SetD3D12ImGuiMenuOpen(bool open) noexcept;
 [[nodiscard]] auto IsD3D12ImGuiMenuOpen() noexcept -> bool;
 [[nodiscard]] auto GetD3D12ImGuiHostStatus() noexcept
     -> D3D12ImGuiHostStatus;
-
-// Versioned optional inter-DLL contract. Registration is synchronous with
-// Present so a client may safely unregister before its DLL unloads.
-[[nodiscard]] auto RegisterD3D12ImGuiClientV2(
-    const RuffnecKk::OverlayHost::ClientV2* client) noexcept -> bool;
-[[nodiscard]] auto UnregisterD3D12ImGuiClientV2(
-    const char* owner) noexcept -> bool;
-void ClearD3D12ImGuiClientsV2() noexcept;
+// Lock-free, for the low-level mouse hook of the seed picker. Null until the
+// first overlay frame.
+[[nodiscard]] auto GetD3D12ImGuiGameWindow() noexcept -> HWND;
 
 } // namespace RuffnecKk::MapSense

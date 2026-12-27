@@ -1,7 +1,7 @@
 #include "native_automap_poi.hpp"
 #include "game_sites.hpp"
-#include "tracked_native_transform_compat.hpp"
 #include "native_object_interact_contract.hpp"
+#include "unit_reads.hpp"
 
 #include "mapsense_data_catalog.hpp"
 #include "navigation_resolver.hpp"
@@ -27,41 +27,20 @@
 namespace RuffnecKk::MapSense {
 namespace {
 
-const std::uintptr_t& GetUnitByIdAndTypeRva = GameSites::Rva(GameSites::Table::GetUnitByIdAndType);
-const std::uintptr_t& GetUnitIdRva = GameSites::Rva(GameSites::Table::GetUnitId);
-const std::uintptr_t& GetUnitModeRva = GameSites::Rva(GameSites::Table::GetUnitMode);
 const std::uintptr_t& GetObjectInteractTypeRva = GameSites::Rva(GameSites::Table::ObjectInteractGetter);
 const std::uintptr_t& GetObjectRuntimeFlagsC8Rva = GameSites::Rva(GameSites::Table::GetObjectRuntimeFlagsC8);
-const std::uintptr_t& GetUnitClientXRva = GameSites::Rva(GameSites::Table::GetUnitClientX);
-const std::uintptr_t& GetUnitClientYRva = GameSites::Rva(GameSites::Table::GetUnitClientY);
-const std::uintptr_t& GetUnitRoomRva = GameSites::Rva(GameSites::Table::GetUnitRoom);
-const std::uintptr_t& GetDrlgRoomLevelIdRva = GameSites::Rva(GameSites::Table::GetDrlgRoomLevelId);
-const std::uintptr_t& ClientUnitHashTableRva = GameSites::Rva(GameSites::Table::ClientUnitHashTable);
 
-constexpr std::uint32_t UnitObject = 2U;
 constexpr std::uint32_t ObjectModeNeutral = 0U;
-constexpr std::size_t UnitTypeOffset = 0x00U;
-constexpr std::size_t UnitHashNextOffset = 0x158U;
-constexpr std::size_t ActiveRoomDrlgRoomOffset = 0x18U;
-constexpr std::size_t UnitHashBucketCount = 128U;
-constexpr std::size_t UnitHashTypeStride =
-    UnitHashBucketCount * sizeof(void*);
-constexpr std::size_t MaximumUnitsPerObjectBucket = 8'192U;
 constexpr std::uint64_t ObjectTableScanIntervalMilliseconds = 100U;
 constexpr std::uint64_t PoiSnapshotLifetimeMilliseconds = 250U;
 constexpr std::uint64_t NativeShrineVisibilityLifetimeMilliseconds = 350U;
 constexpr std::size_t MaximumVisibleNativeShrines = 512U;
 
-using GetUnitByIdAndTypeFn = void*(__fastcall*)(
-    std::uint32_t unitId,
-    std::uint32_t unitType) noexcept;
 using GetUnitValueFn = std::uint32_t(__fastcall*)(void*) noexcept;
-using GetUnitSignedValueFn = std::int32_t(__fastcall*)(void*) noexcept;
-using GetUnitCoordinateFn = std::int32_t(__fastcall*)(void*) noexcept;
-using GetNativePointerFn = void*(__fastcall*)(void*) noexcept;
-using GetLevelIdFn = std::int32_t(__fastcall*)(void*) noexcept;
 
 struct TrackedObject final {
+    D2RL::Lifecycle::UnitIdentity identity{};
+    D2RL::UnitHandle handle{};
     std::uint32_t unitId{};
     std::int32_t classId{-1};
     AutomapPoiKind kind{AutomapPoiKind::Chest};
@@ -79,15 +58,8 @@ struct VisibleNativeShrine final {
 };
 
 std::uint8_t* Base{};
-GetUnitByIdAndTypeFn GetUnitByIdAndType{};
-GetUnitValueFn GetUnitId{};
-GetUnitValueFn GetUnitMode{};
 GetUnitValueFn GetObjectInteractType{};
 GetUnitValueFn GetObjectRuntimeFlagsC8{};
-GetUnitCoordinateFn GetUnitClientX{};
-GetUnitCoordinateFn GetUnitClientY{};
-GetNativePointerFn GetUnitRoom{};
-GetLevelIdFn GetDrlgRoomLevelId{};
 std::shared_ptr<const MapSenseDataCatalog> Catalog{};
 
 std::atomic_bool Active{};
@@ -133,7 +105,6 @@ std::atomic<std::size_t> PublishedSnapshotCount{};
 std::atomic<std::uint64_t> PublishedProjectionTick{};
 std::atomic<std::uint64_t> AutomapPulses{};
 std::atomic<std::uint64_t> ObjectTableScans{};
-std::atomic<std::uint64_t> ObjectBucketsVisited{};
 std::atomic<std::uint64_t> ObjectUnitsObserved{};
 std::atomic<std::uint64_t> ObjectUnitsClassified{};
 std::atomic<std::uint64_t> ObjectTraversalLimits{};
@@ -150,7 +121,6 @@ std::size_t LastDiagnosticWaypointCount{(std::numeric_limits<std::size_t>::max)(
 std::size_t LastDiagnosticLevelCount{(std::numeric_limits<std::size_t>::max)()};
 std::uint64_t LastProjectionDiagnosticTick{};
 
-static_assert(UnitHashTypeStride == 0x400U);
 static_assert(std::is_standard_layout_v<AutomapExitLabelDefinition>);
 static_assert(std::is_trivially_copyable_v<AutomapExitLabelDefinition>);
 static_assert(std::is_standard_layout_v<AutomapWaypointLabelDefinition>);
@@ -200,12 +170,6 @@ template <typename Function>
 [[nodiscard]] auto At(std::uintptr_t rva) noexcept -> Function {
     // rva 0: the site was not found (game_sites.cpp); never a pointer into the image header.
     return rva == 0 ? nullptr : reinterpret_cast<Function>(Base + rva);
-}
-
-[[nodiscard]] auto IsAlignedPointer(const void* pointer) noexcept -> bool {
-    return pointer != nullptr
-        && (reinterpret_cast<std::uintptr_t>(pointer)
-            & (alignof(void*) - 1U)) == 0U;
 }
 
 [[nodiscard]] auto HasCollection(
@@ -417,72 +381,66 @@ void ClearAllPoiLocked() noexcept {
     return HasCollection(mask, CollectionForKind(kind));
 }
 
+struct ObjectWalk final {
+    std::uint32_t mask{};
+    std::size_t count{};
+};
+
+auto CollectObject(const D2RL::PluginContext*, const D2RL::Units::UnitInfo* unit, void* data) noexcept
+        -> D2RL::Units::Visit {
+    auto& walk = *static_cast<ObjectWalk*>(data);
+    ObjectUnitsObserved.fetch_add(1U, std::memory_order_relaxed);
+    const auto classId = static_cast<std::int32_t>(unit->identity.classId);
+    AutomapPoiKind kind{};
+    if (!ClassifyObject(classId, kind) || !WantsTrackedObject(walk.mask, kind)) {
+        return D2RL::Units::Visit::Continue;
+    }
+    if (walk.count >= ObjectScanScratch.size()) {
+        ObjectTraversalLimits.fetch_add(1U, std::memory_order_relaxed);
+        return D2RL::Units::Visit::Stop;
+    }
+    ObjectScanScratch[walk.count++] = {
+        .identity = unit->identity,
+        .unitId = unit->identity.id,
+        .classId = classId,
+        .kind = kind,
+    };
+    ObjectUnitsClassified.fetch_add(1U, std::memory_order_relaxed);
+    return D2RL::Units::Visit::Continue;
+}
+
 void ScanClientObjectTableLocked(std::uint32_t mask) noexcept {
-    if (!RuffnecKk::SehCall([&] {
-            if (Base == nullptr || GetUnitId == nullptr) {
-                return;
-            }
-            std::size_t count{};
-            auto** const buckets = reinterpret_cast<void**>(
-                Base + ClientUnitHashTableRva
-                + static_cast<std::size_t>(UnitObject) * UnitHashTypeStride);
-            for (std::size_t bucket = 0U;
-                    bucket < UnitHashBucketCount;
-                    ++bucket) {
-                ObjectBucketsVisited.fetch_add(1U, std::memory_order_relaxed);
-                void* unit = buckets[bucket];
-                std::size_t traversed{};
-                while (unit != nullptr && traversed < MaximumUnitsPerObjectBucket) {
-                    if (!IsAlignedPointer(unit)) {
-                        AccessFaults.fetch_add(1U, std::memory_order_relaxed);
-                        break;
-                    }
-                    auto* const bytes = static_cast<std::uint8_t*>(unit);
-                    void* const next = *reinterpret_cast<void* const*>(
-                        bytes + UnitHashNextOffset);
-                    ObjectUnitsObserved.fetch_add(1U, std::memory_order_relaxed);
-                    if (*reinterpret_cast<const std::uint32_t*>(
-                            bytes + UnitTypeOffset) == UnitObject) {
-                        const auto classId = ReadNativeUnitClassId(unit);
-                        AutomapPoiKind kind{};
-                        if (ClassifyObject(classId, kind)
-                                && WantsTrackedObject(mask, kind)) {
-                            const auto unitId = GetUnitId(unit);
-                            if (unitId != UINT32_MAX
-                                    && count < ObjectScanScratch.size()) {
-                                ObjectScanScratch[count++] = {
-                                    .unitId = unitId,
-                                    .classId = classId,
-                                    .kind = kind,
-                                };
-                                ObjectUnitsClassified.fetch_add(
-                                    1U,
-                                    std::memory_order_relaxed);
-                            } else if (count >= ObjectScanScratch.size()) {
-                                ObjectTraversalLimits.fetch_add(
-                                    1U,
-                                    std::memory_order_relaxed);
-                                unit = nullptr;
-                                break;
-                            }
-                        }
-                    }
-                    unit = next;
-                    ++traversed;
-                }
-                if (unit != nullptr) {
-                    ObjectTraversalLimits.fetch_add(1U, std::memory_order_relaxed);
-                }
-            }
-            if (count != 0U) {
-                std::copy_n(ObjectScanScratch.begin(), count, TrackedObjects.begin());
-            }
-            TrackedObjectCount = count;
-            ObjectTableScans.fetch_add(1U, std::memory_order_relaxed);
-        })) {
+    ObjectWalk walk{.mask = mask};
+    if (!UnitReads::ForEach(D2RL::Units::KindObject, CollectObject, &walk)) {
         TrackedObjectCount = 0U;
         AccessFaults.fetch_add(1U, std::memory_order_relaxed);
+        return;
     }
+    TrackedObjectCount = 0U;
+    for (std::size_t index = 0U; index < walk.count; ++index) {
+        auto tracked = ObjectScanScratch[index];
+        tracked.handle = UnitReads::Handle(tracked.identity);
+        if (tracked.handle != D2RL::InvalidUnitHandle) {
+            TrackedObjects[TrackedObjectCount++] = tracked;
+        }
+    }
+    ObjectTableScans.fetch_add(1U, std::memory_order_relaxed);
+}
+
+// The two chest values no service gives: the interact type (locked or trapped) and the runtime
+// flags that mark a sparkling chest.
+struct ObjectNativeState final {
+    std::uint32_t interactType{};
+    std::uint32_t runtimeFlags{};
+    bool read{};
+};
+
+void ReadObjectNativeState(
+        const D2RL::PluginContext*, D2RL::Native::Game*, D2RL::Native::Unit* unit, void* data) noexcept {
+    auto& state = *static_cast<ObjectNativeState*>(data);
+    state.interactType = GetObjectInteractType(unit);
+    state.runtimeFlags = GetObjectRuntimeFlagsC8(unit);
+    state.read = true;
 }
 
 [[nodiscard]] auto ProjectPoint(
@@ -1040,44 +998,38 @@ void ProjectTrackedObjectsLocked(
         pass.clipWidth,
         pass.clipHeight);
     if (!RuffnecKk::SehCall([&] {
-            if (GetUnitByIdAndType == nullptr || GetUnitMode == nullptr
-                    || GetObjectInteractType == nullptr
-                    || GetObjectRuntimeFlagsC8 == nullptr
-                    || GetUnitClientX == nullptr || GetUnitClientY == nullptr
-                    || GetUnitRoom == nullptr
-                    || GetDrlgRoomLevelId == nullptr) {
-                return;
-            }
+            if (GetObjectInteractType == nullptr || GetObjectRuntimeFlagsC8 == nullptr) return;
             for (std::size_t index = 0U;
                     index < TrackedObjectCount
                     && count < ProjectedSnapshots.size();
                     ++index) {
                 const auto& tracked = TrackedObjects[index];
                 if (!WantsTrackedObject(mask, tracked.kind)) continue;
-                void* const unit = GetUnitByIdAndType(tracked.unitId, UnitObject);
-                if (!IsAlignedPointer(unit)) continue;
-                const auto unitMode = GetUnitMode(unit);
-                auto* const activeRoom = static_cast<std::uint8_t*>(
-                    GetUnitRoom(unit));
-                if (!IsAlignedPointer(activeRoom)) continue;
-                auto* const drlgRoom = *reinterpret_cast<std::uint8_t**>(
-                    activeRoom + ActiveRoomDrlgRoomOffset);
-                if (!IsAlignedPointer(drlgRoom)
-                        || GetDrlgRoomLevelId(drlgRoom)
-                            != pass.currentLevelId) {
+                D2RL::Units::UnitInfo unit{};
+                if (!UnitReads::Info(tracked.handle, unit) || pass.currentLevelId <= 0
+                        || unit.levelId != static_cast<std::uint32_t>(pass.currentLevelId)) {
                     continue;
                 }
-                const auto interactType = GetObjectInteractType(unit);
                 const bool isShrine = tracked.kind == AutomapPoiKind::ShrineIcon;
+                std::uint32_t shrineType{};
+                ObjectNativeState native{};
+                if (isShrine) {
+                    if (!UnitReads::ShrineType(tracked.handle, shrineType)) continue;
+                } else if (!UnitReads::WithNative(tracked.handle, ReadObjectNativeState, &native)
+                        || !native.read) {
+                    continue;
+                }
+                const auto unitMode = unit.mode;
+                const auto interactType = native.interactType;
                 auto runtimeKind = tracked.kind;
                 if (tracked.kind == AutomapPoiKind::Chest) {
                     runtimeKind = IsSparklyChestRuntimeFlags(
-                            GetObjectRuntimeFlagsC8(unit))
+                            native.runtimeFlags)
                         ? AutomapPoiKind::SuperChest
                         : AutomapPoiKind::Chest;
                 }
-                const auto unitClientX = GetUnitClientX(unit);
-                const auto unitClientY = GetUnitClientY(unit);
+                const auto [unitClientX, unitClientY] =
+                    Detail::ClientFromPreciseSubtile(unit.preciseX, unit.preciseY);
                 std::uint8_t stateFlags{};
                 if (runtimeKind == AutomapPoiKind::Chest
                         || runtimeKind == AutomapPoiKind::SuperChest) {
@@ -1105,7 +1057,7 @@ void ProjectTrackedObjectsLocked(
                 if (unitMode != ObjectModeNeutral) continue;
                 if (isShrine
                         && (Catalog == nullptr
-                            || Catalog->FindShrineByInteractType(interactType)
+                            || Catalog->FindShrineByInteractType(shrineType)
                                 == nullptr)) {
                     continue;
                 }
@@ -1124,7 +1076,7 @@ void ProjectTrackedObjectsLocked(
                     continue;
                 }
                 const auto sourceId = isShrine
-                    ? static_cast<std::int32_t>(interactType)
+                    ? static_cast<std::int32_t>(shrineType)
                     : tracked.classId;
                 const auto publish = [&](AutomapPoiKind kind) noexcept {
                     if (count >= ProjectedSnapshots.size()) return false;
@@ -1209,13 +1161,6 @@ void ProjectSpecialChestPresetsLocked(
 
 [[nodiscard]] auto ValidateRuntime(
         const D2RL::PluginContext* context) noexcept -> bool {
-    constexpr std::array<std::uint8_t, 41> clientUnitHashLookupExpected{
-        0x48, 0x63, 0xC2, 0x48, 0x8B, 0x04, 0xC1, 0x48,
-        0x85, 0xC0, 0x74, 0x1A, 0x44, 0x39, 0x40, 0x08,
-        0x75, 0x05, 0x44, 0x39, 0x08, 0x74, 0x11, 0x48,
-        0x8B, 0x88, 0x58, 0x01, 0x00, 0x00, 0x48, 0x8B,
-        0xC1, 0x48, 0x85, 0xC9, 0xEB, 0xE4, 0x33, 0xC0,
-        0xC3};
     const auto checkObjectInteract = [context]() noexcept {
         const auto contract = Detail::ValidateObjectInteractContract(
             static_cast<std::uintptr_t>(context->exeBase)
@@ -1240,15 +1185,12 @@ void ProjectSpecialChestPresetsLocked(
     // its own bytes at load (game_sites.cpp). The object interaction accessors are found the same
     // way; their contract check then reads them where they were found.
     return GameSites::Ready(GameSites::Table::Feature_poi)
-        && checkObjectInteract()
-        && Detail::ValidateClientUnitHashLookup(
-            context, clientUnitHashLookupExpected, true);
+        && checkObjectInteract();
 }
 
 void ResetCounters() noexcept {
     AutomapPulses.store(0U, std::memory_order_relaxed);
     ObjectTableScans.store(0U, std::memory_order_relaxed);
-    ObjectBucketsVisited.store(0U, std::memory_order_relaxed);
     ObjectUnitsObserved.store(0U, std::memory_order_relaxed);
     ObjectUnitsClassified.store(0U, std::memory_order_relaxed);
     ObjectTraversalLimits.store(0U, std::memory_order_relaxed);
@@ -1277,18 +1219,16 @@ auto InitializeNativeAutomapPoi(
         return false;
     }
 
+    if (!UnitReads::BindWorld(context)) {
+        context->LogWarn(
+            "MapSense: D2RLoader's WorldService lacks a call MapSense needs; shrine labels stay off.");
+    }
+
     StateLockGuard lock(true);
     Base = reinterpret_cast<std::uint8_t*>(context->exeBase);
-    GetUnitByIdAndType = At<GetUnitByIdAndTypeFn>(GetUnitByIdAndTypeRva);
-    GetUnitId = At<GetUnitValueFn>(GetUnitIdRva);
-    GetUnitMode = At<GetUnitValueFn>(GetUnitModeRva);
     GetObjectInteractType = At<GetUnitValueFn>(GetObjectInteractTypeRva);
     GetObjectRuntimeFlagsC8 = At<GetUnitValueFn>(
         GetObjectRuntimeFlagsC8Rva);
-    GetUnitClientX = At<GetUnitCoordinateFn>(GetUnitClientXRva);
-    GetUnitClientY = At<GetUnitCoordinateFn>(GetUnitClientYRva);
-    GetUnitRoom = At<GetNativePointerFn>(GetUnitRoomRva);
-    GetDrlgRoomLevelId = At<GetLevelIdFn>(GetDrlgRoomLevelIdRva);
     Catalog.reset();
     DiagnosticContext = context;
     DiagnosticsEnabled = diagnostics;
@@ -1327,15 +1267,8 @@ void ShutdownNativeAutomapPoi() noexcept {
     ClearAllPoiLocked();
     Catalog.reset();
     Base = nullptr;
-    GetUnitByIdAndType = nullptr;
-    GetUnitId = nullptr;
-    GetUnitMode = nullptr;
     GetObjectInteractType = nullptr;
     GetObjectRuntimeFlagsC8 = nullptr;
-    GetUnitClientX = nullptr;
-    GetUnitClientY = nullptr;
-    GetUnitRoom = nullptr;
-    GetDrlgRoomLevelId = nullptr;
     DiagnosticContext = nullptr;
     DiagnosticsEnabled = false;
 }
@@ -1809,34 +1742,18 @@ auto PublishNativeAutomapSpecialChests(
     return true;
 }
 
-[[nodiscard]] auto IsRenderedObjectUnitUnchecked(void* unit) noexcept -> bool {
-    bool sehResult{};
+void RecordRenderedNativeShrine(const D2RL::Units::UnitInfo& unit) noexcept {
     if (!RuffnecKk::SehCall([&] {
-            { sehResult = IsAlignedPointer(unit)
-                && *reinterpret_cast<const std::uint32_t*>(
-                    static_cast<const std::uint8_t*>(unit) + UnitTypeOffset)
-                    == UnitObject; return; }
-        })) {
-        AccessFaults.fetch_add(1U, std::memory_order_relaxed);
-        return false;
-    }
-    return sehResult;
-}
-
-void RecordRenderedNativeShrineUnchecked(void* unit) noexcept {
-    if (!RuffnecKk::SehCall([&] {
-            if (Catalog == nullptr
-                    || GetUnitId == nullptr
-                    || GetUnitMode == nullptr
-                    || GetUnitMode(unit) != ObjectModeNeutral) {
+            if (Catalog == nullptr || unit.mode != ObjectModeNeutral) {
                 return;
             }
             AutomapPoiKind kind{};
-            if (!ClassifyObject(ReadNativeUnitClassId(unit), kind)
+            if (!ClassifyObject(
+                    static_cast<std::int32_t>(unit.identity.classId), kind)
                     || kind != AutomapPoiKind::ShrineIcon) {
                 return;
             }
-            const auto unitId = GetUnitId(unit);
+            const auto unitId = unit.identity.id;
             if (unitId == UINT32_MAX) return;
             const auto now = static_cast<std::uint64_t>(GetTickCount64());
             std::size_t oldestIndex{};
@@ -1875,13 +1792,17 @@ void ObserveNativeAutomapRenderedUnit(void* unit) noexcept {
             || unit == nullptr
             || !HasCollection(
                 CollectionMask.load(std::memory_order_acquire),
-                AutomapPoiCollection::ShrineLabels)
-            || !IsRenderedObjectUnitUnchecked(unit)) {
+                AutomapPoiCollection::ShrineLabels)) {
+        return;
+    }
+    D2RL::Units::UnitInfo info{};
+    if (!UnitReads::InfoFromNative(unit, info)
+            || info.identity.type != D2RL::Lifecycle::UnitType::Object) {
         return;
     }
     StateLockGuard lock(false);
     if (!lock) return;
-    RecordRenderedNativeShrineUnchecked(unit);
+    RecordRenderedNativeShrine(info);
 }
 
 void ObserveNativeAutomapPoiPass(
@@ -2040,8 +1961,6 @@ auto GetNativeAutomapPoiCounters() noexcept -> NativeAutomapPoiCounters {
     return {
         .automapPulses = AutomapPulses.load(std::memory_order_relaxed),
         .objectTableScans = ObjectTableScans.load(std::memory_order_relaxed),
-        .objectBucketsVisited = ObjectBucketsVisited.load(
-            std::memory_order_relaxed),
         .objectUnitsObserved = ObjectUnitsObserved.load(
             std::memory_order_relaxed),
         .objectUnitsClassified = ObjectUnitsClassified.load(
