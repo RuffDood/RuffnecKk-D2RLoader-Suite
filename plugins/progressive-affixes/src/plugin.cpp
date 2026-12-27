@@ -4,6 +4,7 @@
 #include "policy.hpp"
 #include "rare_patch.hpp"
 #include "relay.hpp"
+#include "tier_reroll.hpp"
 
 #include <Windows.h>
 
@@ -49,22 +50,63 @@ constexpr std::uintptr_t RareSelectionRva = 0x58BC90;
 constexpr std::uintptr_t RareSelectionReturnRva = 0x58BCAE;
 constexpr std::uintptr_t RareVanillaCountTableRva = 0x1D3EE77;
 
+// Affix tier reroll. PickAffix picks one affix and can apply it; the Rare
+// generator calls the expansion picker behind it directly.
+constexpr std::uintptr_t PickAffixRva = 0x58AE00;
+constexpr std::uintptr_t ExpansionPickAffixRva = 0x3E2C9A4;
+constexpr std::uintptr_t RareSuffixPickCallRva = 0x58BD3B;
+constexpr std::uintptr_t RarePrefixPickCallRva = 0x58BDBC;
+constexpr std::uintptr_t GetBaseItemRva = 0x314110;
+constexpr std::uintptr_t GetItemClassRva = 0x374130;
+constexpr std::uintptr_t AffixTypesFitRva = 0x3D4220;
+
+constexpr std::size_t AffixRecordsOffset = 0x15E8;
+constexpr std::size_t AffixCountOffset = 0x15F0;
+constexpr std::size_t FirstSuffixOffset = 0x1600;
+constexpr std::size_t FirstPrefixOffset = 0x1608;
+constexpr std::size_t FirstAutoAffixOffset = 0x1610;
+constexpr std::size_t PropertyRecordsOffset = 0x240;
+constexpr std::size_t PropertyCountOffset = 0x248;
+constexpr std::size_t PropertyRecordStride = 0x30;
+constexpr std::size_t PropertyFunctionsOffset = 0x18;
+constexpr std::size_t PropertyStatsOffset = 0x20;
+constexpr std::size_t ItemClassIdOffset = 0x04;
+constexpr std::size_t ItemDataOffset = 0x10;
+constexpr std::size_t ItemDataSeedOffset = 0x04;
+constexpr std::size_t ItemDataLevelOffset = 0x38;
+constexpr std::size_t ItemDataVersionOffset = 0x40;
+constexpr std::size_t BaseItemLevelOffset = 0x10D;
+constexpr std::size_t BaseItemMagicLevelOffset = 0x150;
+constexpr std::int32_t MagicQuality = 4;
+constexpr std::int32_t RareQuality = 6;
+constexpr std::int32_t CraftedQuality = 8;
+constexpr std::size_t MaxTierCandidates = 128;
+
 constexpr std::uintptr_t ItemTypesRecordsOffset = 0x1348;
 constexpr std::uintptr_t ItemTypesCountOffset = 0x1350;
 constexpr std::size_t GenerationItemLevelOffset = 0x18;
 constexpr std::int32_t VanillaRareJewelTypeId = 0x3A;
 
-constexpr std::size_t RelayCount = 4;
+constexpr std::size_t RelayCount = 5;
 constexpr std::size_t MagicPrefixRelayIndex = 0;
 constexpr std::size_t MagicSuffixRelayIndex = 1;
 constexpr std::size_t RareSelectionRelayIndex = 2;
 constexpr std::size_t CraftedSelectionRelayIndex = 3;
+constexpr std::size_t RarePickRelayIndex = 4;
 
 using SeedRollFn = std::uint32_t(__fastcall*)(void*, std::int32_t) noexcept;
 using GetDataTablesFn = std::uint8_t*(__fastcall*)(std::uint8_t) noexcept;
 using GetItemContextFn = std::uint8_t(__fastcall*)(const void*) noexcept;
 using GetPrimaryItemTypeFn = std::int32_t(__fastcall*)(const void*) noexcept;
 using CheckItemTypeFn = std::int32_t(__fastcall*)(const void*, std::int32_t) noexcept;
+// item, spawnable only, must take one, apply, prefix, wanted (1-based within the prefix or suffix table)
+using PickAffixFn = std::uint32_t(__fastcall*)(
+    std::uint8_t*, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t);
+using ExpansionPickAffixFn = std::uint32_t(__fastcall*)(
+    std::uint8_t*, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t, std::int32_t);
+using GetBaseItemFn = const std::uint8_t*(__fastcall*)(std::uint8_t, std::int32_t) noexcept;
+using GetItemClassFn = std::int32_t(__fastcall*)(const void*) noexcept;
+using AffixTypesFitFn = std::int32_t(__fastcall*)(const void*, const AffixRecord*) noexcept;
 
 struct ResolvedCategory {
     std::array<std::int32_t, MaxTypesPerCategory> ids{};
@@ -107,6 +149,23 @@ std::atomic<std::uint32_t> MagicSelectionsLogged{};
 std::atomic<std::uint32_t> RareSelectionsLogged{};
 std::atomic<std::uint32_t> CraftedSelectionsLogged{};
 thread_local ResolvedTypeCache TypeCache{};
+PickAffixFn NextPickAffix{};
+ExpansionPickAffixFn ExpansionPickAffix{};
+GetBaseItemFn GetBaseItem{};
+GetItemClassFn GetItemClass{};
+AffixTypesFitFn AffixTypesFit{};
+std::atomic<bool> TierRerollActive{};
+std::atomic<bool> TierRerollRefused{};
+std::atomic<bool> TierApplyMismatchLogged{};
+
+// Magic, Rare and Crafted, in this order.
+struct TierCounters {
+    std::atomic<std::uint64_t> picks{};
+    std::atomic<std::uint64_t> upgrades{};
+    std::atomic<std::uint32_t> logged{};
+};
+std::array<TierCounters, 3> Tiers{};
+constexpr std::array<const char*, 3> TierQualityNames{"Magic", "Rare", "Crafted"};
 
 template <typename Function>
 Function At(std::uintptr_t rva) noexcept {
@@ -437,6 +496,209 @@ extern "C" std::int32_t __fastcall SelectCraftedCount(
     return count;
 }
 
+template <typename T>
+T ReadAt(const void* from, std::size_t offset) noexcept {
+    T value{};
+    std::memcpy(&value, static_cast<const std::uint8_t*>(from) + offset, sizeof(value));
+    return value;
+}
+
+// The index into Tiers and the configured weighting, or -1 for other qualities.
+std::int32_t TierQuality(const std::uint8_t* item, std::uint32_t& weighting) noexcept {
+    weighting = 0;
+    if (!item || !TierRerollActive.load(std::memory_order_acquire)) return -1;
+    const auto* data = ReadAt<const std::uint8_t*>(item, ItemDataOffset);
+    if (!data) return -1;
+    std::int32_t quality{};
+    switch (ReadAt<std::int32_t>(data, 0)) {
+    case MagicQuality: quality = 0; break;
+    case RareQuality: quality = 1; break;
+    case CraftedQuality: quality = 2; break;
+    default: return -1;
+    }
+    weighting = AffixTierWeight(
+        Settings.affixTiers,
+        static_cast<std::size_t>(quality),
+        ReadAt<std::int32_t>(data, ItemDataLevelOffset));
+    return quality;
+}
+
+struct AffixTable {
+    const AffixRecord* first{}; // of all three files; affix ids count from 1 here
+    const AffixRecord* begin{}; // of the prefix or suffix file
+    const AffixRecord* end{};
+};
+
+bool ReadAffixTable(const std::uint8_t* tables, bool prefix, AffixTable& table) noexcept {
+    const auto* first = ReadAt<const AffixRecord*>(tables, AffixRecordsOffset);
+    const auto count = ReadAt<std::uint64_t>(tables, AffixCountOffset);
+    const auto* suffixes = ReadAt<const AffixRecord*>(tables, FirstSuffixOffset);
+    const auto* prefixes = ReadAt<const AffixRecord*>(tables, FirstPrefixOffset);
+    const auto* automatic = ReadAt<const AffixRecord*>(tables, FirstAutoAffixOffset);
+    if (!first || count == 0 || count > 65'536) return false;
+    table = {first, prefix ? prefixes : suffixes, prefix ? automatic : prefixes};
+    return table.begin >= first && table.begin < table.end && table.end <= first + count;
+}
+
+// Rolls again within the family of the picked affix and returns the affix to use.
+std::uint32_t RerollAffixTier(
+        std::uint8_t* item,
+        std::uint32_t picked,
+        bool prefix,
+        std::int32_t quality,
+        std::uint32_t weighting) noexcept {
+    const auto kind = GetItemContext(item);
+    const auto* tables = GetDataTables(kind);
+    AffixTable table;
+    if (!tables || picked == 0 || !ReadAffixTable(tables, prefix, table)) return picked;
+    const auto* current = table.first + (picked - 1);
+    if (current < table.begin || current >= table.end) return picked;
+
+    auto* data = ReadAt<std::uint8_t*>(item, ItemDataOffset);
+    const auto* base = GetBaseItem(kind, ReadAt<std::int32_t>(item, ItemClassIdOffset));
+    const auto* properties = ReadAt<const std::uint8_t*>(tables, PropertyRecordsOffset);
+    const auto propertyCount = ReadAt<std::uint64_t>(tables, PropertyCountOffset);
+    if (!data || !base || !properties || propertyCount == 0 || propertyCount > 4096) return picked;
+
+    PropertyInfo info;
+    const auto lookup = [&](std::int32_t code) noexcept -> const PropertyInfo* {
+        if (code < 0 || static_cast<std::uint64_t>(code) >= propertyCount) return nullptr;
+        const auto* record = properties + static_cast<std::size_t>(code) * PropertyRecordStride;
+        for (std::size_t slot = 0; slot < MaxPropertySlots; ++slot) {
+            info.functions[slot] = record[PropertyFunctionsOffset + slot];
+            info.stats[slot] = ReadAt<std::int16_t>(record, PropertyStatsOffset + slot * 2);
+        }
+        return &info;
+    };
+    Family family;
+    if (!MakeFamily(*current, lookup, family)) return picked;
+
+    const auto magicLevel = static_cast<std::int32_t>(base[BaseItemMagicLevelOffset]);
+    const auto itemQuality = ReadAt<std::int32_t>(data, 0);
+    const AffixRoll roll{
+        .affixLevel = AffixLevel(
+            ReadAt<std::int32_t>(data, ItemDataLevelOffset),
+            base[BaseItemLevelOffset],
+            magicLevel),
+        .magicLevel = magicLevel,
+        .itemClass = GetItemClass(item),
+        .itemVersion = ReadAt<std::uint16_t>(data, ItemDataVersionOffset),
+        .needsRare = itemQuality == RareQuality || itemQuality == CraftedQuality,
+    };
+    std::array<TierCandidate, MaxTierCandidates> candidates{};
+    std::size_t count{};
+    for (const auto* affix = table.begin; affix != table.end; ++affix) {
+        Family other;
+        if (affix->group != current->group
+                || !CanRoll(*affix, roll)
+                || !MakeFamily(*affix, lookup, other)
+                || other != family
+                || AffixTypesFit(item, affix) == 0) {
+            continue;
+        }
+        if (count == candidates.size()) return picked;
+        candidates[count++] = {
+            static_cast<std::uint32_t>(affix - table.first) + 1,
+            AffixWeight(*affix, roll),
+            MakeRank(*affix, lookup),
+        };
+    }
+
+    auto* seed = data + ItemDataSeedOffset;
+    const auto result = RerollTier(
+        std::span<const TierCandidate>(candidates.data(), count),
+        picked,
+        weighting,
+        [seed](std::uint32_t range) noexcept {
+            return GeneralSeedRoll(seed, static_cast<std::int32_t>(range));
+        },
+        Settings.dynamicRerollPercentage);
+
+    auto& counters = Tiers[static_cast<std::size_t>(quality)];
+    counters.picks.fetch_add(1, std::memory_order_relaxed);
+    if (result != picked) counters.upgrades.fetch_add(1, std::memory_order_relaxed);
+    if (Settings.diagnostics && Context) {
+        const auto number = counters.logged.fetch_add(1, std::memory_order_relaxed) + 1;
+        if (number <= MaximumLoggedSelections) {
+            char message[256]{};
+            std::snprintf(
+                message,
+                sizeof(message),
+                "ProgressiveAffixes diagnostics: %s tier roll %u, %s group=%d, rows=%zu, ilvl=%d, id %u -> %u.",
+                TierQualityNames[static_cast<std::size_t>(quality)],
+                number,
+                prefix ? "prefix" : "suffix",
+                current->group,
+                count,
+                ReadAt<std::int32_t>(data, ItemDataLevelOffset),
+                picked,
+                result);
+            Context->LogInfo(message);
+        }
+    }
+    return result;
+}
+
+// The rows before the prefix or suffix file.
+bool FirstAffixIndex(const std::uint8_t* item, bool prefix, std::uint32_t& index) noexcept {
+    const auto* tables = GetDataTables(GetItemContext(item));
+    AffixTable table;
+    if (!tables || !ReadAffixTable(tables, prefix, table)) return false;
+    index = static_cast<std::uint32_t>(table.begin - table.first);
+    return true;
+}
+
+std::uint32_t __fastcall PickAffixWithTiers(
+        std::uint8_t* item,
+        std::int32_t spawnable,
+        std::int32_t mustTake,
+        std::int32_t apply,
+        std::int32_t prefix,
+        std::int32_t wanted) {
+    std::uint32_t weighting{};
+    const auto quality = TierQuality(item, weighting);
+    std::uint32_t first{};
+    if (quality < 0 || weighting == 0 || !FirstAffixIndex(item, prefix != 0, first)) {
+        return NextPickAffix(item, spawnable, mustTake, apply, prefix, wanted);
+    }
+    // Pick without applying first, because an applied affix cannot be swapped.
+    const auto picked = NextPickAffix(item, spawnable, mustTake, 0, prefix, wanted);
+    if (picked == 0) return 0;
+    // A requested row that D2R could take stays as it is.
+    const auto result = IsRequestedRow(picked, first, wanted)
+        ? picked
+        : RerollAffixTier(item, picked, prefix != 0, quality, weighting);
+    if (apply == 0) return result;
+    const auto applied = NextPickAffix(
+        item, spawnable, 1, apply, prefix, static_cast<std::int32_t>(result - first));
+    if (applied != result && Context && !TierApplyMismatchLogged.exchange(true)) {
+        Context->LogWarn(
+            "ProgressiveAffixes: D2R applied a different affix than the tier reroll asked for.");
+    }
+    return applied;
+}
+
+std::uint32_t __fastcall PickRareAffixWithTiers(
+        std::uint8_t* item,
+        std::int32_t spawnable,
+        std::int32_t mustTake,
+        std::int32_t apply,
+        std::int32_t prefix,
+        std::int32_t wanted,
+        std::int32_t group) {
+    const auto picked = ExpansionPickAffix(item, spawnable, mustTake, apply, prefix, wanted, group);
+    std::uint32_t weighting{};
+    const auto quality = picked != 0 && apply == 0 && group == 0
+        ? TierQuality(item, weighting)
+        : -1;
+    std::uint32_t first{};
+    return quality < 0 || weighting == 0
+            || !FirstAffixIndex(item, prefix != 0, first)
+            || IsRequestedRow(picked, first, wanted)
+        ? picked
+        : RerollAffixTier(item, picked, prefix != 0, quality, weighting);
+}
+
 void* AllocateRelayNear(std::uintptr_t instructionAddress) noexcept {
     SYSTEM_INFO systemInfo{};
     GetSystemInfo(&systemInfo);
@@ -547,7 +809,12 @@ bool CreateRelays() noexcept {
             CraftedSelectionRelayIndex,
             craftedSetup.data(),
             craftedSetup.size(),
-            reinterpret_cast<const void*>(&SelectCraftedCount))) {
+            reinterpret_cast<const void*>(&SelectCraftedCount))
+        || !WriteBridge(
+            RarePickRelayIndex,
+            nullptr,
+            0,
+            reinterpret_cast<const void*>(&PickRareAffixWithTiers))) {
         Context->LogError("ProgressiveAffixes: could not build relay code.");
         return false;
     }
@@ -765,6 +1032,57 @@ bool ValidateSignatures() noexcept {
         && Matches(RareSelectionRva, rareSelection);
 }
 
+// Separate from the affix-count patches: a mismatch here turns off only the reroll.
+bool InstallTierReroll() noexcept {
+    constexpr std::array<std::uint8_t, 16> pickAffix{
+        0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,
+        0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x57,
+    };
+    constexpr std::array<std::uint8_t, 6> expansionPickAffix{0xFF,0x25,0x86,0xEB,0xFF,0xFF};
+    constexpr std::array<std::uint8_t, 5> rareSuffixCall{0xE8,0x64,0x0C,0x8A,0x03};
+    constexpr std::array<std::uint8_t, 5> rarePrefixCall{0xE8,0xE3,0x0B,0x8A,0x03};
+    constexpr std::array<std::uint8_t, 16> getBaseItem{
+        0x40,0x57,0x48,0x83,0xEC,0x30,0x8B,0xFA,
+        0xE8,0x73,0xC9,0xFE,0xFF,0x3B,0xB8,0xA8,
+    };
+    constexpr std::array<std::uint8_t, 16> getItemClass{
+        0x48,0x89,0x5C,0x24,0x10,0x57,0x48,0x83,
+        0xEC,0x20,0x48,0x8B,0xF9,0x48,0x85,0xC9,
+    };
+    constexpr std::array<std::uint8_t, 16> affixTypesFit{
+        0x48,0x89,0x5C,0x24,0x08,0x48,0x89,0x6C,
+        0x24,0x10,0x48,0x89,0x74,0x24,0x18,0x48,
+    };
+    // Other plugins may already hook these functions; calling through them is safe.
+    const auto callable = [](std::uintptr_t rva, const auto& expected) noexcept {
+        return D2RL::CheckExpectedBytesOrCallThrough(
+            Context, rva, expected.data(), static_cast<std::uint32_t>(expected.size()));
+    };
+    if (!callable(PickAffixRva, pickAffix)
+            || !callable(GetBaseItemRva, getBaseItem)
+            || !callable(GetItemClassRva, getItemClass)
+            || !callable(AffixTypesFitRva, affixTypesFit)
+            || !Matches(ExpansionPickAffixRva, expansionPickAffix)
+            || !Matches(RareSuffixPickCallRva, rareSuffixCall)
+            || !Matches(RarePrefixPickCallRva, rarePrefixCall)) {
+        return false;
+    }
+    ExpansionPickAffix = At<ExpansionPickAffixFn>(ExpansionPickAffixRva);
+    GetBaseItem = At<GetBaseItemFn>(GetBaseItemRva);
+    GetItemClass = At<GetItemClassFn>(GetItemClassRva);
+    AffixTypesFit = At<AffixTypesFitFn>(AffixTypesFitRva);
+    return Context->InstallInlineHook(
+            PickAffixRva,
+            pickAffix.data(),
+            static_cast<std::uint32_t>(pickAffix.size()),
+            &PickAffixWithTiers,
+            &NextPickAffix)
+        && PatchCallWithPadding(
+            RareSuffixPickCallRva, rareSuffixCall, RelayAddress(RarePickRelayIndex))
+        && PatchCallWithPadding(
+            RarePrefixPickCallRva, rarePrefixCall, RelayAddress(RarePickRelayIndex));
+}
+
 bool InstallPatches() noexcept {
     constexpr std::array<std::uint8_t, 6> magicPrefix{0x8B,0x82,0xA8,0x00,0x00,0x00};
     constexpr std::array<std::uint8_t, 6> magicSuffix{0x8B,0x86,0xB4,0x00,0x00,0x00};
@@ -826,11 +1144,11 @@ auto Status(
         const D2RL::ConsoleCommandContext* command,
         void*) noexcept -> D2RL::ConsoleCommandResult {
     if (!command || !command->plugin) return D2RL::ConsoleCommandResult::Failed;
-    char message[768]{};
+    char message[1024]{};
     std::snprintf(
         message,
         sizeof(message),
-        "Progressive Affixes 0.3.6: %s; diagnostics=%s; config=%s; categories magic=%zu rare=%zu crafted=%zu; types resolved=%u unresolved=%u; selections magic=%llu rare=%llu crafted=%llu.",
+        "Progressive Affixes 0.4.0: %s; diagnostics=%s; config=%s; categories magic=%zu rare=%zu crafted=%zu; types resolved=%u unresolved=%u; selections magic=%llu rare=%llu crafted=%llu; tier reroll=%s levels=%zu dynamic=%s; tiers raised magic=%llu/%llu rare=%llu/%llu crafted=%llu/%llu.",
         RuntimeConfigRejected.load(std::memory_order_acquire)
             ? "runtime configuration rejected"
             : (Operational.load(std::memory_order_acquire) ? "active" : "disabled"),
@@ -843,7 +1161,18 @@ auto Status(
         UnresolvedTypeCount.load(std::memory_order_relaxed),
         static_cast<unsigned long long>(MagicSelections.load(std::memory_order_relaxed)),
         static_cast<unsigned long long>(RareSelections.load(std::memory_order_relaxed)),
-        static_cast<unsigned long long>(CraftedSelections.load(std::memory_order_relaxed)));
+        static_cast<unsigned long long>(CraftedSelections.load(std::memory_order_relaxed)),
+        TierRerollRefused.load(std::memory_order_acquire)
+            ? "refused"
+            : (TierRerollActive.load(std::memory_order_acquire) ? "active" : "off"),
+        Settings.affixTiers.size(),
+        Settings.dynamicRerollPercentage ? "true" : "false",
+        static_cast<unsigned long long>(Tiers[0].upgrades.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(Tiers[0].picks.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(Tiers[1].upgrades.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(Tiers[1].picks.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(Tiers[2].upgrades.load(std::memory_order_relaxed)),
+        static_cast<unsigned long long>(Tiers[2].picks.load(std::memory_order_relaxed)));
     command->plugin->WriteConsoleMessage(message);
     return D2RL::ConsoleCommandResult::Handled;
 }
@@ -858,9 +1187,9 @@ constexpr D2RL::PluginInfo Info{
     .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-progressive-affixes",
     .name = "Progressive Affixes",
-    .version = "0.3.6",
+    .version = "0.4.0",
     .author = "RuffnecKk",
-    .description = "Increases generated item affix counts as item levels rise.",
+    .description = "Increases generated item affix counts as item levels rise, and can favor higher affix tiers.",
     .flags = D2RL::PluginFlags::Server | D2RL::PluginFlags::NativeHooks,
 };
 
@@ -891,6 +1220,14 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     MagicSelectionsLogged.store(0, std::memory_order_relaxed);
     RareSelectionsLogged.store(0, std::memory_order_relaxed);
     CraftedSelectionsLogged.store(0, std::memory_order_relaxed);
+    TierRerollActive.store(false, std::memory_order_release);
+    TierRerollRefused.store(false, std::memory_order_release);
+    TierApplyMismatchLogged.store(false, std::memory_order_release);
+    for (auto& counters : Tiers) {
+        counters.picks.store(0, std::memory_order_relaxed);
+        counters.upgrades.store(0, std::memory_order_relaxed);
+        counters.logged.store(0, std::memory_order_relaxed);
+    }
     TypeCache = {};
     if (!Base) {
         Context->LogError(
@@ -900,7 +1237,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     if (!LoadConfig()) return false;
     if (!Settings.enabled) {
         const auto message = std::string(
-            "Progressive Affixes 0.3.6 by RuffnecKk loaded disabled; config=")
+            "Progressive Affixes 0.4.0 by RuffnecKk loaded disabled; config=")
             + LoadedConfigPath + ".";
         Context->LogInfo(message.c_str());
         static_cast<void>(Context->RegisterConsoleCommand(
@@ -932,6 +1269,32 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         return false;
     }
     Operational.store(true, std::memory_order_release);
+    // With every weighting at 0, nothing more is hooked.
+    if (AnyAffixTiers(Settings.affixTiers)) {
+        if (InstallTierReroll()) {
+            TierRerollActive.store(true, std::memory_order_release);
+            Context->LogInfo(Settings.dynamicRerollPercentage
+                ? "ProgressiveAffixes: affix tier reroll active; chance leans with the first tier."
+                : "ProgressiveAffixes: affix tier reroll active; chance is the configured percentage.");
+            for (const auto& step : Settings.affixTiers) {
+                char weightings[160]{};
+                std::snprintf(
+                    weightings,
+                    sizeof(weightings),
+                    "ProgressiveAffixes: affix tiers from ilvl %d: magic=%.2f, rare=%.2f, crafted=%.2f.",
+                    step.minimumItemLevel,
+                    step.weights[0] / 100.0,
+                    step.weights[1] / 100.0,
+                    step.weights[2] / 100.0);
+                Context->LogInfo(weightings);
+            }
+        } else {
+            TierRerollRefused.store(true, std::memory_order_release);
+            Context->LogError(
+                "ProgressiveAffixes: the affix tier reroll could not be installed and is off; "
+                "the affix-count settings stay active.");
+        }
+    }
     if (!Context->RegisterConsoleCommand(
             "progressive-affixes",
             Status,
@@ -940,7 +1303,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
             "ProgressiveAffixes: optional status command could not be registered.");
     }
     const auto message = std::string(
-        "Progressive Affixes 0.3.6 by RuffnecKk active; config=")
+        "Progressive Affixes 0.4.0 by RuffnecKk active; config=")
         + LoadedConfigPath + ".";
     Context->LogInfo(message.c_str());
     return true;
@@ -949,6 +1312,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
 D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
     using namespace RuffnecKk::ProgressiveAffixes;
     Operational.store(false, std::memory_order_release);
+    TierRerollActive.store(false, std::memory_order_release);
     if (Context && Settings.diagnostics) {
         char message[320]{};
         std::snprintf(
