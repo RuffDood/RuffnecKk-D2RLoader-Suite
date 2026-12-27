@@ -30,6 +30,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-floating-damage'
     'ruffneckk-terror-zone-chests'
     'ruffneckk-remote-stash'
+    'ruffneckk-bulk-skill-point-allocation'
     'ruffneckk-charm-aura-trigger-fix'
 )
 
@@ -541,8 +542,8 @@ foreach ($entry in $pluginEntries) {
         $runtimeSourceText -match 'validating the native foundation' -or
         $runtimeSourceText -match 'native fingerprint accepted' -or
         $runtimeSourceText -match 'complete fail-closed fingerprint'
-    # These plugins touch no game code, so they have no fingerprint to check.
-    $hasNativeWork = $slug -notin 'floating-damage', 'charm-aura-trigger-fix'
+    # These touch no game code, so they have no fingerprint to check.
+    $hasNativeWork = $slug -notin 'floating-damage', 'bulk-skill-point-allocation', 'charm-aura-trigger-fix'
     if (-not $hasBuildDiagnostic -or ($hasNativeWork -and -not $hasFingerprintDiagnostic)) {
         $errors.Add("$slug must log the observed build name and gate native work through its fingerprint checks.")
     }
@@ -565,8 +566,11 @@ foreach ($entry in $pluginEntries) {
         $errors.Add("$slug may have at most one justified public configuration entry in the release allowlist.")
     }
     if ($tomlFiles.Count -gt 0) {
-        if ($tomlFiles.Count -ne 1 -or $tomlFiles[0].Name -ne "$pluginId.toml") {
-            $errors.Add("$slug must contain exactly config/$pluginId.toml when it uses TOML.")
+        # Bulk Skill keeps its 1.x file name and lets each mod have its own file, so it finds and writes the file itself.
+        $keepsOwnConfigFile = $slug -eq 'bulk-skill-point-allocation'
+        $configName = if ($keepsOwnConfigFile) { 'BulkSkillPointAllocation' } else { $pluginId }
+        if ($tomlFiles.Count -ne 1 -or $tomlFiles[0].Name -ne "$configName.toml") {
+            $errors.Add("$slug must contain exactly config/$configName.toml when it uses TOML.")
         }
         # D2RLoader 1.4.2 appends embedded default settings that a config file lacks, which breaks a plugin
         # with two config formats. Such a plugin writes its default with EnsureConfig instead.
@@ -575,13 +579,13 @@ foreach ($entry in $pluginEntries) {
                 $errors.Add("$slug must write its default config with EnsureConfig and embed none.")
             }
         }
-        elseif ($cmakeText -notmatch 'd2rlplugin_embed_config') {
+        elseif (-not $keepsOwnConfigFile -and $cmakeText -notmatch 'd2rlplugin_embed_config') {
             $errors.Add("$slug does not embed its TOML through the SDK helper.")
         }
         if ($manifestConfigs.Count -eq 1) {
             $manifestConfig = $manifestConfigs[0]
-            $expectedSource = "plugins/$slug/config/$pluginId.toml"
-            $expectedDestination = "config/$pluginId.toml"
+            $expectedSource = "plugins/$slug/config/$configName.toml"
+            $expectedDestination = "config/$configName.toml"
             $actualHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $tomlFiles[0].FullName).Hash
             if ([string]$manifestConfig.kind -ne 'plugin-config-toml' -or
                 [string]$manifestConfig.source -cne $expectedSource -or
