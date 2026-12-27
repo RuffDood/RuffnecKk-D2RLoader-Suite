@@ -59,8 +59,8 @@ constexpr std::array<std::uint8_t, 16> GetUnitStatExpected{
     0x48, 0x89, 0x5C, 0x24, 0x10, 0x48, 0x89, 0x6C,
     0x24, 0x18, 0x48, 0x89, 0x74, 0x24, 0x20, 0x57
 };
-// Item Durability may own a five-byte entry jump. The untouched tail stays
-// stable and the live entry address intentionally participates in that chain.
+// The entry may hold a five-byte jump: D2RLoader 1.4.2 redirects it. The tail
+// stays stable, and calls go through the live entry.
 constexpr std::array<std::uint8_t, 50> GetUnitBaseStatExpected{
     0x48, 0x89, 0x6C, 0x24, 0x18, 0x48, 0x89, 0x74,
     0x24, 0x20, 0x57, 0x48, 0x83, 0xEC, 0x20, 0x41,
@@ -285,8 +285,8 @@ void BindWearHelpers() noexcept {
     if (!Settings.pluginEnabled || !Settings.enabled
         || !Settings.durabilityWearEnabled) return;
     GetUnitStat = At<GetUnitStatFn>(GetUnitStatRva);
-    // This deliberately calls the live executable entry. If Item Durability
-    // owns that entry, its return-address filter preserves this vanilla call.
+    // This deliberately calls the live executable entry, which D2RLoader or
+    // another plugin may redirect.
     GetUnitBaseStat = At<GetUnitStatFn>(GetUnitBaseStatRva);
     GetMaxDurability = At<GetMaxDurabilityFn>(GetMaxDurabilityRva);
     GetUnitSeed = At<GetUnitSeedFn>(GetUnitSeedRva);

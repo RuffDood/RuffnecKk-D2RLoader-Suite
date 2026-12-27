@@ -323,13 +323,6 @@ constexpr auto PreventsLoss(
     return roll < std::min(resistancePercent, 100U);
 }
 
-constexpr auto EffectiveChanceBasisPoints(
-    std::uint32_t vanillaChancePercent,
-    std::uint32_t resistancePercent
-) noexcept -> std::uint32_t {
-    return vanillaChancePercent * (100U - std::min(resistancePercent, 100U));
-}
-
 constexpr auto TargetEtherealMaxDurability(
     std::int32_t normalMaximum,
     std::uint32_t percent

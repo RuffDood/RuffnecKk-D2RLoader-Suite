@@ -356,7 +356,7 @@ function Invoke-NativeWriteValidation {
     $sdkOverridePins = @(
         @{ Version = 'v4'; Commit = '6eb8f8b6192868214706bd6d528c5294f2f551b7'; PinPath = 'third_party\PluginSDK-v4\UPSTREAM.md'; Components = @('ruffneckk-vendor-stock-refresh') },
         @{ Version = 'v5'; Commit = '8d6bf3633554800f0f870d9ae84fc1935ce223a3'; PinPath = 'third_party\PluginSDK-v5\UPSTREAM.md'; Components = @('ruffneckk-mass-identify', 'ruffneckk-instant-mercenary-auras', 'ruffneckk-progressive-affixes') },
-        @{ Version = 'v0.6.0'; Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'; PinPath = 'third_party\PluginSDK-v0.6.0\UPSTREAM.md'; Components = @('ruffneckk-mapsense', 'ruffneckk-floating-damage', 'ruffneckk-terror-zone-chests', 'ruffneckk-remote-stash', 'ruffneckk-bulk-skill-point-allocation', 'ruffneckk-charm-aura-trigger-fix') }
+        @{ Version = 'v0.6.0'; Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'; PinPath = 'third_party\PluginSDK-v0.6.0\UPSTREAM.md'; Components = @('ruffneckk-mapsense', 'ruffneckk-floating-damage', 'ruffneckk-terror-zone-chests', 'ruffneckk-remote-stash', 'ruffneckk-bulk-skill-point-allocation', 'ruffneckk-charm-aura-trigger-fix', 'ruffneckk-item-durability') }
     )
     if (-not (Has-Property -Object $Manifest.target -Name 'pluginSdkOverrides')) {
         throw 'The PluginSDK override registry is missing.'
@@ -551,11 +551,6 @@ function Invoke-NativeWriteValidation {
             'ruffneckk-ethereal-item-rules',
             'ruffneckk-enhanced-damage-min-max-fix',
             'ruffneckk-progressive-affixes'
-        )
-        '2F48C0' = @(
-            'ruffneckk-item-durability',
-            'ruffneckk-repair-costs-cap',
-            'ruffneckk-prevent-merc-death-in-town'
         )
     }
     $allHookRanges = @($suiteRanges) + @($externalRanges)

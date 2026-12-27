@@ -17,7 +17,8 @@
       "ruffneckk-terror-zone-chests": "9345b9508b2448189fc41c97d7c31cbce07a0311",
       "ruffneckk-remote-stash": "9345b9508b2448189fc41c97d7c31cbce07a0311",
       "ruffneckk-bulk-skill-point-allocation": "9345b9508b2448189fc41c97d7c31cbce07a0311",
-      "ruffneckk-charm-aura-trigger-fix": "9345b9508b2448189fc41c97d7c31cbce07a0311"
+      "ruffneckk-charm-aura-trigger-fix": "9345b9508b2448189fc41c97d7c31cbce07a0311",
+      "ruffneckk-item-durability": "9345b9508b2448189fc41c97d7c31cbce07a0311"
     },
     "loaderArchiveSha256": "923B4933476A8649B7D7C4B50286C0E7FC64CE013B561A446C152A41868C4EDB",
     "d2rCoreSha256": "013B047612BFF0EB564891037508FD43D03AFDFB20BFEB9B5BC683B36559FFC6"
@@ -37,15 +38,15 @@
       "source": "plugins/item-durability/src/plugin.cpp",
       "fixedWrites": [
         {
-          "rva": "0x441B10",
+          "rva": "0x5590C0",
           "size": 5,
           "kind": "sdk-inline-hook",
           "condition": "durability loss rules enabled"
         },
         {
-          "rva": "0x2F48C0",
-          "size": 5,
-          "kind": "sdk-inline-hook",
+          "rva": "0x44351F",
+          "size": 6,
+          "kind": "sdk-patch-bytes",
           "condition": "maximum durability rules enabled"
         },
         {
@@ -1430,16 +1431,6 @@
       "consumerPluginIds": [
         "ruffneckk-enhanced-damage-min-max-fix",
         "ruffneckk-progressive-affixes"
-      ],
-      "consumerContract": "call-current-live-entry",
-      "requiresVanillaEntry": false
-    },
-    {
-      "entryRva": "0x2F48C0",
-      "ownerPluginId": "ruffneckk-item-durability",
-      "consumerPluginIds": [
-        "ruffneckk-repair-costs-cap",
-        "ruffneckk-prevent-merc-death-in-town"
       ],
       "consumerContract": "call-current-live-entry",
       "requiresVanillaEntry": false
