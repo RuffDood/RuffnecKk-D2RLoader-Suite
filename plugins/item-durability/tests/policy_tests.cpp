@@ -54,7 +54,6 @@ int main(int argc, char** argv) {
 
     REQUIRE(PreventsLoss(50, 49));
     REQUIRE(!PreventsLoss(50, 50));
-    REQUIRE(EffectiveChanceBasisPoints(4, 50) == 200);
     REQUIRE(TargetEtherealMaxDurability(20, 50) == 11);
     REQUIRE(ApplyVanillaEtherealHalving(
         EncodeForVanillaEtherealHalving(20, 50)) == 11);

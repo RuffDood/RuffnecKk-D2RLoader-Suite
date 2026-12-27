@@ -7,6 +7,8 @@
 // - Ethereal maximum: a site hook right after the game reads the normal maximum changes the value that the game then
 //   halves and adds one to.
 // - Bows and crossbows: a function wrap edits the item tables right after the game compiles them.
+//
+// Each rule finds its own game code and installs on its own. A rule that cannot is off, with the reason in the log.
 #include "policy.hpp"
 
 #include <D2RLPlugin/api.h>
@@ -15,11 +17,15 @@
 #include <D2RLPlugin/mutations.h>
 #include <D2RLPlugin/units.h>
 
+#include <Windows.h>
+
 #include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -34,40 +40,48 @@ using NativeUnit = D2RL::Native::Unit;
 
 constexpr std::size_t MaximumConfigBytes = 65'536;
 
-constexpr std::uint64_t SkillDurabilityLossRva = 0x5590C0;
-constexpr std::uint64_t EtherealMaximumRva = 0x44351F;
-constexpr std::uint64_t CompileItemsTxtRva = 0x315FD0;
-constexpr std::uint64_t GetDataTablesRva = 0x300A90;
 constexpr std::size_t ItemsRecordsOffset = 0x15A0;
 constexpr std::size_t ItemsCountOffset = 0x15A8;
 constexpr std::size_t ItemTypesRecordsOffset = 0x1348;
 constexpr std::size_t ItemTypesCountOffset = 0x1350;
 
-// The code around each hook, never the bytes that a hook of another plugin may change: a wrap can share a function.
-// Impale's call: game, unit, item, chance, and the amount on the stack.
-constexpr std::uint64_t SkillLossCallRva = 0x55880B;
-constexpr std::array<std::uint8_t, 21> SkillLossCall{
-    0x44, 0x8B, 0xCB, 0x89, 0x44, 0x24, 0x20, 0x4D, 0x8B, 0xC5, 0x48,
-    0x8B, 0xD7, 0x48, 0x8B, 0xCE, 0xE8, 0xA0, 0x08, 0x00, 0x00};
-constexpr std::uint64_t SkillLossBodyRva = 0x5590D4;
-constexpr std::array<std::uint8_t, 33> SkillLossBody{
-    0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xE9, 0xBA, 0x2D, 0x00, 0x00, 0x00,
-    0x49, 0x8B, 0xC8, 0x41, 0x8B, 0xF1, 0x49, 0x8B, 0xD8, 0xE8, 0xA3,
-    0xA7, 0xE1, 0xFF, 0x85, 0xC0, 0x0F, 0x84, 0x3F, 0x01, 0x00, 0x00};
-// cdq; xor r9d, r9d; sub eax, edx. The rest of the half plus one follows.
-constexpr std::array<std::uint8_t, 6> EtherealMaximumSite{
-    0x99, 0x45, 0x33, 0xC9, 0x2B, 0xC2};
-constexpr std::uint64_t EtherealMaximumTailRva = 0x443525;
-constexpr std::array<std::uint8_t, 18> EtherealMaximumTail{
-    0x48, 0x8B, 0xCF, 0xD1, 0xF8, 0x41, 0x8D, 0x51, 0x49,
-    0x44, 0x8D, 0x40, 0x01, 0xE8, 0x09, 0x44, 0xEB, 0xFF};
-constexpr std::uint64_t CompileItemsTxtBodyRva = 0x315FF0;
-constexpr std::array<std::uint8_t, 14> CompileItemsTxtBody{
-    0xB8, 0x40, 0x1A, 0x00, 0x00, 0xE8, 0xE6,
-    0xB0, 0xFB, 0x00, 0x48, 0x2B, 0xE0, 0x48};
-constexpr std::array<std::uint8_t, 16> GetDataTablesEntry{
-    0x48, 0x83, 0xEC, 0x28, 0x0F, 0xB6, 0xC1, 0x48,
-    0x89, 0x44, 0x24, 0x38, 0x48, 0x83, 0xF8, 0x04};
+struct Pattern {
+    const char* name;
+    std::span<const std::int16_t> bytes;  // X matches any byte
+};
+constexpr std::int16_t X = -1;
+
+// The hooked functions are matched after their first bytes, which a hook of another plugin may own: wraps share a
+// function. Addresses in comments are those of D2R 3.2.92777.
+
+// Impale's durability loss (0x5590C0), from its byte 0x14 to the test for an item with durability
+constexpr std::uint64_t SkillLossBodyAt = 0x14;
+constexpr std::int16_t SkillLossBodyBytes[]{0x48, 0x8B, 0xFA, 0x48, 0x8B, 0xE9, 0xBA, 0x2D, 0x00, 0x00, 0x00, 0x49, 0x8B,
+    0xC8, 0x41, 0x8B, 0xF1, 0x49, 0x8B, 0xD8, 0xE8, X, X, X, X, 0x85, 0xC0, 0x0F, 0x84};
+constexpr Pattern SkillLossBody{"Impale durability loss", SkillLossBodyBytes};
+// Its only call: chance in r9d, amount on the stack, item in r8, unit in rdx, game in rcx
+constexpr std::uint64_t SkillLossCallAt = 16;
+constexpr std::int16_t SkillLossCallBytes[]{0x44, 0x8B, 0xCB, 0x89, 0x44, 0x24, 0x20, 0x4D, 0x8B, 0xC5, 0x48, 0x8B, 0xD7,
+    0x48, 0x8B, 0xCE, 0xE8, X, X, X, X};
+constexpr Pattern SkillLossCall{"Impale durability call", SkillLossCallBytes};
+// Read stat 0x49, the maximum durability; halve it and add one (site 0x44351F); write it back
+constexpr std::uint64_t EtherealSiteAt = 15;
+constexpr std::int16_t EtherealMaximumBytes[]{0x45, 0x33, 0xC0, 0x48, 0x8B, 0xCF, 0x41, 0x8D, 0x50, 0x49, 0xE8, X, X, X, X,
+    0x99, 0x45, 0x33, 0xC9, 0x2B, 0xC2, 0x48, 0x8B, 0xCF, 0xD1, 0xF8, 0x41, 0x8D, 0x51, 0x49, 0x44, 0x8D, 0x40, 0x01,
+    0xE8, X, X, X, X};
+constexpr Pattern EtherealMaximumCode{"ethereal maximum", EtherealMaximumBytes};
+constexpr std::array<std::uint8_t, 6> EtherealSite{0x99, 0x45, 0x33, 0xC9, 0x2B, 0xC2};
+// The item table compiler (0x315FD0), from its byte 0x20 to its call that gets the tables of the bank in cl
+constexpr std::uint64_t CompileBodyAt = 0x20;
+constexpr std::uint64_t CompileTablesCallAt = 0x25;
+constexpr std::int16_t CompileBodyBytes[]{0xB8, 0x40, 0x1A, 0x00, 0x00, 0xE8, X, X, X, X, 0x48, 0x2B, 0xE0, 0x48, 0x8B, 0x05,
+    X, X, X, X, 0x48, 0x33, 0xC4, 0x48, 0x89, 0x85, 0x30, 0x19, 0x00, 0x00, 0x0F, 0xB6, 0xF1, 0x88, 0x4C, 0x24, 0x40,
+    0xE8, X, X, X, X, 0x4C, 0x8B, 0xE8};
+constexpr Pattern CompileBody{"item table compiler", CompileBodyBytes};
+// That function (0x300A90), from its byte 7: the bank must be below 4
+constexpr std::uint64_t GetTablesBodyAt = 7;
+constexpr std::array<std::uint8_t, 11> GetTablesBody{
+    0x48, 0x89, 0x44, 0x24, 0x38, 0x48, 0x83, 0xF8, 0x04, 0x72, 0x19};
 
 using SkillDurabilityLossFn = void(__fastcall*)(
     NativeGame*, NativeUnit*, NativeUnit*, std::int32_t, std::int32_t) noexcept;
@@ -114,8 +128,19 @@ struct Counters {
     }
 };
 
+// One player-visible rule: what the settings ask for and what came of it
+struct Rule {
+    const char* name;
+    const char* state{"off"};
+    char reason[192]{};
+};
+
 const D2RL::PluginContext* Context{};
 Services Sdk{};
+Rule HitLoss{"loss resistance on hits"};
+Rule ImpaleLoss{"loss resistance for Impale"};
+Rule EtherealMaximum{"ethereal maximum"};
+Rule Bows{"bow and crossbow durability"};
 Config Settings{};
 Counters Count{};
 SkillDurabilityLossFn NextSkillDurabilityLoss{};
@@ -241,6 +266,12 @@ void __fastcall CompileItemsTxt(std::uint8_t bank) noexcept {
     }
     Count.rangedRecords += static_cast<std::uint32_t>(result.itemRecordsUpdated);
     Count.repairTypes += static_cast<std::uint32_t>(result.itemTypesUpdated);
+    char message[160]{};
+    std::snprintf(message, sizeof(message),
+        "Item Durability: item tables of bank %u: %u bow and crossbow records and %u item types changed.",
+        static_cast<unsigned>(bank), static_cast<unsigned>(result.itemRecordsUpdated),
+        static_cast<unsigned>(result.itemTypesUpdated));
+    Diagnose(message);
 }
 
 auto __cdecl Status(
@@ -251,23 +282,25 @@ auto __cdecl Status(
     char maximum[24]{};
     std::snprintf(maximum, sizeof(maximum), Settings.forceMaximumDurability ? "%u points" : "%u%%",
         Settings.forceMaximumDurability ? 255U : Settings.etherealMaximumPercent);
-    char message[640]{};
-    std::snprintf(message, sizeof(message),
-        "Item Durability 2.0.0: %s; loss resistance %s, normal %u%%, ethereal %u%%; "
-        "normal losses %u (prevented %u); ethereal losses %u (prevented %u); "
-        "Impale hits among them %u (prevented %u); ethereal maximum %s, items made %u; "
-        "bows and crossbows %s, records %u, repair types %u; failures %u.",
-        Settings.enabled ? "active" : "disabled",
-        NeedsLoss() ? "on" : "off",
-        Settings.normalResistancePercent, Settings.etherealResistancePercent,
-        Count.normal.load(), Count.normalPrevented.load(),
-        Count.ethereal.load(), Count.etherealPrevented.load(),
-        Count.impale.load(), Count.impalePrevented.load(),
-        maximum, Count.etherealMaximums.load(),
-        NeedsRanged() ? "on" : "off",
-        Count.rangedRecords.load(), Count.repairTypes.load(), Count.failures.load());
-    command->plugin->WriteConsoleMessage(message);
-    Context->LogInfo(message);  // so that a player can send the log
+    // One line per subject: D2RLoader's log cuts long lines. The log copy lets a player send it.
+    const auto print = [&](const char* format, auto... args) {
+        char message[384]{};
+        std::snprintf(message, sizeof(message), format, args...);
+        command->plugin->WriteConsoleMessage(message);
+        Context->LogInfo(message);
+    };
+    print("Item Durability 2.0.0: %s, failures %u.", Settings.enabled ? "active" : "disabled", Count.failures.load());
+    print("Loss resistance: normal %u%%, ethereal %u%%. On hits %s%s.",
+        Settings.normalResistancePercent, Settings.etherealResistancePercent, HitLoss.state, HitLoss.reason);
+    print("For Impale %s%s.", ImpaleLoss.state, ImpaleLoss.reason);
+    print("Loss checks: normal items %u (prevented %u), ethereal items %u (prevented %u). "
+          "Impale among them %u (prevented %u), before the game's own roll.",
+        Count.normal.load(), Count.normalPrevented.load(), Count.ethereal.load(), Count.etherealPrevented.load(),
+        Count.impale.load(), Count.impalePrevented.load());
+    print("Ethereal maximum %s%s, set to %s, items made %u.",
+        EtherealMaximum.state, EtherealMaximum.reason, maximum, Count.etherealMaximums.load());
+    print("Bows and crossbows %s%s, records %u, repair types %u.",
+        Bows.state, Bows.reason, Count.rangedRecords.load(), Count.repairTypes.load());
     return D2RL::ConsoleCommandResult::Handled;
 }
 
@@ -290,119 +323,168 @@ auto QueryServices() noexcept -> bool {
         && Query(Sdk.units, D2RL::HasUnitServiceField, D2RL::UnitServiceRollUnitRandomFieldEnd);
 }
 
-template<std::size_t Size>
-auto Matches(std::uint64_t rva, const std::array<std::uint8_t, Size>& bytes) noexcept -> bool {
-    return Context->CheckExpectedBytes(rva, bytes.data(), static_cast<std::uint32_t>(Size));
+// The rule stays as in the game. The rest of the plugin runs.
+template<class... Args>
+void TurnOff(Rule& rule, const char* format, Args... args) noexcept {
+    char reason[160]{};
+    std::snprintf(reason, sizeof(reason), format, args...);
+    rule.state = "off";
+    std::snprintf(rule.reason, sizeof(rule.reason), " (%s)", reason);
+    char message[288]{};
+    std::snprintf(message, sizeof(message), "Item Durability: %s is off: %s.", rule.name, reason);
+    Context->LogError(message);
 }
 
-// The complete fail-closed fingerprint: one byte that differs stops the load.
-auto GameCodeMatches() noexcept -> bool {
-    return (!NeedsLoss()
-               || (Matches(SkillLossCallRva, SkillLossCall)
-                   && Matches(SkillLossBodyRva, SkillLossBody)))
-        && (!NeedsEtherealMaximum() || Matches(EtherealMaximumTailRva, EtherealMaximumTail))
-        && (!NeedsRanged()
-            || (Matches(CompileItemsTxtBodyRva, CompileItemsTxtBody)
-                && Matches(GetDataTablesRva, GetDataTablesEntry)));
+// The RVA of the only match in the game's code. Otherwise the rule is off and the result is 0.
+auto FindUnique(Rule& rule, const Pattern& pattern) noexcept -> std::uint64_t {
+    const auto base = Context->exeBase;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(base);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(base + static_cast<std::uint32_t>(dos->e_lfanew));
+    const auto* section = IMAGE_FIRST_SECTION(nt);
+    const auto bytes = pattern.bytes;
+    std::uint64_t found{};
+    unsigned matches{};
+    for (std::uint16_t i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+        if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) == 0 || section->Misc.VirtualSize < bytes.size()) continue;
+        const auto* begin = reinterpret_cast<const std::uint8_t*>(base + section->VirtualAddress);
+        const auto* last = begin + section->Misc.VirtualSize - bytes.size();
+        for (const auto* at = begin; at <= last; ++at) {
+            at = static_cast<const std::uint8_t*>(std::memchr(at, bytes[0], static_cast<std::size_t>(last - at) + 1));
+            if (at == nullptr) break;
+            std::size_t n = 1;
+            while (n < bytes.size() && (bytes[n] == X || bytes[n] == at[n])) ++n;
+            if (n == bytes.size()) {
+                found = reinterpret_cast<std::uintptr_t>(at) - base;
+                ++matches;
+            }
+        }
+    }
+    if (matches == 1) return found;
+    TurnOff(rule, "the game code for the %s was found %u times, one expected", pattern.name, matches);
+    return 0;
 }
 
-auto StageWrap(
-    Mutations::TransactionHandle transaction,
-    std::uint64_t rva,
-    void* wrapper,
-    Mutations::OperationHandle& operation
-) noexcept -> bool {
-    Mutations::FunctionWrapRequest request{};
-    request.structSize = Mutations::FunctionWrapRequestSize;
-    request.functionRva = rva;
-    request.wrapper = wrapper;
-    return Sdk.mutations->stageFunctionWrap(Context, transaction, &request, &operation)
-        == Mutations::Result::Success;
+// The target of the five-byte call at an RVA
+auto CallTarget(std::uint64_t call) noexcept -> std::uint64_t {
+    std::int32_t distance{};
+    std::memcpy(&distance, reinterpret_cast<const void*>(Context->exeBase + call + 1), sizeof(distance));
+    return call + 5 + static_cast<std::uint64_t>(static_cast<std::int64_t>(distance));
+}
+
+// One rule's hook, in a transaction of its own. False only when a failed hook could not be taken out again.
+template<class Stage, class Function = void*>
+auto Install(Rule& rule, Stage stage, Function* next = nullptr) noexcept -> bool {
+    Mutations::TransactionHandle transaction{Mutations::InvalidTransactionHandle};
+    auto result = Sdk.mutations->beginTransaction(Context, &transaction);
+    if (result != Mutations::Result::Success) {
+        TurnOff(rule, "D2RLoader refused to start the change (result %u)", static_cast<unsigned>(result));
+        return true;
+    }
+    Mutations::OperationHandle operation{};
+    result = stage(transaction, operation);
+    if (result != Mutations::Result::Success) {
+        (void)Sdk.mutations->cancelTransaction(Context, transaction);
+        TurnOff(rule, "D2RLoader refused to prepare the change (result %u)", static_cast<unsigned>(result));
+        return true;
+    }
+    Mutations::CommitResult commit{};
+    commit.structSize = Mutations::CommitResultSize;
+    result = Sdk.mutations->commit(Context, transaction, &commit);
+    if (result != Mutations::Result::Success) {
+        (void)Sdk.mutations->cancelTransaction(Context, transaction);
+        TurnOff(rule, "D2RLoader refused the change (result %u, reason %u%s%.63s)",
+            static_cast<unsigned>(result), static_cast<unsigned>(commit.failureReason),
+            commit.ownerPluginId[0] != '\0' ? ", changed by " : "", commit.ownerPluginId);
+        return result != Mutations::Result::RollbackFailed;
+    }
+    if (next != nullptr) {
+        void* address{};
+        result = Sdk.mutations->getFunctionWrapNext(Context, transaction, operation, &address);
+        if (result != Mutations::Result::Success || address == nullptr) {
+            const auto reverted = Sdk.mutations->revertTransaction(Context, transaction);
+            TurnOff(rule, "D2RLoader did not give the function to continue with (result %u)",
+                static_cast<unsigned>(result));
+            return reverted == Mutations::Result::Success;
+        }
+        *next = reinterpret_cast<Function>(address);
+    }
+    rule.state = "on";
+    return true;
 }
 
 template<class Function>
-auto ReadNext(
-    Mutations::TransactionHandle transaction,
-    Mutations::OperationHandle operation,
-    Function& next
-) noexcept -> bool {
-    void* address{};
-    if (Sdk.mutations->getFunctionWrapNext(Context, transaction, operation, &address)
-            != Mutations::Result::Success
-        || address == nullptr) {
-        return false;
-    }
-    next = reinterpret_cast<Function>(address);
-    return true;
+auto InstallWrap(Rule& rule, std::uint64_t rva, Function wrapper, Function& next) noexcept -> bool {
+    return Install(rule, [&](Mutations::TransactionHandle transaction, Mutations::OperationHandle& operation) {
+        Mutations::FunctionWrapRequest request{};
+        request.structSize = Mutations::FunctionWrapRequestSize;
+        request.functionRva = rva;
+        request.wrapper = reinterpret_cast<void*>(wrapper);
+        return Sdk.mutations->stageFunctionWrap(Context, transaction, &request, &operation);
+    }, &next);
 }
 
-// All hooks go in together or not at all.
-auto InstallHooks() noexcept -> bool {
-    if (!NeedsLoss() && !NeedsEtherealMaximum() && !NeedsRanged()) return true;
-
-    Mutations::TransactionHandle transaction{Mutations::InvalidTransactionHandle};
-    if (Sdk.mutations->beginTransaction(Context, &transaction) != Mutations::Result::Success) {
-        Context->LogError("Item Durability: D2RLoader refused to start the game changes.");
-        return false;
+// Each rule checks its complete fail-closed fingerprint first: one byte that differs leaves that rule off.
+auto InstallImpale() noexcept -> bool {
+    const auto body = FindUnique(ImpaleLoss, SkillLossBody);
+    if (body == 0) return true;
+    const auto call = FindUnique(ImpaleLoss, SkillLossCall);
+    if (call == 0) return true;
+    const auto function = body - SkillLossBodyAt;
+    if (CallTarget(call + SkillLossCallAt) != function) {
+        TurnOff(ImpaleLoss, "the skill calls another function");
+        return true;
     }
-
-    Mutations::OperationHandle skillLoss{};
-    Mutations::OperationHandle compile{};
-    Mutations::OperationHandle site{};
-    bool staged = true;
-    if (NeedsLoss()) {
-        staged = StageWrap(transaction, SkillDurabilityLossRva,
-            reinterpret_cast<void*>(&SkillDurabilityLoss), skillLoss);
-    }
-    if (staged && NeedsRanged()) {
-        staged = StageWrap(transaction, CompileItemsTxtRva,
-            reinterpret_cast<void*>(&CompileItemsTxt), compile);
-    }
-    if (staged && NeedsEtherealMaximum()) {
-        Mutations::SiteHookRequest request{};
-        request.structSize = Mutations::SiteHookRequestSize;
-        request.rva = EtherealMaximumRva;
-        request.expectedBytes = EtherealMaximumSite.data();
-        request.expectedSize = static_cast<std::uint32_t>(EtherealMaximumSite.size());
-        request.callback = OnEtherealMaximum;
-        staged = Sdk.mutations->stageSiteHook(Context, transaction, &request, &site)
-            == Mutations::Result::Success;
-    }
-
-    Mutations::CommitResult commit{};
-    commit.structSize = Mutations::CommitResultSize;
-    if (!staged
-        || Sdk.mutations->commit(Context, transaction, &commit) != Mutations::Result::Success) {
-        (void)Sdk.mutations->cancelTransaction(Context, transaction);
-        char message[224]{};
-        std::snprintf(message, sizeof(message),
-            "Item Durability: D2RLoader refused the game changes (%s, reason %u%s%.63s).",
-            staged ? "commit" : "staging", static_cast<unsigned>(commit.failureReason),
-            commit.ownerPluginId[0] != '\0' ? ", changed by " : "", commit.ownerPluginId);
-        Context->LogError(message);
-        return false;
-    }
-    if ((NeedsLoss() && !ReadNext(transaction, skillLoss, NextSkillDurabilityLoss))
-        || (NeedsRanged() && !ReadNext(transaction, compile, NextCompileItemsTxt))) {
-        (void)Sdk.mutations->revertTransaction(Context, transaction);
-        Context->LogError("Item Durability: D2RLoader did not give the game function to continue with.");
-        return false;
-    }
-    return true;
+    return InstallWrap(ImpaleLoss, function, &SkillDurabilityLoss, NextSkillDurabilityLoss);
 }
 
-auto Listen() noexcept -> bool {
-    if (!NeedsLoss()) return true;
+auto InstallEtherealMaximum() noexcept -> bool {
+    const auto code = FindUnique(EtherealMaximum, EtherealMaximumCode);
+    if (code == 0) return true;
+    return Install(EtherealMaximum,
+        [&](Mutations::TransactionHandle transaction, Mutations::OperationHandle& operation) {
+            Mutations::SiteHookRequest request{};
+            request.structSize = Mutations::SiteHookRequestSize;
+            request.rva = code + EtherealSiteAt;
+            request.expectedBytes = EtherealSite.data();
+            request.expectedSize = static_cast<std::uint32_t>(EtherealSite.size());
+            request.callback = OnEtherealMaximum;
+            return Sdk.mutations->stageSiteHook(Context, transaction, &request, &operation);
+        });
+}
+
+auto InstallBows() noexcept -> bool {
+    const auto body = FindUnique(Bows, CompileBody);
+    if (body == 0) return true;
+    const auto tables = CallTarget(body + CompileTablesCallAt);
+    if (!Context->CheckExpectedBytes(tables + GetTablesBodyAt, GetTablesBody.data(),
+            static_cast<std::uint32_t>(GetTablesBody.size()))) {
+        TurnOff(Bows, "the game function that gives the item tables is not the expected one");
+        return true;
+    }
+    GetDataTables = reinterpret_cast<GetDataTablesFn>(Context->exeBase + tables);
+    return InstallWrap(Bows, body - CompileBodyAt, &CompileItemsTxt, NextCompileItemsTxt);
+}
+
+void InstallHitLoss() noexcept {
     Interactions::DurabilityLossListener listener{};
     listener.structSize = Interactions::DurabilityLossListenerSize;
     listener.callback = OnDurabilityLoss;
     Interactions::ListenerHandle handle{};
-    if (Sdk.interactions->registerDurabilityLossListener(Context, &listener, &handle)
-        == Interactions::Result::Success) {
-        return true;
+    const auto result = Sdk.interactions->registerDurabilityLossListener(Context, &listener, &handle);
+    if (result == Interactions::Result::Success) {
+        HitLoss.state = "on";
+    } else {
+        TurnOff(HitLoss, "D2RLoader refused the durability loss listener (result %u)", static_cast<unsigned>(result));
     }
-    Context->LogError("Item Durability: D2RLoader refused the durability loss listener.");
-    return false;
+}
+
+auto InstallRules() noexcept -> bool {
+    if (NeedsLoss()) {
+        InstallHitLoss();
+        if (!InstallImpale()) return false;
+    }
+    if (NeedsEtherealMaximum() && !InstallEtherealMaximum()) return false;
+    return !NeedsRanged() || InstallBows();
 }
 
 auto ReadConfiguration() -> bool {
@@ -426,6 +508,8 @@ auto Load(const D2RL::PluginContext* context) -> bool {
     Count.Reset();
     NextSkillDurabilityLoss = nullptr;
     NextCompileItemsTxt = nullptr;
+    GetDataTables = nullptr;
+    for (auto* rule : {&HitLoss, &ImpaleLoss, &EtherealMaximum, &Bows}) *rule = Rule{rule->name};
 
     if (!ReadConfiguration()) return false;
     if (Settings.enabled) {
@@ -433,13 +517,10 @@ auto Load(const D2RL::PluginContext* context) -> bool {
             context->LogError("Item Durability: this D2RLoader is too old. Update to 1.4.2 or later.");
             return false;
         }
-        if (!GameCodeMatches()) {
-            context->LogError("Item Durability: this game version is not supported. Nothing was changed.");
+        if (!InstallRules()) {
+            context->LogError("Item Durability: a refused change could not be taken out. The plugin does not load.");
             return false;
         }
-        GetDataTables = reinterpret_cast<GetDataTablesFn>(context->exeBase + GetDataTablesRva);
-        // The listener goes first: when it is refused, no game code has changed.
-        if (!Listen() || !InstallHooks()) return false;
     }
 
     D2RL::ConsoleCommandRegistration command{};
@@ -451,14 +532,12 @@ auto Load(const D2RL::PluginContext* context) -> bool {
     }
 
     const char* build = D2RL::GetBuildName(context);
-    char message[320]{};
+    char message[320]{};  // a rule that could not start has its reason in a line of its own
     std::snprintf(message, sizeof(message),
-        "Item Durability 2.0.0 by RuffnecKk is %s: loss resistance %s, Impale %s, "
-        "ethereal maximum %s, bows and crossbows %s (D2R build %s).",
+        "Item Durability 2.0.0 by RuffnecKk is %s: loss resistance on hits %s, for Impale %s, "
+        "ethereal maximum change %s, bow and crossbow durability %s (D2R build %s).",
         Settings.enabled ? "active" : "disabled in its settings file",
-        NeedsLoss() ? "on" : "off", NeedsLoss() ? "on" : "off",
-        NeedsEtherealMaximum() ? "changed" : "unchanged",
-        NeedsRanged() ? "on" : "off",
+        HitLoss.state, ImpaleLoss.state, EtherealMaximum.state, Bows.state,
         build != nullptr && build[0] != '\0' ? build : "unknown");
     context->LogInfo(message);
     return true;

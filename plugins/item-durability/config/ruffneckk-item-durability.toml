@@ -29,7 +29,8 @@ force_maximum_durability = false
 
 [ranged_weapons]
 # Give bows, crossbows, and Amazon bows the durability already defined for
-# them in weapons.txt, making them repairable. Vanilla behavior: false.
+# them in weapons.txt, making them repairable. Normal shots do not wear them:
+# the game wears a weapon on melee hits. Vanilla behavior: false.
 bows_and_crossbows_have_durability = false
 
 [diagnostics]
