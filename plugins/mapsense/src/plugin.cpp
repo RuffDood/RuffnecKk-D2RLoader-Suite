@@ -3718,6 +3718,8 @@ void __cdecl DrainSettingsSaveOnUi(
             context->LogWarn("MapSense: settings were not saved because the current configuration could not be read; manual edits were preserved.");
         } else if (result == MenuSettingsSaveResult::InvalidDocument) {
             context->LogWarn("MapSense: settings were not saved because the current configuration is invalid; manual edits were preserved.");
+        } else if (result == MenuSettingsSaveResult::TooLarge) {
+            context->LogWarn("MapSense: settings were not saved because the file would exceed 1 MiB; untick some Drop Markers. The previous file was kept.");
         } else if (result == MenuSettingsSaveResult::WriteFailed) {
             context->LogWarn("MapSense: settings could not be written to the active configuration scope.");
         }
@@ -3759,6 +3761,7 @@ bool __cdecl SetLiveSetting(const char* key, const char* value, char* error,
         (void)ParseConfig(document);
         const auto edited = RuffnecKk::LiveSettings::Edit(document, SeedSelectorSetting, value);
         const auto settings = ParseConfig(edited);
+        if (edited.size() > MaximumConfigBytes) throw std::runtime_error("MapSense configuration is too large.");
         if (!Context->WriteConfig(edited.c_str())) {
             throw std::runtime_error("MapSense configuration could not be saved.");
         }

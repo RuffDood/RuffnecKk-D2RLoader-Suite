@@ -529,6 +529,8 @@ inline constexpr std::string_view DropEnabledKey = "enabled";
 inline constexpr int FirstDefaultChatLineRune = 21;
 inline constexpr int LastRuneCode = 33;
 
+// The settings file leaves out a tick equal to this default (2.6.2). Changing
+// a default also changes those saved choices, unless a new schema migrates them.
 [[nodiscard]] constexpr auto DropChatLineDefault(
         std::string_view code) noexcept -> bool {
     if (code.size() != 3U || code[0] != 'r') return false;
@@ -2350,9 +2352,9 @@ inline auto SerializeMenuSettingsForSave(
     return SerializeConfig(settings);
 }
 
-// A sanity bound. Drop Markers stores one line per item and signal, so a large
-// mod's list with everything ticked is a few hundred KiB.
-inline constexpr std::size_t MaximumConfigBytes = 4U * 1'024U * 1'024U;
+// PluginContext::ReadConfig refuses a file over 1 MiB, but WriteConfig writes
+// one, so every save checks this limit first.
+inline constexpr std::size_t MaximumConfigBytes = 1'024U * 1'024U;
 
 // Reads the whole settings file. `read` is PluginContext::ReadConfig: it fails
 // and reports the size it needs when the buffer is too small. `required` keeps
@@ -2365,10 +2367,9 @@ template <typename Read>
     std::string buffer(65'536U, '\0');
     required = 0U;
     while (!read(buffer.data(), static_cast<std::uint32_t>(buffer.size()), &required)) {
-        // One spare byte: the loader may or may not count the terminator.
-        const auto needed = static_cast<std::size_t>(required) + 1U;
-        if (needed <= buffer.size() || required > MaximumConfigBytes) return false;
-        buffer.assign(needed, '\0');
+        // The reported size includes the terminator.
+        if (required <= buffer.size() || required > MaximumConfigBytes + 1U) return false;
+        buffer.assign(required, '\0');
     }
     const auto end = buffer.find('\0');
     if (end == std::string::npos) return false;
@@ -2377,7 +2378,7 @@ template <typename Read>
     return true;
 }
 
-enum class MenuSettingsSaveResult { Saved, ReadFailed, InvalidDocument, WriteFailed };
+enum class MenuSettingsSaveResult { Saved, ReadFailed, InvalidDocument, TooLarge, WriteFailed };
 
 // The UI queue and tests share the complete read/merge/write operation.
 // A preference-only save uses the current document for all ordinary settings.
@@ -2392,6 +2393,7 @@ inline auto SaveMenuSettingsDocument(std::string_view snapshot, bool revealPrefe
         const auto merged = SerializeMenuSettingsForSave(
             snapshot.empty() ? std::string_view(latest) : snapshot,
             latest, revealPreference, menuVisibility, revealLabelsPreference);
+        if (merged.size() > MaximumConfigBytes) return MenuSettingsSaveResult::TooLarge;
         return write(merged) ? MenuSettingsSaveResult::Saved
                             : MenuSettingsSaveResult::WriteFailed;
     } catch (...) {

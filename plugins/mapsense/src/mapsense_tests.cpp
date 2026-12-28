@@ -8073,6 +8073,22 @@ enabled = true
             const auto key = "u:Some Unique Item " + std::to_string(index);
             for (const auto column : AllDropColumns) SetDropTicked(everything.drops, column, key, true);
         }
+        // Runes both ways: El is off by default, Pul and Ber are on.
+        for (const auto column : AllDropColumns) {
+            SetDropTicked(everything.drops, column, "r01", true);
+            SetDropTicked(everything.drops, column, "r21", true);
+            SetDropTicked(everything.drops, column, "r30", false);
+        }
+        const auto keepsEveryTick = [](const DropsOptions& drops) {
+            for (const auto column : AllDropColumns) {
+                for (int index = 0; index < 1'200; ++index) {
+                    if (!IsDropTicked(drops, column, "u:Some Unique Item " + std::to_string(index))) return false;
+                }
+                if (!IsDropTicked(drops, column, "r01") || !IsDropTicked(drops, column, "r21")
+                    || IsDropTicked(drops, column, "r30") || IsDropTicked(drops, column, "r02")) return false;
+            }
+            return true;
+        };
         std::string stored = SerializeConfig(everything);
         CHECK(stored.size() > 65'536U);
         // The loader's contract: fail and report the size when it does not fit.
@@ -8094,11 +8110,18 @@ enabled = true
             [&](const std::string& output) { stored = output; return true; }, false)
             == MenuSettingsSaveResult::Saved);
         CHECK(!ParseConfig(stored).menu.visible);
-        CHECK(IsDropTicked(ParseConfig(stored).drops, DropColumn::Popup, "u:Some Unique Item 1199"));
+        CHECK(keepsEveryTick(ParseConfig(stored).drops));
+        // A 2.6.0 file also stores ticks equal to their default.
+        CHECK(keepsEveryTick(ParseConfig(std::string(stored).insert(
+            stored.find("[drops.popup]\n") + 14U, "\"r21\" = true\n\"r02\" = false\n")).drops));
         // Unticking everything gives the default file again.
         for (int index = 0; index < 1'200; ++index) {
             const auto key = "u:Some Unique Item " + std::to_string(index);
             for (const auto column : AllDropColumns) SetDropTicked(everything.drops, column, key, false);
+        }
+        for (const auto column : AllDropColumns) {
+            SetDropTicked(everything.drops, column, "r01", false);
+            SetDropTicked(everything.drops, column, "r30", true);
         }
         CHECK(SerializeConfig(everything) == SerializeConfig(Config{}));
         // A small file takes one read. A failed or oversized one is refused.
@@ -8107,9 +8130,21 @@ enabled = true
         CHECK(ReadConfigDocument(loaderRead, text, required) && text == stored && reads == 1);
         CHECK(!ReadConfigDocument([](char*, std::uint32_t, std::uint32_t*) { return false; }, text, required));
         stored.assign(MaximumConfigBytes, ' ');
+        CHECK(ReadConfigDocument(loaderRead, text, required) && text == stored);
+        stored.push_back(' ');
         reads = 0;
         CHECK(!ReadConfigDocument(loaderRead, text, required) && reads == 1);
-        CHECK(required == MaximumConfigBytes + 1U);
+        CHECK(required == MaximumConfigBytes + 2U);
+        // A save that could not be read again is refused; the old file stays.
+        for (int index = 0; index < 20'000; ++index) {
+            const auto key = "u:Some Unique Item " + std::to_string(index);
+            for (const auto column : AllDropColumns) SetDropTicked(everything.drops, column, key, true);
+        }
+        int writes{};
+        CHECK(SaveMenuSettingsDocument(SerializeConfig(everything), true,
+            [](std::string& output) { output = "schema_version = 23\n"; return true; },
+            [&](const std::string&) { ++writes; return true; }) == MenuSettingsSaveResult::TooLarge);
+        CHECK(writes == 0);
     }
 
     // Exercise the same operation as the production UI save queue, with
