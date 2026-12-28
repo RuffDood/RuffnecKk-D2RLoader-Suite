@@ -1,5 +1,12 @@
 # Changelog
 
+## Expanded Critical Strike 0.3.0 - Unreleased
+
+- New: the critical chance of your weapon mastery counts for Impale, Sacrifice and Smite, as it does for normal attacks. It rolls first, then Critical Strike, then Deadly Strike. One success still doubles the physical damage once.
+- With several masteries that fit your weapon, the highest chance counts, not the sum.
+- Settings stay as they were.
+- Requires D2RLoader 1.4.2 or later.
+
 ## MassID 2.2.6 - Unreleased
 
 - Works on D2RLoader 1.4.2, through PluginSDK 0.6.0. It no longer patches or hooks the game.

@@ -853,7 +853,7 @@
       "id": "ruffneckk-expanded-critical-strike",
       "source": "plugins/expanded-critical-strike/src/plugin.cpp",
       "fixedWrites": [],
-      "noFixedWritesReason": "Uses PluginSDK services only: the damage build, damage and hit listeners, and the stat and unit services. It installs no hook, calls no game address and patches no image bytes.",
+      "noFixedWritesReason": "Uses PluginSDK services only: the damage build, damage and hit listeners, and the stat, unit, inventory, item and data table services. It installs no hook, calls no game address and patches no image bytes.",
       "dynamicAllocations": []
     },
     {

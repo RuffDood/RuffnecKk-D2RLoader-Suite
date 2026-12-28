@@ -44,12 +44,14 @@ auto CostWithoutCritical(int32_t cost, int64_t criticalPhysical, int64_t targetL
 }
 
 auto Rules::Install(const D2RL::PluginContext* context, const Settings& settings, const D2RL::CombatService* combatService,
-                    const D2RL::StatService* stats, const D2RL::UnitService* units) noexcept -> const char* {
+                    const D2RL::StatService* stats, const D2RL::UnitService* units,
+                    const MasteryServices& mastery) noexcept -> const char* {
 	context_ = context;
 	settings_ = settings;
 	combat_ = combatService;
 	stats_ = stats;
 	units_ = units;
+	mastery_ = mastery;
 	if (!settings.impale && !settings.sacrifice && !settings.smite) {
 		return nullptr;
 	}
@@ -61,6 +63,10 @@ auto Rules::Install(const D2RL::PluginContext* context, const Settings& settings
 	}
 	if (!D2RL::HasUnitServiceField(units_, D2RL::UnitServiceRollUnitRandomFieldEnd)) {
 		return "D2RLoader has no unit service";
+	}
+	hasMastery_ = HasMasteryServices(mastery_);
+	if (!hasMastery_) {
+		context_->LogWarn("Expanded Critical Strike: weapon masteries do not count, D2RLoader has no stat list, weapon, item or table service.");
 	}
 	const bool lowerCost = settings.sacrifice && !settings.criticalAffectsSelfDamage;
 	combat::ListenerHandle damageHandle = combat::InvalidHandle, hitHandle = combat::InvalidHandle, buildHandle = combat::InvalidHandle;
@@ -117,24 +123,43 @@ auto Rules::IsPlayer(D2RL::UnitHandle unit) const noexcept -> bool {
 	       info.identity.type == D2RL::Lifecycle::UnitType::Player;
 }
 
-// As the game rolls: a number from 0 to 99 under the chance, on the unit's own random sequence, and none at chance 0
-auto Rules::Succeeds(D2RL::UnitHandle unit, uint32_t stat, const char* name) noexcept -> bool {
+auto Rules::MasterySucceeds(D2RL::UnitHandle unit) noexcept -> bool {
 	int32_t chance = 0;
-	uint32_t roll = 0;
-	const bool read = stats_->readStat(context_, unit, stat, 0, D2RL::Stats::ValueKind::Effective, &chance) == D2RL::Stats::Result::Success;
-	if (read && chance <= 0) {
+	if (hasMastery_ && !ReadMasteryCritical(context_, mastery_, unit, &chance)) {
+		WarnRefused();
+	}
+	return Roll(unit, chance, "weapon mastery");
+}
+
+auto Rules::StatSucceeds(D2RL::UnitHandle unit, uint32_t stat, const char* name) noexcept -> bool {
+	int32_t chance = 0;
+	if (stats_->readStat(context_, unit, stat, 0, D2RL::Stats::ValueKind::Effective, &chance) != D2RL::Stats::Result::Success) {
+		WarnRefused();
 		return false;
 	}
-	if (!read || units_->rollUnitRandom(context_, unit, 100, &roll) != D2RL::Units::Result::Success) {
-		if (!warned_) {
-			warned_ = true;
-			context_->LogWarn("Expanded Critical Strike: a critical roll was refused; that hit stays normal. Logged once.");
-		}
+	return Roll(unit, chance, name);
+}
+
+// As the game rolls: a number from 0 to 99 under the chance, on the unit's own random sequence, and none at chance 0
+auto Rules::Roll(D2RL::UnitHandle unit, int32_t chance, const char* name) noexcept -> bool {
+	if (chance <= 0) {
+		return false;
+	}
+	uint32_t roll = 0;
+	if (units_->rollUnitRandom(context_, unit, 100, &roll) != D2RL::Units::Result::Success) {
+		WarnRefused();
 		return false;
 	}
 	const bool success = static_cast<int32_t>(roll) < chance;
 	Trace("  %s: chance %d, roll %u: %s", name, chance, roll, success ? "success" : "no");
 	return success;
+}
+
+void Rules::WarnRefused() noexcept {
+	if (!warned_) {
+		warned_ = true;
+		context_->LogWarn("Expanded Critical Strike: a critical chance or roll was refused and does not count. Logged once.");
+	}
 }
 
 void Rules::OnDamageBuild(combat::DamageBuildEvent& event) noexcept {
@@ -155,8 +180,9 @@ void Rules::OnDamageBuild(combat::DamageBuildEvent& event) noexcept {
 		return;
 	}
 	const bool lowerCost = hit.skillId == SkillSacrifice && !settings_.criticalAffectsSelfDamage;
-	if (event.damage[Physical] <= 0 || (!Succeeds(hit.attacker, StatPassiveCriticalStrike, "critical strike") &&
-	                                    !Succeeds(hit.attacker, StatDeadlyStrike, "deadly strike"))) {
+	if (event.damage[Physical] <= 0 || (!MasterySucceeds(hit.attacker) &&
+	                                    !StatSucceeds(hit.attacker, StatPassiveCriticalStrike, "critical strike") &&
+	                                    !StatSucceeds(hit.attacker, StatDeadlyStrike, "deadly strike"))) {
 		return;
 	}
 	const int64_t doubled = int64_t {event.damage[Physical]} * 2;

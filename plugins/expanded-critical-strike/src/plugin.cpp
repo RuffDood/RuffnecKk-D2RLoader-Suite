@@ -13,7 +13,7 @@ constexpr D2RL::PluginInfo Info {
 	.abiVersion = D2RL_PLUGIN_ABI_VERSION,
 	.id = "ruffneckk-expanded-critical-strike",
 	.name = "Expanded Critical Strike",
-	.version = "0.2.0",
+	.version = "0.3.0",
 	.author = "RuffnecKk",
 	.description = "Lets Impale, Sacrifice and Smite deal critical hits.",
 	.flags = D2RL::PluginFlags::Server,
@@ -59,10 +59,15 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(const D2RL::PluginContext* context) 
 		const D2RL::CombatService* combat = nullptr;
 		const D2RL::StatService* stats = nullptr;
 		const D2RL::UnitService* units = nullptr;
+		ecs::MasteryServices mastery;
 		(void)context->QueryService(&combat);
 		(void)context->QueryService(&stats);
 		(void)context->QueryService(&units);
-		if (const char* why = g_rules.Install(context, settings, combat, stats, units)) {
+		(void)context->QueryService(&mastery.inventory);
+		(void)context->QueryService(&mastery.items);
+		(void)context->QueryService(&mastery.tables);
+		mastery.stats = stats;
+		if (const char* why = g_rules.Install(context, settings, combat, stats, units, mastery)) {
 			context->LogError(("Expanded Critical Strike is off: " + std::string(why) + ".").c_str());
 			return false;
 		}

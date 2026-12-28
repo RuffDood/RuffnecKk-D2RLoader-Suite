@@ -15,7 +15,7 @@ function(expanded_critical_strike_options target)
     endif()
 endfunction()
 
-add_library(ruffneckk_expanded_critical_strike SHARED src/plugin.cpp src/rules.cpp src/plugin.rc)
+add_library(ruffneckk_expanded_critical_strike SHARED src/plugin.cpp src/rules.cpp src/mastery.cpp src/plugin.rc)
 expanded_critical_strike_options(ruffneckk_expanded_critical_strike)
 set_target_properties(ruffneckk_expanded_critical_strike PROPERTIES
     OUTPUT_NAME "d2rl-ruffneckk-expanded-critical-strike"
@@ -25,7 +25,7 @@ set_target_properties(ruffneckk_expanded_critical_strike PROPERTIES
 d2rlplugin_embed_config(TARGET ruffneckk_expanded_critical_strike FILE "${EXPANDED_CRITICAL_STRIKE_CONFIG}")
 
 if(BUILD_TESTING)
-    add_executable(ruffneckk_expanded_critical_strike_tests tests/rules_tests.cpp src/rules.cpp)
+    add_executable(ruffneckk_expanded_critical_strike_tests tests/rules_tests.cpp src/rules.cpp src/mastery.cpp)
     expanded_critical_strike_options(ruffneckk_expanded_critical_strike_tests)
     add_test(NAME ruffneckk.expanded-critical-strike
         COMMAND ruffneckk_expanded_critical_strike_tests "${EXPANDED_CRITICAL_STRIKE_CONFIG}")
