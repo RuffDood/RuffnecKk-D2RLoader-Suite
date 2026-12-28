@@ -351,9 +351,9 @@ public:
     // Ordered roots resolved from D2RLoader's active mod.
     [[nodiscard]] auto ActiveExcelDirectories() const noexcept
         -> std::span<const std::filesystem::path>;
-    // Where the item tables come from when the active mod has none: the mod's
-    // own `base` folders, then D2RLoader's installed vanilla tables. There the
-    // full set comes before `base`, which lacks the newest items.
+    // Where the item tables come from when the active mod has none: D2RLoader's
+    // vanilla tables, the full set before `base`, which lacks the newest items.
+    // No folder of the mod is in this list.
     [[nodiscard]] auto VanillaItemExcelDirectories() const noexcept
         -> std::span<const std::filesystem::path>;
     [[nodiscard]] auto ActiveTileDirectories() const noexcept

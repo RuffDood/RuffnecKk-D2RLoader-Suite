@@ -777,6 +777,9 @@ void CheckMapSenseDataCatalogContract() {
             CHECK(result.catalog->HasVerifiedPlayerFacingLocalization());
             CHECK(result.catalog->AllFamiliesAvailable());
             CHECK(result.catalog->ActiveExcelDirectories().size() == 2U);
+            // No folder of the mod may count as vanilla for the item tables.
+            const auto items = result.catalog->VanillaItemExcelDirectories();
+            CHECK(items.size() == 1U && items[0] == vanillaExcel);
             CHECK(result.catalog->ActiveTileDirectories().size() == 2U);
             CHECK(result.catalog->AtlasExcelDirectories().size() == 2U);
             CHECK(result.catalog->AtlasExcelDirectories()[0] == activeExcel);
@@ -6645,6 +6648,16 @@ void CheckDropItems() {
         CHECK(ReadDropTable(mods, vanilla, "misc", text)
             == DropTableSource::ModBinaryOnly && text.empty());
         WriteCatalogFixture(mod / "misc.txt", "mod");
+        CHECK(ReadDropTable(mods, vanilla, "misc", text)
+            == DropTableSource::Mod && text == "mod");
+        // The mod's `base` folder is the mod's too, for a TXT and for a BIN.
+        WriteCatalogFixture(mod / "base" / "armor.bin", "bin");
+        CHECK(ReadDropTable(mods, vanilla, "armor", text)
+            == DropTableSource::ModBinaryOnly && text.empty());
+        WriteCatalogFixture(mod / "base" / "armor.txt", "mod base armor");
+        CHECK(ReadDropTable(mods, vanilla, "armor", text)
+            == DropTableSource::Mod && text == "mod base armor");
+        WriteCatalogFixture(mod / "base" / "misc.txt", "mod base");
         CHECK(ReadDropTable(mods, vanilla, "misc", text)
             == DropTableSource::Mod && text == "mod");
     }

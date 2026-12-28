@@ -529,7 +529,8 @@ D3D12ImGuiTextureView AutomapSpriteTextureView{};
 }
 
 // Reads Exocet from the game's archives, for a game without a mod or a mod
-// without the font. False when the archives do not give it (yet).
+// without the font. The archives are open once the renderer starts, not at
+// plugin load. False, with the reason in `error`, when they do not give it.
 [[nodiscard]] auto LoadGameAutomapFont(
         const D2RL::PluginContext* context,
         std::string& error) noexcept -> bool {
@@ -544,13 +545,15 @@ D3D12ImGuiTextureView AutomapSpriteTextureView{};
         return true;
     } catch (...) {
         MapSenseAutomapFontBytes.clear();
+        // Short enough for the string's own buffer, so it cannot throw.
+        error = "out of memory";
         return false;
     }
 }
 
 // Run before the render listener is registered. Renderer initialization runs in
 // the render callback, so that path only consumes these immutable bytes. Its
-// one read is Exocet from the archives, when they were not open yet here.
+// one read is Exocet from the archives, when the mod does not ship the font.
 void PreloadLocalizedMapSenseFonts() noexcept {
     static_cast<void>(LoadAutomapFontFile(
         MapSenseAutomapFontPath,
@@ -1682,12 +1685,10 @@ void LogRendererInitTiming(
         // D2R remains the sole cursor owner.
         io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
         ImGui::GetPlatformIO().Platform_SetImeDataFn = StoreCaret;
+        std::string automapFontError = "unusable font file";
         if (MapSenseAutomapFontBytes.empty()) {
-            std::string error;
-            if (!LoadGameAutomapFont(Callbacks.context, error)) {
-                LogWarning(("MapSense: D2R Exocet font is unavailable: "
-                    + error).c_str());
-            }
+            static_cast<void>(
+                LoadGameAutomapFont(Callbacks.context, automapFontError));
         }
         auto* const sharedFont =
             AddLocalizedMapSenseFont(*io.Fonts, MapSenseDefaultFontSize);
@@ -1706,7 +1707,9 @@ void LogRendererInitTiming(
         }
         MapSenseAutomapFont = AddAutomapMapSenseFont(*io.Fonts);
         if (MapSenseAutomapFont == nullptr) {
-            LogWarning("MapSense: D2R Exocet font could not be loaded; automap labels use the localized system fallback.");
+            LogWarning(("MapSense: D2R Exocet font could not be loaded ("
+                + automapFontError
+                + "); automap labels use the localized system fallback.").c_str());
         } else {
             LogInfo("MapSense: automap labels use D2R's Exocet font.");
         }
@@ -2095,10 +2098,6 @@ auto InitializeD3D12ImGuiHost(
         return false;
     }
     PreloadLocalizedMapSenseFonts();
-    if (MapSenseAutomapFontBytes.empty()) {
-        std::string error;
-        static_cast<void>(LoadGameAutomapFont(callbacks.context, error));
-    }
     {
         std::scoped_lock lock(HostMutex);
         Callbacks = callbacks;

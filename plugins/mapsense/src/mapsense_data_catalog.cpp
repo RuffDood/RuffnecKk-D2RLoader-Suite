@@ -599,7 +599,8 @@ struct SourceDirectories final {
     bool activeInspectionAllowed{true};
     std::vector<std::filesystem::path> active{};
     std::vector<std::filesystem::path> vanilla{};
-    // `vanilla` for the item tables; see VanillaItemExcelDirectories.
+    // For the item tables, without the mod's `base` folders that `vanilla` has;
+    // see VanillaItemExcelDirectories.
     std::vector<std::filesystem::path> vanillaItems{};
 };
 
@@ -611,6 +612,7 @@ struct SourceDirectories final {
     for (const auto& path : options.vanillaExcelDirectories) {
         AppendUniquePath(result.vanilla, path);
     }
+    result.vanillaItems = result.vanilla;
 
     std::string activeMod;
     constexpr auto ActiveModEnd =
@@ -686,7 +688,6 @@ struct SourceDirectories final {
     }
 
     const auto beforeLoader = result.vanilla.size();
-    result.vanillaItems = result.vanilla;
     AppendD2RLoaderVanillaDirectory(
         context, result.vanilla, diagnostics);
     for (auto index = beforeLoader; index < result.vanilla.size(); ++index) {

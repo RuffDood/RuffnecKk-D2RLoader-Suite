@@ -922,6 +922,13 @@ auto LoadDropMarkersRows(
             const auto source = ReadDropTable(
                 modDirectories, vanillaDirectories, name, text);
             if (source == DropTableSource::Vanilla) ++vanillaTables;
+            if (source == DropTableSource::ModBinaryOnly && Context != nullptr) {
+                char warning[192]{};
+                std::snprintf(warning, sizeof(warning),
+                    "MapSense drops: the mod ships %s.bin without %s.txt, so this table is not read; the vanilla one could name the wrong items.",
+                    name, name);
+                Context->LogWarn(warning);
+            }
             return source == DropTableSource::Mod
                 || source == DropTableSource::Vanilla;
         };
@@ -950,8 +957,8 @@ auto LoadDropMarkersRows(
             && read("misc", misc);
         if (!itemTexts && Context != nullptr) {
             Context->LogWarn(runesLoaded
-                ? "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the mod or in D2RLoader's vanilla tables; only runes are listed."
-                : "MapSense drops: weapons.txt, armor.txt or misc.txt was not found in the mod or in D2RLoader's vanilla tables; the item list is empty.");
+                ? "MapSense drops: no usable weapons.txt, armor.txt or misc.txt; only runes are listed."
+                : "MapSense drops: no usable weapons.txt, armor.txt or misc.txt; the item list is empty.");
         }
         if (!itemTexts && !runesLoaded) return 0U;
         // The tables that only add kind words, uniques and sets may be absent.

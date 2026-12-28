@@ -329,7 +329,9 @@ enum class DropTableSource : std::uint8_t {
 };
 
 // Reads one item table (`name` without extension): the active mod's TXT first,
-// then the vanilla one, as the game does for a table the mod leaves alone.
+// then the one in the mod's `base` folders, then the vanilla one, as the game
+// does for a table the mod leaves alone. A BIN without TXT in either mod place
+// ends the search.
 [[nodiscard]] inline auto ReadDropTable(
         std::span<const std::filesystem::path> modDirectories,
         std::span<const std::filesystem::path> vanillaDirectories,
@@ -345,14 +347,25 @@ enum class DropTableSource : std::uint8_t {
         }
         return false;
     };
-    text.clear();
-    if (read(modDirectories)) return DropTableSource::Mod;
-    for (const auto& directory : modDirectories) {
-        std::error_code error;
-        if (std::filesystem::exists(directory / (name + ".bin"), error)) {
-            return DropTableSource::ModBinaryOnly;
+    const auto hasBinary = [&](
+            std::span<const std::filesystem::path> directories) {
+        for (const auto& directory : directories) {
+            std::error_code error;
+            if (std::filesystem::exists(directory / (name + ".bin"), error)) {
+                return true;
+            }
         }
+        return false;
+    };
+    text.clear();
+    std::vector<std::filesystem::path> modBaseDirectories;
+    for (const auto& directory : modDirectories) {
+        modBaseDirectories.push_back(directory / "base");
     }
+    if (read(modDirectories)) return DropTableSource::Mod;
+    if (hasBinary(modDirectories)) return DropTableSource::ModBinaryOnly;
+    if (read(modBaseDirectories)) return DropTableSource::Mod;
+    if (hasBinary(modBaseDirectories)) return DropTableSource::ModBinaryOnly;
     return read(vanillaDirectories)
         ? DropTableSource::Vanilla : DropTableSource::Missing;
 }
