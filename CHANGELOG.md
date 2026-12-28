@@ -1,5 +1,15 @@
 # Changelog
 
+## MassID 2.2.6 - Unreleased
+
+- Works on D2RLoader 1.4.2, through PluginSDK 0.6.0. It no longer patches or hooks the game.
+- `Shift + Right Click` on a Tome of Identify and the settings file work as before.
+- Charges are taken before items are identified. A Tome with fewer charges than items identifies as many as it can and ends at 0.
+- The "Shift + Right Click to Mass ID" line now shows only on a Tome in your inventory or Cube.
+- Fixed: D2RLoader can now check that the host and guests use the same settings.
+- TCP/IP: the host and every guest need the same version of this plugin.
+- Requires D2RLoader 1.4.2 or later. Keep your current version on older versions.
+
 ## Quest Shortcuts 1.0.0 - 2026-12-27
 
 - New plugin: four campaign quests lose their needless back-and-forth. Meshif sails without Jerhyn, Alkor pays the Golden Bird in one talk, one click breaks the Hellforge once Hephasto is dead, and one click thaws Anya.

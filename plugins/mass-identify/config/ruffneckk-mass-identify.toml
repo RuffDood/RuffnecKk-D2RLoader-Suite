@@ -24,4 +24,4 @@ enabled = false
 
 # Lets D2RLoader verify that multiplayer peers use matching settings.
 [d2rl]
-match = true
+match = ["mass_identify.enabled", "mass_identify.freeIdentification", "mass_identify.includeCube", "mass_identify.includePersonalStash", "mass_identify.includeSharedStash"]

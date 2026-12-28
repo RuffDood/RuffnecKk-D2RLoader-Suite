@@ -20,7 +20,6 @@ $expectedSdkV4Components = @(
 )
 $sdkV5Commit = '8d6bf3633554800f0f870d9ae84fc1935ce223a3'
 $expectedSdkV5Components = @(
-    'ruffneckk-mass-identify'
     'ruffneckk-instant-mercenary-auras'
 )
 $sdkV060Commit = '9345b9508b2448189fc41c97d7c31cbce07a0311'
@@ -36,6 +35,7 @@ $expectedSdkV060Components = @(
     'ruffneckk-expanded-critical-strike'
     'ruffneckk-bulk-currency-deposit'
     'ruffneckk-quest-shortcuts'
+    'ruffneckk-mass-identify'
 )
 
 if ($hasReleaseAllowlist) {
