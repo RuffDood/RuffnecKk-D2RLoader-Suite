@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
 #include <iterator>
 #include <map>
 #include <optional>
@@ -315,6 +317,58 @@ struct BaseItem final {
 };
 
 } // namespace DropMarkersDetail
+
+// Where an item table was found.
+enum class DropTableSource : std::uint8_t {
+    Missing,
+    Mod,
+    Vanilla,
+    // The mod replaces the table with a BIN and ships no TXT for it, so the
+    // vanilla TXT would describe other items.
+    ModBinaryOnly,
+};
+
+// Reads one item table (`name` without extension): the active mod's TXT first,
+// then the one in the mod's `base` folders, then the vanilla one, as the game
+// does for a table the mod leaves alone. A BIN without TXT in either mod place
+// ends the search.
+[[nodiscard]] inline auto ReadDropTable(
+        std::span<const std::filesystem::path> modDirectories,
+        std::span<const std::filesystem::path> vanillaDirectories,
+        const std::string& name,
+        std::string& text) -> DropTableSource {
+    const auto read = [&](std::span<const std::filesystem::path> directories) {
+        for (const auto& directory : directories) {
+            std::ifstream stream(directory / (name + ".txt"), std::ios::binary);
+            if (!stream) continue;
+            text.assign(std::istreambuf_iterator<char>(stream),
+                        std::istreambuf_iterator<char>());
+            return true;
+        }
+        return false;
+    };
+    const auto hasBinary = [&](
+            std::span<const std::filesystem::path> directories) {
+        for (const auto& directory : directories) {
+            std::error_code error;
+            if (std::filesystem::exists(directory / (name + ".bin"), error)) {
+                return true;
+            }
+        }
+        return false;
+    };
+    text.clear();
+    std::vector<std::filesystem::path> modBaseDirectories;
+    for (const auto& directory : modDirectories) {
+        modBaseDirectories.push_back(directory / "base");
+    }
+    if (read(modDirectories)) return DropTableSource::Mod;
+    if (hasBinary(modDirectories)) return DropTableSource::ModBinaryOnly;
+    if (read(modBaseDirectories)) return DropTableSource::Mod;
+    if (hasBinary(modBaseDirectories)) return DropTableSource::ModBinaryOnly;
+    return read(vanillaDirectories)
+        ? DropTableSource::Vanilla : DropTableSource::Missing;
+}
 
 // The key a specific unique or set item is stored under.
 [[nodiscard]] inline auto DropUniqueKey(std::string_view index) -> std::string {

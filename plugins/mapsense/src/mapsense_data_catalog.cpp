@@ -599,6 +599,9 @@ struct SourceDirectories final {
     bool activeInspectionAllowed{true};
     std::vector<std::filesystem::path> active{};
     std::vector<std::filesystem::path> vanilla{};
+    // For the item tables, without the mod's `base` folders that `vanilla` has;
+    // see VanillaItemExcelDirectories.
+    std::vector<std::filesystem::path> vanillaItems{};
 };
 
 [[nodiscard]] auto DiscoverSourceDirectories(
@@ -609,6 +612,7 @@ struct SourceDirectories final {
     for (const auto& path : options.vanillaExcelDirectories) {
         AppendUniquePath(result.vanilla, path);
     }
+    result.vanillaItems = result.vanilla;
 
     std::string activeMod;
     constexpr auto ActiveModEnd =
@@ -683,8 +687,14 @@ struct SourceDirectories final {
         }
     }
 
+    const auto beforeLoader = result.vanilla.size();
     AppendD2RLoaderVanillaDirectory(
         context, result.vanilla, diagnostics);
+    for (auto index = beforeLoader; index < result.vanilla.size(); ++index) {
+        AppendUniquePath(
+            result.vanillaItems, result.vanilla[index].parent_path());
+        AppendUniquePath(result.vanillaItems, result.vanilla[index]);
+    }
 
     constexpr auto PluginDirectoryEnd =
         offsetof(D2RL::PluginContext, pluginDirectory)
@@ -692,10 +702,10 @@ struct SourceDirectories final {
     if (ContextHasField(context, PluginDirectoryEnd)
         && context->pluginDirectory != nullptr
         && context->pluginDirectory[0] != L'\0') {
-        AppendUniquePath(
-            result.vanilla,
-            std::filesystem::path(context->pluginDirectory)
-                / L"vanilla-excel");
+        const auto companion =
+            std::filesystem::path(context->pluginDirectory) / L"vanilla-excel";
+        AppendUniquePath(result.vanilla, companion);
+        AppendUniquePath(result.vanillaItems, companion);
     }
     return result;
 }
@@ -1295,6 +1305,7 @@ struct MapSenseDataCatalog::Impl final {
     bool hasLocalizationService{};
     bool hasVerifiedPlayerFacingLocalization{};
     std::vector<std::filesystem::path> activeExcelDirectories{};
+    std::vector<std::filesystem::path> vanillaItemExcelDirectories{};
     std::vector<std::filesystem::path> activeTileDirectories{};
     std::vector<std::filesystem::path> atlasExcelDirectories{};
     std::uint64_t atlasDataFingerprint{};
@@ -1950,6 +1961,7 @@ auto MapSenseDataCatalog::Load(
             context, options, diagnostics);
         if (directories.activeInspectionAllowed) {
             impl->activeExcelDirectories = directories.active;
+            impl->vanillaItemExcelDirectories = directories.vanillaItems;
             for (const auto& excel : directories.active) {
                 AppendUniquePath(
                     impl->activeTileDirectories,
@@ -2306,6 +2318,14 @@ auto MapSenseDataCatalog::ActiveExcelDirectories() const noexcept
     return impl_
         ? std::span<const std::filesystem::path>{
             impl_->activeExcelDirectories}
+        : std::span<const std::filesystem::path>{};
+}
+
+auto MapSenseDataCatalog::VanillaItemExcelDirectories() const noexcept
+        -> std::span<const std::filesystem::path> {
+    return impl_
+        ? std::span<const std::filesystem::path>{
+            impl_->vanillaItemExcelDirectories}
         : std::span<const std::filesystem::path>{};
 }
 

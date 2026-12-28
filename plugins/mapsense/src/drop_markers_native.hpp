@@ -30,10 +30,12 @@ auto InitializeDropMarkers(
 void ShutdownDropMarkers() noexcept;
 
 // Reads the runes from the game's loaded tables and the other items from the
-// first active directory that holds each TXT file, then publishes the list.
+// TXT files: the active mod's, or the vanilla one for a table that the mod
+// leaves alone or without a mod. Then publishes the list.
 // Returns the number of rows.
 auto LoadDropMarkersRows(
-    std::span<const std::filesystem::path> excelDirectories) noexcept
+    std::span<const std::filesystem::path> modDirectories,
+    std::span<const std::filesystem::path> vanillaDirectories) noexcept
     -> std::size_t;
 
 // The rune list the tab shows; empty until the tables were read.

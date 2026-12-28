@@ -777,6 +777,9 @@ void CheckMapSenseDataCatalogContract() {
             CHECK(result.catalog->HasVerifiedPlayerFacingLocalization());
             CHECK(result.catalog->AllFamiliesAvailable());
             CHECK(result.catalog->ActiveExcelDirectories().size() == 2U);
+            // No folder of the mod may count as vanilla for the item tables.
+            const auto items = result.catalog->VanillaItemExcelDirectories();
+            CHECK(items.size() == 1U && items[0] == vanillaExcel);
             CHECK(result.catalog->ActiveTileDirectories().size() == 2U);
             CHECK(result.catalog->AtlasExcelDirectories().size() == 2U);
             CHECK(result.catalog->AtlasExcelDirectories()[0] == activeExcel);
@@ -893,6 +896,10 @@ void CheckMapSenseDataCatalogContract() {
             CHECK(result);
             CHECK(result.catalog->AllFamiliesAvailable());
             CHECK(result.catalog->ActiveExcelDirectories().empty());
+            // Drop Markers finds the item tables without a mod (2.6.1).
+            const auto items = result.catalog->VanillaItemExcelDirectories();
+            CHECK(items.size() == 2U && items[0] == vanillaExcel.parent_path()
+                && items[1] == vanillaExcel);
             CHECK(result.catalog->ActiveTileDirectories().empty());
             CHECK(result.catalog->AtlasExcelDirectories().empty());
             CHECK(result.catalog->AtlasDataFingerprint() == 0U);
@@ -6611,6 +6618,48 @@ void CheckDropItems() {
         for (const auto& row : *bare) {
             CHECK(row.kind == DropRowKind::Rune || row.kind == DropRowKind::Misc);
         }
+    }
+
+    // Where a table comes from: the mod, else vanilla, as the game resolves it.
+    {
+        ScopedCatalogTestDirectory directory("drop-tables");
+        const auto mod = directory.Path() / "mod";
+        const auto full = directory.Path() / "vanilla";
+        const auto base = full / "base";
+        WriteCatalogFixture(full / "misc.txt", "full");
+        WriteCatalogFixture(base / "misc.txt", "base");
+        WriteCatalogFixture(base / "armor.txt", "base armor");
+        const std::vector<std::filesystem::path> none{};
+        const std::vector<std::filesystem::path> mods{mod};
+        const std::vector<std::filesystem::path> vanilla{full, base};
+        std::string text;
+        // Vanilla game: no mod directory at all.
+        CHECK(ReadDropTable(none, vanilla, "misc", text)
+            == DropTableSource::Vanilla && text == "full");
+        CHECK(ReadDropTable(none, vanilla, "armor", text)
+            == DropTableSource::Vanilla && text == "base armor");
+        CHECK(ReadDropTable(none, vanilla, "sets", text)
+            == DropTableSource::Missing && text.empty());
+        // A mod that leaves the table alone.
+        CHECK(ReadDropTable(mods, vanilla, "misc", text)
+            == DropTableSource::Vanilla && text == "full");
+        // A mod's BIN without TXT must not be described by the vanilla TXT.
+        WriteCatalogFixture(mod / "misc.bin", "bin");
+        CHECK(ReadDropTable(mods, vanilla, "misc", text)
+            == DropTableSource::ModBinaryOnly && text.empty());
+        WriteCatalogFixture(mod / "misc.txt", "mod");
+        CHECK(ReadDropTable(mods, vanilla, "misc", text)
+            == DropTableSource::Mod && text == "mod");
+        // The mod's `base` folder is the mod's too, for a TXT and for a BIN.
+        WriteCatalogFixture(mod / "base" / "armor.bin", "bin");
+        CHECK(ReadDropTable(mods, vanilla, "armor", text)
+            == DropTableSource::ModBinaryOnly && text.empty());
+        WriteCatalogFixture(mod / "base" / "armor.txt", "mod base armor");
+        CHECK(ReadDropTable(mods, vanilla, "armor", text)
+            == DropTableSource::Mod && text == "mod base armor");
+        WriteCatalogFixture(mod / "base" / "misc.txt", "mod base");
+        CHECK(ReadDropTable(mods, vanilla, "misc", text)
+            == DropTableSource::Mod && text == "mod");
     }
 
     // Lines name the rarity and base, never the specific item.

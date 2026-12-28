@@ -39,6 +39,11 @@
 - In a TCP/IP game the host calculates damage, so the host needs the plugin.
 - Requires D2RLoader 1.4.2 or later.
 
+## MapSense 2.6.1 - Unreleased
+
+- Fixed: without a mod, Drop Markers listed only runes. Misc items, uniques and set items are back, also with a mod that does not ship its own item tables.
+- Fixed: without a mod, or with a mod that does not ship the font, the menu, labels and pop-ups did not use the game's Exocet font.
+
 ## MapSense 2.6.0 - Unreleased
 
 - Ground Item Tooltips show only while Ctrl is held, with the mouse on the item or on its name.
