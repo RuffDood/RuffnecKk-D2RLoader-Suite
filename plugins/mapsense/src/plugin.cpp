@@ -61,7 +61,6 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 namespace RuffnecKk::MapSense {
 namespace {
 
-constexpr std::size_t MaximumConfigBytes = 65'536;
 constexpr std::uint32_t RevealReplayRetryLimit = 8U;
 constexpr std::uint32_t RevealReplayRetryDelayMilliseconds = 250U;
 constexpr std::uint32_t RevealReplayInitialDelayMilliseconds = 750U;
@@ -495,34 +494,33 @@ auto TrimAndLower(const D2RL::ConsoleCommandContext* command) -> std::string {
     return text;
 }
 
+auto ReadConfigText(
+        const D2RL::PluginContext* context,
+        std::string& document,
+        std::uint32_t& required) -> bool {
+    return ReadConfigDocument(
+        [context](char* output, std::uint32_t size, std::uint32_t* needed) {
+            return context->ReadConfig(output, size, needed);
+        }, document, required);
+}
+
 auto LoadConfig(Config& config) noexcept -> bool {
     if (Context == nullptr) return false;
-    std::array<char, MaximumConfigBytes> buffer{};
-    std::uint32_t requiredSize{};
-    if (!Context->ReadConfig(
-            buffer.data(),
-            static_cast<std::uint32_t>(buffer.size()),
-            &requiredSize)) {
-        char message[192]{};
-        std::snprintf(
-            message,
-            sizeof(message),
-            "MapSense: configuration could not be read (required bytes=%u, limit=%zu).",
-            requiredSize,
-            buffer.size());
-        Context->LogError(message);
-        return false;
-    }
-
-    std::size_t length{};
-    while (length < buffer.size() && buffer[length] != '\0') ++length;
-    if (length == buffer.size()) {
-        Context->LogError(
-            "MapSense: configuration is not null-terminated or exceeds 64 KiB.");
-        return false;
-    }
     try {
-        config = ParseConfig(std::string_view(buffer.data(), length));
+        std::string document;
+        std::uint32_t requiredSize{};
+        if (!ReadConfigText(Context, document, requiredSize)) {
+            char message[192]{};
+            std::snprintf(
+                message,
+                sizeof(message),
+                "MapSense: configuration could not be read (required bytes=%u, limit=%zu).",
+                requiredSize,
+                MaximumConfigBytes);
+            Context->LogError(message);
+            return false;
+        }
+        config = ParseConfig(document);
         return true;
     } catch (const std::exception& exception) {
         const auto message = std::string("MapSense: invalid configuration (")
@@ -3197,7 +3195,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         message,
         sizeof(message),
-            "RuffnecKk MapSense 2.6.1: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-listeners=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; render-callbacks=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
+            "RuffnecKk MapSense 2.6.2: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-listeners=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; render-callbacks=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
         IsRevealEngineActive() ? "true" : "false",
         IsExternalLabelProviderActive() ? "ready" : "unavailable",
         GameplayReady.load(std::memory_order_acquire) ? "ready" : "inactive",
@@ -3710,14 +3708,8 @@ void __cdecl DrainSettingsSaveOnUi(
         const auto mode = RevealPreference.load(std::memory_order_acquire);
         const auto result = SaveMenuSettingsDocument(serialized, mode == RevealMode::Map,
             [context](std::string& document) {
-                std::array<char, MaximumConfigBytes> current{};
-                if (!context->ReadConfig(current.data(),
-                        static_cast<std::uint32_t>(current.size()), nullptr)) return false;
-                const auto end = std::find(current.begin(), current.end(), '\0');
-                if (end == current.end()) return false;
-                document.assign(current.data(),
-                    static_cast<std::size_t>(end - current.begin()));
-                return true;
+                std::uint32_t required{};
+                return ReadConfigText(context, document, required);
             },
             [context](const std::string& document) {
                 return context->WriteConfig(document.c_str());
@@ -3759,13 +3751,11 @@ bool __cdecl SetLiveSetting(const char* key, const char* value, char* error,
             || (std::string_view(value) != "true" && std::string_view(value) != "false")) {
             throw std::invalid_argument("Expected a boolean for Map Seed Selector.");
         }
-        std::array<char, MaximumConfigBytes> buffer{};
-        if (!Context->ReadConfig(buffer.data(), static_cast<std::uint32_t>(buffer.size()), nullptr)) {
+        std::string document;
+        std::uint32_t required{};
+        if (!ReadConfigText(Context, document, required)) {
             throw std::runtime_error("MapSense configuration could not be read.");
         }
-        const auto end = std::find(buffer.begin(), buffer.end(), '\0');
-        if (end == buffer.end()) throw std::runtime_error("MapSense configuration is too large.");
-        const std::string_view document(buffer.data(), static_cast<std::size_t>(end - buffer.begin()));
         (void)ParseConfig(document);
         const auto edited = RuffnecKk::LiveSettings::Edit(document, SeedSelectorSetting, value);
         const auto settings = ParseConfig(edited);
@@ -6371,7 +6361,7 @@ constexpr D2RL::PluginInfo PluginInfo{
     .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-mapsense",
     .name = "RuffnecKk MapSense",
-    .version = "2.6.1",
+    .version = "2.6.2",
     .author = "RuffnecKk",
     .description = "Reveals maps, marks monsters, and draws navigation guidance.",
     .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -6659,7 +6649,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     std::snprintf(
         loadedMessage,
         sizeof(loadedMessage),
-        "RuffnecKk MapSense 2.6.1 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
+        "RuffnecKk MapSense 2.6.2 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
         poiRuntimeAvailable ? "pending-localization" : "unavailable",
         externalLabelsAvailable ? "active" : "unavailable",
         markerAvailable ? "active" : "unavailable",

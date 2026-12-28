@@ -2273,40 +2273,33 @@ inline auto SerializeConfig(const Config& config) -> std::string {
         << "# Chat line tick per item key, shared by every character: an item code,\n"
         << "# or u:<name> and s:<name> for one unique or set item. A key left out\n"
         << "# takes its default (runes Pul to Zod on, everything else off).\n";
-    for (const auto& [code, enabled] : config.drops.chatLine) {
-        if (IsValidDropItemCode(code)) {
-            output << "\"" << code << "\" = " << enabled << "\n";
+    // Only a tick that differs from its default takes a line. Every column has
+    // the same defaults.
+    const auto writeTicks = [&](const auto& ticks) {
+        for (const auto& [code, enabled] : ticks) {
+            if (IsValidDropItemCode(code) && enabled != DropChatLineDefault(code)) {
+                output << "\"" << code << "\" = " << enabled << "\n";
+            }
         }
-    }
+    };
+    writeTicks(config.drops.chatLine);
     output
         << "\n"
         << "[drops.popup]\n"
         << "# Pop-up tick per item code, same defaults as the chat line.\n";
-    for (const auto& [code, enabled] : config.drops.popup) {
-        if (IsValidDropItemCode(code)) {
-            output << "\"" << code << "\" = " << enabled << "\n";
-        }
-    }
+    writeTicks(config.drops.popup);
     output
         << "\n"
         << "[drops.pillar]\n"
         << "# Pillar tick per item code (the game's own light-pillar beam on the\n"
         << "# item while it lies on the ground), same defaults as the chat line.\n";
-    for (const auto& [code, enabled] : config.drops.pillar) {
-        if (IsValidDropItemCode(code)) {
-            output << "\"" << code << "\" = " << enabled << "\n";
-        }
-    }
+    writeTicks(config.drops.pillar);
     output
         << "\n"
         << "[drops.marker]\n"
         << "# Automap marker tick per item code (shown while the item lies on the\n"
         << "# ground), same defaults as the chat line.\n";
-    for (const auto& [code, enabled] : config.drops.marker) {
-        if (IsValidDropItemCode(code)) {
-            output << "\"" << code << "\" = " << enabled << "\n";
-        }
-    }
+    writeTicks(config.drops.marker);
     output
         << "\n"
         << "# Automap marker looks: x, player_cross, dot, triangle, diamond, star or hexagon.\n";
@@ -2355,6 +2348,33 @@ inline auto SerializeMenuSettingsForSave(
     if (revealLabelsPreference.has_value()) settings.revealOnlyMapLabels = *revealLabelsPreference;
     if (menuVisibility.has_value()) settings.menu.visible = *menuVisibility;
     return SerializeConfig(settings);
+}
+
+// A sanity bound. Drop Markers stores one line per item and signal, so a large
+// mod's list with everything ticked is a few hundred KiB.
+inline constexpr std::size_t MaximumConfigBytes = 4U * 1'024U * 1'024U;
+
+// Reads the whole settings file. `read` is PluginContext::ReadConfig: it fails
+// and reports the size it needs when the buffer is too small. `required` keeps
+// that size for the caller's message.
+template <typename Read>
+[[nodiscard]] inline auto ReadConfigDocument(
+        Read&& read,
+        std::string& output,
+        std::uint32_t& required) -> bool {
+    std::string buffer(65'536U, '\0');
+    required = 0U;
+    while (!read(buffer.data(), static_cast<std::uint32_t>(buffer.size()), &required)) {
+        // One spare byte: the loader may or may not count the terminator.
+        const auto needed = static_cast<std::size_t>(required) + 1U;
+        if (needed <= buffer.size() || required > MaximumConfigBytes) return false;
+        buffer.assign(needed, '\0');
+    }
+    const auto end = buffer.find('\0');
+    if (end == std::string::npos) return false;
+    buffer.resize(end);
+    output = std::move(buffer);
+    return true;
 }
 
 enum class MenuSettingsSaveResult { Saved, ReadFailed, InvalidDocument, WriteFailed };
