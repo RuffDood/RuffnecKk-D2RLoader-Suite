@@ -104,24 +104,16 @@ enabled = true
         config,
         error));
 
-    const auto packet = MakeRequest(0x12345678u);
+    const auto packet = MakeRequest(0x12345678u, 7);
     REQUIRE(IsPrivateRequest(
         packet.data(), static_cast<std::int32_t>(packet.size())));
     REQUIRE(ReadU32(packet.data(), 1) == 0x12345678u);
     REQUIRE(!IsPrivateRequest(packet.data(), 20));
+    REQUIRE(packet != MakeRequest(0x12345678u, 8));
     auto wrongGuard = packet;
     WriteU32(wrongGuard, 9, 0);
     REQUIRE(!IsPrivateRequest(
         wrongGuard.data(), static_cast<std::int32_t>(wrongGuard.size())));
-
-    REQUIRE(IsSupportedInventoryPage(InventoryPage));
-    REQUIRE(IsSupportedInventoryPage(CubePage));
-    REQUIRE(!IsSupportedInventoryPage(StashPage));
-
-    std::array<std::uint8_t, ItemDataInventoryPageOffset + 1> itemData{};
-    itemData[ItemDataInventoryPageOffset] = StashPage;
-    REQUIRE(ReadInventoryPageFromItemData(itemData.data()) == StashPage);
-    REQUIRE(ReadInventoryPageFromItemData(nullptr) == InvalidInventoryPage);
 
     REQUIRE(ShouldCaptureGesture(
         true, true, true, true, IdentifyTomeCode, true));
@@ -139,5 +131,9 @@ enabled = true
     REQUIRE(IdentificationBudget(false, 7) == 7);
     REQUIRE(IdentificationBudget(true, 0)
         == (std::numeric_limits<std::int32_t>::max)());
+    REQUIRE(PlannedIdentifications(7, 3) == 3);
+    REQUIRE(PlannedIdentifications(2, 3) == 2);
+    REQUIRE(PlannedIdentifications(0, 3) == 0);
+    REQUIRE(PlannedIdentifications(IdentificationBudget(true, 0), 5) == 5);
     return 0;
 }

@@ -14,13 +14,7 @@ inline constexpr std::uint8_t CainIdentifyOpcode = 0x34;
 inline constexpr std::uint32_t RequestMarker = 0x3144494Du; // "MID1"
 inline constexpr std::uint32_t RequestGuard = 0x314B4B52u;  // "RKK1"
 inline constexpr std::uint32_t IdentifyTomeCode = 0x206B6269u; // "ibk "
-inline constexpr std::uint32_t IdentifiedItemFlag = 0x00000010u;
 inline constexpr std::uint32_t QuantityStat = 70;
-inline constexpr std::uint8_t InventoryPage = 0;
-inline constexpr std::uint8_t CubePage = 3;
-inline constexpr std::uint8_t StashPage = 4;
-inline constexpr std::uint8_t InvalidInventoryPage = 0xFF;
-inline constexpr std::size_t ItemDataInventoryPageOffset = 0x55;
 
 enum class TargetContainer : std::uint8_t {
     Inventory,
@@ -82,13 +76,18 @@ constexpr void WriteU32(
     packet[offset + 3] = static_cast<std::uint8_t>(value >> 24);
 }
 
-constexpr auto MakeRequest(std::uint32_t tomeRuntimeId) noexcept
-    -> RequestPacket {
+// The client drops a command whose bytes repeat the last one, so each request
+// carries a serial number. Hosts on 2.2.5 and older ignore it.
+constexpr auto MakeRequest(
+    std::uint32_t tomeRuntimeId,
+    std::uint32_t serial
+) noexcept -> RequestPacket {
     RequestPacket packet{};
     packet[0] = CainIdentifyOpcode;
     WriteU32(packet, 1, tomeRuntimeId);
     WriteU32(packet, 5, RequestMarker);
     WriteU32(packet, 9, RequestGuard);
+    WriteU32(packet, 13, serial);
     return packet;
 }
 
@@ -101,17 +100,6 @@ constexpr auto IsPrivateRequest(
         && packet[0] == CainIdentifyOpcode
         && ReadU32(packet, 5) == RequestMarker
         && ReadU32(packet, 9) == RequestGuard;
-}
-
-constexpr auto IsSupportedInventoryPage(std::uint8_t page) noexcept -> bool {
-    return page == InventoryPage || page == CubePage;
-}
-
-inline auto ReadInventoryPageFromItemData(const void* itemData) noexcept
-    -> std::uint8_t {
-    if (itemData == nullptr) return InvalidInventoryPage;
-    const auto* bytes = static_cast<const std::uint8_t*>(itemData);
-    return bytes[ItemDataInventoryPageOffset];
 }
 
 constexpr auto ShouldCaptureGesture(
@@ -138,6 +126,15 @@ constexpr auto IdentificationBudget(
         return (std::numeric_limits<std::int32_t>::max)();
     }
     return quantity > 0 ? quantity : 0;
+}
+
+constexpr auto PlannedIdentifications(
+    std::int32_t budget,
+    std::size_t targets
+) noexcept -> std::int32_t {
+    return targets < static_cast<std::size_t>(budget)
+        ? static_cast<std::int32_t>(targets)
+        : budget;
 }
 
 inline auto Trim(std::string_view value) noexcept -> std::string_view {

@@ -43,7 +43,7 @@ service remain built against the v3 pin above.
 
 ## D2RLoader PluginSDK v0.5.0
 
-MassID 2.2.5 uses the plugin ABI 5 header surface promoted with D2RLoader 1.4.1,
+Instant Mercenary Auras uses the plugin ABI 5 header surface promoted with D2RLoader 1.4.1,
 from the official [D2RLoader PluginSDK](https://github.com/D2RLoader/PluginSDK):
 
 - tag: `v0.5.0`;

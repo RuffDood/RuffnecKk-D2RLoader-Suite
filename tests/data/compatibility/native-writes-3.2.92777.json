@@ -9,7 +9,7 @@
     "pluginSdkCommit": "4933e2c42cb2592958cd0df3b6dc5003102252d1",
     "pluginSdkOverrides": {
       "ruffneckk-vendor-stock-refresh": "6eb8f8b6192868214706bd6d528c5294f2f551b7",
-      "ruffneckk-mass-identify": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
+      "ruffneckk-mass-identify": "9345b9508b2448189fc41c97d7c31cbce07a0311",
       "ruffneckk-instant-mercenary-auras": "8d6bf3633554800f0f870d9ae84fc1935ce223a3",
       "ruffneckk-progressive-affixes": "9345b9508b2448189fc41c97d7c31cbce07a0311",
       "ruffneckk-mapsense": "9345b9508b2448189fc41c97d7c31cbce07a0311",
@@ -317,13 +317,8 @@
     {
       "id": "ruffneckk-mass-identify",
       "source": "plugins/mass-identify/src/plugin.cpp",
-      "fixedWrites": [
-        {
-          "rva": "0x1C7A30",
-          "size": 5,
-          "kind": "sdk-inline-hook"
-        }
-      ],
+      "fixedWrites": [],
+      "noFixedWritesReason": "Uses PluginSDK 0.6.0 services and calls the game's identify function; it installs no hook and patches no image bytes.",
       "dynamicAllocations": []
     },
     {

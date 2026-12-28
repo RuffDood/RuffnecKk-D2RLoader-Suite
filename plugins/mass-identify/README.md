@@ -1,17 +1,29 @@
 # MassID
 
-An independently versioned RuffnecKk D2RLoader plugin with global or mod-local installation. Preserve existing compatible configuration when updating.
+Hold Shift and right-click a Tome of Identify to identify your items. Each item costs one charge, unless you turn on free identification.
 
-## Reimagined 3.1.1 bundle r15
+## Settings
 
-Version 2.2.3 also admits the exact bundle-r15 Maps 0.12.5 reader through a complete additional profile. Earlier supported profiles, independent Core/ownership checks and existing features remain intact. Offline qualification is distinct from startup, gameplay, saves and multiplayer.
+`ruffneckk-mass-identify.toml`. Restart the game after a change.
 
-## Reimagined Bundle 16 compatibility
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `enabled` | `true` | Turns the plugin on or off |
+| `freeIdentification` | `false` | Identifies without using charges, even with an empty Tome |
+| `includeCube` | `false` | Also identifies items in the Horadric Cube |
+| `includePersonalStash` | `false` | Also identifies items in the personal stash |
+| `includeSharedStash` | `false` | Also identifies items in the shared stash |
+| `[diagnostics] enabled` | `false` | Logs clicks, requests and results |
 
-Version 2.2.4 admits the exact Reimagined 3.1.1 Bundle 16 Maps provider while retaining all earlier supported profiles and fail-closed checks. Private merged-installation startup evidence does not qualify these newly versioned Hub artifacts for gameplay, persistence or multiplayer.
+The `mass-id` console command shows the settings and counters.
 
-## D2RLoader 1.4.1
+## Requirements
 
-Version 2.2.5 runs on D2RLoader 1.4.1 (D2R 3.4.95041) and requires D2RLoader 1.4 or later. It is built on PluginSDK v0.5.0, wraps the identify command through NetworkService, reads the Tome quantity through StatService, and coexists with D2R Ragdoll Physics. To find the host game and the sending player it also reads three D2R.exe functions and three structure offsets, each guarded by its expected bytes.
+- D2RLoader 1.4.2 or later. On D2RLoader 1.3, keep 2.2.4 or earlier.
+- In a TCP/IP game, the host and every guest need the same version and settings.
 
-Version 2.2.5 drops the D2RLoader 1.3 stat-compatibility profiles above, including the Reimagined bundle r15 and Bundle 16 Maps profiles. On D2RLoader 1.3, keep using 2.2.4.
+## How it works
+
+The click, the request to the host, the item search and the charges go through PluginSDK 0.6.0 services. Nothing is hooked or patched.
+The host calls one D2R function, the game's own identify, after a check of its first bytes. The SDK's `editItem` leaves the item out of the
+Chronicle ([D2RLoader#264](https://github.com/D2RLoader/D2RLoader/issues/264)).
