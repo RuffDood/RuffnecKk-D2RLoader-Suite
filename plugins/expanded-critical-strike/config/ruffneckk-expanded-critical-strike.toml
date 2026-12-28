@@ -1,7 +1,7 @@
 # Expanded Critical Strike configuration.
 # Restart the game after changing these settings.
 [skills]
-# Let each skill deal Critical Strike and Deadly Strike damage.
+# Let each skill deal weapon mastery critical, Critical Strike and Deadly Strike damage.
 impale = true
 sacrifice = true
 smite = true

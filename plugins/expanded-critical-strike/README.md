@@ -1,9 +1,9 @@
 # Expanded Critical Strike
 
-Lets Impale, Sacrifice and Smite use your Critical Strike and Deadly Strike.
+Lets Impale, Sacrifice and Smite use your weapon mastery critical chance, Critical Strike and Deadly Strike.
 
-In the base game these three skills never roll for a critical hit. With this plugin, each swing rolls Critical Strike,
-then Deadly Strike if the first one fails. A success doubles the physical damage once, even if both would succeed.
+In the base game these three skills never roll for a critical hit. With this plugin, each swing rolls your weapon
+mastery's critical chance, then Critical Strike, then Deadly Strike. The first success ends the rolls and doubles the physical damage once.
 
 ## Settings
 
@@ -19,7 +19,10 @@ D2RLoader creates `ruffneckk-expanded-critical-strike.toml` on the first start. 
 - Only the player's own swings roll. Monsters and mercenaries do not change.
 - A critical hit always doubles. Items that change the critical multiplier do not affect these hits.
 - Plugins that react to critical hits, such as Cast Triggers, do not see these.
-- Critical chance from a weapon mastery is not counted.
+- The weapon mastery must fit the weapon in your hand. If several fit, the highest chance counts, not the sum.
+- Smite uses the mastery of the weapon you hold, although it hits with the shield.
+- With two weapons that need different masteries, the one in the right hand counts. The game can pick the other one for a normal attack.
+- Throwing Mastery does not count, because these three skills are melee.
 - If a mod already makes one of these skills deal critical hits, its damage can double twice. Turn that skill off here.
 - With `critical_affects_self_damage = false`, a player who is almost dead can pay a little less life than the exact rule, and a critical hit on
   a target with flat damage reduction can cost a little more.

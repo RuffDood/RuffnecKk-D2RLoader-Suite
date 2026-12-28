@@ -1,8 +1,10 @@
-// Critical Strike and Deadly Strike for Impale, Sacrifice and Smite, on D2RLoader's PluginSDK 0.6.0 services only.
+// Weapon mastery critical, Critical Strike and Deadly Strike for Impale, Sacrifice and Smite, on D2RLoader's PluginSDK
+// 0.6.0 services only.
 //
 // The game prepares the damage of these three skills itself and skips its critical rolls for them. The damage build
 // listener makes the rolls and doubles the prepared physical damage before resistance. No game address is used.
 #pragma once
+#include "mastery.hpp"
 #include "settings.hpp"
 
 #include <D2RLPlugin/api.h>
@@ -27,7 +29,8 @@ class Rules {
 public:
 	// Null when every needed listener is registered, else the reason. Registers nothing when all three skills are off.
 	[[nodiscard]] auto Install(const D2RL::PluginContext* context, const Settings& settings, const D2RL::CombatService* combat,
-	                           const D2RL::StatService* stats, const D2RL::UnitService* units) noexcept -> const char*;
+	                           const D2RL::StatService* stats, const D2RL::UnitService* units,
+	                           const MasteryServices& mastery) noexcept -> const char*;
 	void SetTrace(bool on) noexcept { trace_.store(on, std::memory_order_relaxed); }
 
 	void OnDamageBuild(D2RL::Combat::DamageBuildEvent& event) noexcept;
@@ -44,7 +47,10 @@ private:
 
 	[[nodiscard]] auto Enabled(uint32_t skill) const noexcept -> bool;
 	[[nodiscard]] auto IsPlayer(D2RL::UnitHandle unit) const noexcept -> bool;
-	[[nodiscard]] auto Succeeds(D2RL::UnitHandle unit, uint32_t stat, const char* name) noexcept -> bool;
+	[[nodiscard]] auto MasterySucceeds(D2RL::UnitHandle unit) noexcept -> bool;
+	[[nodiscard]] auto StatSucceeds(D2RL::UnitHandle unit, uint32_t stat, const char* name) noexcept -> bool;
+	[[nodiscard]] auto Roll(D2RL::UnitHandle unit, int32_t chance, const char* name) noexcept -> bool;
+	void WarnRefused() noexcept;
 	void Unregister(D2RL::Combat::ListenerHandle handle) const noexcept;
 	void Trace(const char* format, ...) const noexcept;
 
@@ -52,6 +58,8 @@ private:
 	const D2RL::CombatService* combat_ = nullptr;
 	const D2RL::StatService* stats_ = nullptr;
 	const D2RL::UnitService* units_ = nullptr;
+	MasteryServices mastery_;
+	bool hasMastery_ = false;
 	Settings settings_;
 	std::atomic<bool> trace_ {false};
 	bool warned_ = false;
