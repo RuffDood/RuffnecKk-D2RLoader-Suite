@@ -529,6 +529,8 @@ inline constexpr std::string_view DropEnabledKey = "enabled";
 inline constexpr int FirstDefaultChatLineRune = 21;
 inline constexpr int LastRuneCode = 33;
 
+// The settings file leaves out a tick equal to this default (2.6.2). Changing
+// a default also changes those saved choices, unless a new schema migrates them.
 [[nodiscard]] constexpr auto DropChatLineDefault(
         std::string_view code) noexcept -> bool {
     if (code.size() != 3U || code[0] != 'r') return false;
@@ -2273,40 +2275,33 @@ inline auto SerializeConfig(const Config& config) -> std::string {
         << "# Chat line tick per item key, shared by every character: an item code,\n"
         << "# or u:<name> and s:<name> for one unique or set item. A key left out\n"
         << "# takes its default (runes Pul to Zod on, everything else off).\n";
-    for (const auto& [code, enabled] : config.drops.chatLine) {
-        if (IsValidDropItemCode(code)) {
-            output << "\"" << code << "\" = " << enabled << "\n";
+    // Only a tick that differs from its default takes a line. Every column has
+    // the same defaults.
+    const auto writeTicks = [&](const auto& ticks) {
+        for (const auto& [code, enabled] : ticks) {
+            if (IsValidDropItemCode(code) && enabled != DropChatLineDefault(code)) {
+                output << "\"" << code << "\" = " << enabled << "\n";
+            }
         }
-    }
+    };
+    writeTicks(config.drops.chatLine);
     output
         << "\n"
         << "[drops.popup]\n"
         << "# Pop-up tick per item code, same defaults as the chat line.\n";
-    for (const auto& [code, enabled] : config.drops.popup) {
-        if (IsValidDropItemCode(code)) {
-            output << "\"" << code << "\" = " << enabled << "\n";
-        }
-    }
+    writeTicks(config.drops.popup);
     output
         << "\n"
         << "[drops.pillar]\n"
         << "# Pillar tick per item code (the game's own light-pillar beam on the\n"
         << "# item while it lies on the ground), same defaults as the chat line.\n";
-    for (const auto& [code, enabled] : config.drops.pillar) {
-        if (IsValidDropItemCode(code)) {
-            output << "\"" << code << "\" = " << enabled << "\n";
-        }
-    }
+    writeTicks(config.drops.pillar);
     output
         << "\n"
         << "[drops.marker]\n"
         << "# Automap marker tick per item code (shown while the item lies on the\n"
         << "# ground), same defaults as the chat line.\n";
-    for (const auto& [code, enabled] : config.drops.marker) {
-        if (IsValidDropItemCode(code)) {
-            output << "\"" << code << "\" = " << enabled << "\n";
-        }
-    }
+    writeTicks(config.drops.marker);
     output
         << "\n"
         << "# Automap marker looks: x, player_cross, dot, triangle, diamond, star or hexagon.\n";
@@ -2357,7 +2352,33 @@ inline auto SerializeMenuSettingsForSave(
     return SerializeConfig(settings);
 }
 
-enum class MenuSettingsSaveResult { Saved, ReadFailed, InvalidDocument, WriteFailed };
+// PluginContext::ReadConfig refuses a file over 1 MiB, but WriteConfig writes
+// one, so every save checks this limit first.
+inline constexpr std::size_t MaximumConfigBytes = 1'024U * 1'024U;
+
+// Reads the whole settings file. `read` is PluginContext::ReadConfig: it fails
+// and reports the size it needs when the buffer is too small. `required` keeps
+// that size for the caller's message.
+template <typename Read>
+[[nodiscard]] inline auto ReadConfigDocument(
+        Read&& read,
+        std::string& output,
+        std::uint32_t& required) -> bool {
+    std::string buffer(65'536U, '\0');
+    required = 0U;
+    while (!read(buffer.data(), static_cast<std::uint32_t>(buffer.size()), &required)) {
+        // The reported size includes the terminator.
+        if (required <= buffer.size() || required > MaximumConfigBytes + 1U) return false;
+        buffer.assign(required, '\0');
+    }
+    const auto end = buffer.find('\0');
+    if (end == std::string::npos) return false;
+    buffer.resize(end);
+    output = std::move(buffer);
+    return true;
+}
+
+enum class MenuSettingsSaveResult { Saved, ReadFailed, InvalidDocument, TooLarge, WriteFailed };
 
 // The UI queue and tests share the complete read/merge/write operation.
 // A preference-only save uses the current document for all ordinary settings.
@@ -2372,6 +2393,7 @@ inline auto SaveMenuSettingsDocument(std::string_view snapshot, bool revealPrefe
         const auto merged = SerializeMenuSettingsForSave(
             snapshot.empty() ? std::string_view(latest) : snapshot,
             latest, revealPreference, menuVisibility, revealLabelsPreference);
+        if (merged.size() > MaximumConfigBytes) return MenuSettingsSaveResult::TooLarge;
         return write(merged) ? MenuSettingsSaveResult::Saved
                             : MenuSettingsSaveResult::WriteFailed;
     } catch (...) {

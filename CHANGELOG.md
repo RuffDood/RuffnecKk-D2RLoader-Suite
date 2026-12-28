@@ -39,6 +39,11 @@
 - In a TCP/IP game the host calculates damage, so the host needs the plugin.
 - Requires D2RLoader 1.4.2 or later.
 
+## MapSense 2.6.2 - Unreleased
+
+- Fixed: with many Drop Markers ticks saved, the settings file could grow past 64 KB and MapSense no longer loaded. An affected file loads again, with its settings.
+- The settings file stays smaller: a Drop Markers tick takes a line only when it differs from its default.
+
 ## MapSense 2.6.1 - Unreleased
 
 - Fixed: without a mod, Drop Markers listed only runes. Misc items, uniques and set items are back, also with a mod that does not ship its own item tables.

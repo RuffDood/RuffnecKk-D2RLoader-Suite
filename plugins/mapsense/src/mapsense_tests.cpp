@@ -6715,9 +6715,12 @@ void CheckDropItems() {
         config.drops = drops;
         const auto text = SerializeConfig(config);
         CHECK(text.find("\"u:Stone of Jordan\" = true") != std::string::npos);
-        CHECK(text.find("\"u:Nagelring\" = false") != std::string::npos);
+        // An unticked item is back at its default, so it takes no line (2.6.2).
+        CHECK(text.find("\"u:Nagelring\"") == std::string::npos);
         const auto reloaded = ParseConfig(text);
-        CHECK(reloaded.drops.chatLine == drops.chatLine);
+        CHECK(!IsDropTicked(reloaded.drops, DropColumn::ChatLine, "u:Nagelring"));
+        CHECK(IsDropTicked(reloaded.drops, DropColumn::ChatLine, "u:Stone of Jordan"));
+        CHECK(IsDropTicked(reloaded.drops, DropColumn::ChatLine, "u:Nagelring#2"));
         CHECK(SerializeConfig(reloaded) == text);
     }
     // Rune defaults still hold and a misc row defaults off.
@@ -6982,8 +6985,13 @@ int main(int argc, char** argv) {
             config.drops = drops;
             const auto text = SerializeConfig(config);
             const auto reloaded = ParseConfig(text);
-            CHECK(reloaded.drops.chatLine == drops.chatLine);
+            for (const auto& row : *rows) {
+                for (const auto column : AllDropColumns) {
+                    CHECK(RowTick(reloaded.drops, row, column) == DropTick::All);
+                }
+            }
             CHECK(SerializeConfig(reloaded) == text);
+            std::cout << "all ticked: " << text.size() << " bytes\n";
         }
         std::cout << "catalogue " << argv[2] << ": runes=" << counts[0] << " misc=" << counts[1]
                   << " unique_bases=" << counts[2] << " (" << items[2] << " items)"
@@ -8057,6 +8065,88 @@ enabled = true
         CHECK(restarted.navigation.customLevels.targets == configured.navigation.customLevels.targets);
         CHECK(restarted.navigation.waypoint.lineMode == configured.navigation.waypoint.lineMode);
     }
+    // Player report on 2.6.0: with every item ticked the settings file outgrew
+    // a fixed 64 KiB read, and MapSense no longer loaded (2.6.2).
+    {
+        Config everything;
+        for (int index = 0; index < 1'200; ++index) {
+            const auto key = "u:Some Unique Item " + std::to_string(index);
+            for (const auto column : AllDropColumns) SetDropTicked(everything.drops, column, key, true);
+        }
+        // Runes both ways: El is off by default, Pul and Ber are on.
+        for (const auto column : AllDropColumns) {
+            SetDropTicked(everything.drops, column, "r01", true);
+            SetDropTicked(everything.drops, column, "r21", true);
+            SetDropTicked(everything.drops, column, "r30", false);
+        }
+        const auto keepsEveryTick = [](const DropsOptions& drops) {
+            for (const auto column : AllDropColumns) {
+                for (int index = 0; index < 1'200; ++index) {
+                    if (!IsDropTicked(drops, column, "u:Some Unique Item " + std::to_string(index))) return false;
+                }
+                if (!IsDropTicked(drops, column, "r01") || !IsDropTicked(drops, column, "r21")
+                    || IsDropTicked(drops, column, "r30") || IsDropTicked(drops, column, "r02")) return false;
+            }
+            return true;
+        };
+        std::string stored = SerializeConfig(everything);
+        CHECK(stored.size() > 65'536U);
+        // The loader's contract: fail and report the size when it does not fit.
+        int reads{};
+        const auto loaderRead = [&](char* output, std::uint32_t size, std::uint32_t* required) {
+            ++reads;
+            if (required != nullptr) *required = static_cast<std::uint32_t>(stored.size() + 1U);
+            if (size < stored.size() + 1U) return false;
+            std::copy(stored.begin(), stored.end(), output);
+            output[stored.size()] = '\0';
+            return true;
+        };
+        std::string text;
+        std::uint32_t required{};
+        CHECK(ReadConfigDocument(loaderRead, text, required) && text == stored && reads == 2);
+        // Such a file can still be changed and saved from the menu.
+        CHECK(SaveMenuSettingsDocument({}, true,
+            [&](std::string& output) { return ReadConfigDocument(loaderRead, output, required); },
+            [&](const std::string& output) { stored = output; return true; }, false)
+            == MenuSettingsSaveResult::Saved);
+        CHECK(!ParseConfig(stored).menu.visible);
+        CHECK(keepsEveryTick(ParseConfig(stored).drops));
+        // A 2.6.0 file also stores ticks equal to their default.
+        CHECK(keepsEveryTick(ParseConfig(std::string(stored).insert(
+            stored.find("[drops.popup]\n") + 14U, "\"r21\" = true\n\"r02\" = false\n")).drops));
+        // Unticking everything gives the default file again.
+        for (int index = 0; index < 1'200; ++index) {
+            const auto key = "u:Some Unique Item " + std::to_string(index);
+            for (const auto column : AllDropColumns) SetDropTicked(everything.drops, column, key, false);
+        }
+        for (const auto column : AllDropColumns) {
+            SetDropTicked(everything.drops, column, "r01", false);
+            SetDropTicked(everything.drops, column, "r30", true);
+        }
+        CHECK(SerializeConfig(everything) == SerializeConfig(Config{}));
+        // A small file takes one read. A failed or oversized one is refused.
+        stored = "schema_version = 23\n";
+        reads = 0;
+        CHECK(ReadConfigDocument(loaderRead, text, required) && text == stored && reads == 1);
+        CHECK(!ReadConfigDocument([](char*, std::uint32_t, std::uint32_t*) { return false; }, text, required));
+        stored.assign(MaximumConfigBytes, ' ');
+        CHECK(ReadConfigDocument(loaderRead, text, required) && text == stored);
+        stored.push_back(' ');
+        reads = 0;
+        CHECK(!ReadConfigDocument(loaderRead, text, required) && reads == 1);
+        CHECK(required == MaximumConfigBytes + 2U);
+        // A save that could not be read again is refused; the old file stays.
+        for (int index = 0; index < 20'000; ++index) {
+            const auto key = "u:Some Unique Item " + std::to_string(index);
+            for (const auto column : AllDropColumns) SetDropTicked(everything.drops, column, key, true);
+        }
+        int writes{};
+        CHECK(SaveMenuSettingsDocument(SerializeConfig(everything), true,
+            [](std::string& output) { output = "schema_version = 23\n"; return true; },
+            [&](const std::string&) { ++writes; return true; }) == MenuSettingsSaveResult::TooLarge);
+        CHECK(writes == 0);
+    }
+
     // Exercise the same operation as the production UI save queue, with
     // observable reads/writes and an external editor changing the document.
     std::string document = SerializeConfig(externalEdit);
