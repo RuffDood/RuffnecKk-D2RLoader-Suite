@@ -2413,42 +2413,28 @@ void CheckNativeUiPanelPolicy() {
     CHECK(!IsNativeGameplayAutomapFrame(NativeUiStateMask(
         UiMode::Menus, StockPanelBit(StockPanel::Automap))));
 
-    // Panels with a known side clip the map; all others only show up in the
-    // diagnostics, so a new panel never hides MapSense without proof.
+    // Every stock panel except the automap and the pause menu hides map drawing
+    // when its position is unknown, also one this SDK does not name yet.
+    CHECK(!IsMapHidingPanelOpen(0U));
+    CHECK(!IsMapHidingPanelOpen(StockPanelBit(StockPanel::Automap)
+        | StockPanelBit(StockPanel::PauseMenu)));
     for (std::uint32_t value = 1U; value <= 63U; ++value) {
         const auto panel = static_cast<StockPanel>(value);
-        auto expected = NativeUiMapPanelCoverage::None;
-        switch (panel) {
-            case StockPanel::PlayerInventory:
-            case StockPanel::SkillTree:
-                expected = NativeUiMapPanelCoverage::Right;
-                break;
-            case StockPanel::CharacterSheet:
-            case StockPanel::QuestLog:
-            case StockPanel::Stash:
-                expected = NativeUiMapPanelCoverage::Left;
-                break;
-            default:
-                break;
-        }
-        CHECK(ClassifyNativeUiMapPanelCoverage(maskOf(panel)) == expected);
-        CHECK(((maskOf(panel) & NativeUiKnownPanelStateMask) != 0U)
-            == (expected != NativeUiMapPanelCoverage::None));
-        const auto mapped = expected != NativeUiMapPanelCoverage::None
+        CHECK(IsMapHidingPanelOpen(StockPanelBit(StockPanel::Automap) | StockPanelBit(panel))
+            == (panel != StockPanel::Automap && panel != StockPanel::PauseMenu));
+        // Panels without their own bit stay named in the diagnostics.
+        const auto mapped = panel == StockPanel::PlayerInventory
+            || panel == StockPanel::CharacterSheet
+            || panel == StockPanel::SkillTree
+            || panel == StockPanel::Stash
+            || panel == StockPanel::QuestLog
             || panel == StockPanel::Automap;
         CHECK(NativeUiOtherStockPanels(StockPanelBit(panel))
             == (mapped ? 0U : StockPanelBit(panel)));
     }
 
-    // The stash and pd2rX's Compendium open with Player Inventory.
-    CHECK(ClassifyNativeUiMapPanelCoverage(NativeUiStateMask(UiMode::Game,
-        StockPanelBit(StockPanel::Stash)
-            | StockPanelBit(StockPanel::PlayerInventory)
-            | StockPanelBit(StockPanel::Automap)))
-        == NativeUiMapPanelCoverage::Full);
-
-    // Native panels never hide the launcher or all map additions. Map pixels
-    // are constrained later by the current UI state and side-panel geometry.
+    // Native panels never hide the launcher or all map additions. The open
+    // panels are cut out of the map drawing later.
     CHECK(ShouldDrawMapSenseSettingsMenu(true, false));
     CHECK(ShouldDrawMapSenseSettingsMenu(true, true));
     CHECK(!ShouldDrawMapSenseSettingsMenu(false, false));
@@ -2492,59 +2478,6 @@ void CheckNativeUiPanelPolicy() {
         gameplayAutomapMask,
         false));
 
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 10U))
-        == NativeUiMapPanelCoverage::None);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U)
-            | (std::uint32_t{1U} << 6U)
-            | (std::uint32_t{1U} << 7U)
-            | (std::uint32_t{1U} << 10U)
-            | (std::uint32_t{1U} << 17U))
-        == NativeUiMapPanelCoverage::None);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 1U)
-            | (std::uint32_t{1U} << 10U))
-        == NativeUiMapPanelCoverage::Right);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 2U)
-            | (std::uint32_t{1U} << 10U))
-        == NativeUiMapPanelCoverage::Left);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U)
-            | (std::uint32_t{1U} << NativeUiQuestPanelState)
-            | (std::uint32_t{1U} << 10U))
-        == NativeUiMapPanelCoverage::Left);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 15U)
-            | (std::uint32_t{1U} << 10U))
-        == NativeUiMapPanelCoverage::None);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 1U)
-            | (std::uint32_t{1U} << 10U)
-            | (std::uint32_t{1U} << 15U))
-        == NativeUiMapPanelCoverage::Right);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 2U)
-            | (std::uint32_t{1U} << 10U)
-            | (std::uint32_t{1U} << 15U))
-        == NativeUiMapPanelCoverage::Left);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 1U) | (std::uint32_t{1U} << 2U))
-        == NativeUiMapPanelCoverage::Full);
-    // The stash and pd2rX's Compendium open with Player Inventory: the
-    // logged live mask covers every MapSense map pixel.
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        (std::uint32_t{1U} << 0U)
-            | (std::uint32_t{1U} << NativeUiStashPanelState)
-            | (std::uint32_t{1U} << 10U))
-        == NativeUiMapPanelCoverage::Left);
-    CHECK(ClassifyNativeUiMapPanelCoverage(0x21100403U)
-        == NativeUiMapPanelCoverage::Full);
-    CHECK(ClassifyNativeUiMapPanelCoverage(
-        std::uint32_t{1U} << 9U)
-        == NativeUiMapPanelCoverage::None);
-
     constexpr auto questWorldMask = NativeUiGameStateMask
         | NativeUiAutomapStateMask
         | (std::uint32_t{1U} << NativeUiQuestPanelState);
@@ -2555,47 +2488,8 @@ void CheckNativeUiPanelPolicy() {
         questWorldMask & ~NativeUiAutomapStateMask));
     CHECK(!ShouldRetainNativeAutomapProjectionForQuest(
         questWorldMask | (std::uint32_t{1U} << 1U)));
-
-    NativeUiMapHorizontalClip panelClip{};
-    CHECK(TryResolveNativeUiMapHorizontalClip(
-        2560,
-        1440,
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 1U),
-        panelClip));
-    CHECK(panelClip.left == 0);
-    CHECK(panelClip.right == 1210);
-    CHECK(panelClip.coverage == NativeUiMapPanelCoverage::Right);
-    CHECK(TryResolveNativeUiMapHorizontalClip(
-        2560,
-        1440,
-        (std::uint32_t{1U} << 0U)
-            | (std::uint32_t{1U} << NativeUiQuestPanelState),
-        panelClip));
-    CHECK(panelClip.left == 1339);
-    CHECK(panelClip.right == 2560);
-    CHECK(panelClip.coverage == NativeUiMapPanelCoverage::Left);
-    CHECK(TryResolveNativeUiMapHorizontalClip(
-        3840,
-        2160,
-        (std::uint32_t{1U} << 0U) | (std::uint32_t{1U} << 1U),
-        panelClip));
-    CHECK(panelClip.right == 1819);
-    CHECK(TryResolveNativeUiMapHorizontalClip(
-        2560,
-        1440,
-        (std::uint32_t{1U} << 9U),
-        panelClip));
-    CHECK(panelClip.left == 0);
-    CHECK(panelClip.right == 2560);
-    CHECK(panelClip.coverage == NativeUiMapPanelCoverage::None);
-    CHECK(TryResolveNativeUiMapHorizontalClip(
-        2560,
-        1440,
-        (std::uint32_t{1U} << 1U) | (std::uint32_t{1U} << 9U),
-        panelClip));
-    CHECK(panelClip.left == 0);
-    CHECK(panelClip.right == 1210);
-    CHECK(panelClip.coverage == NativeUiMapPanelCoverage::Right);
+    CHECK(!ShouldRetainNativeAutomapProjectionForQuest(
+        questWorldMask | (std::uint32_t{1U} << 4U)));
 
     NativeAutomapClipBounds clip{};
     CHECK(TryResolveNativeAutomapClipBounds(

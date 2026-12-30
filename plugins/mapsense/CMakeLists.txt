@@ -1,6 +1,6 @@
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     cmake_minimum_required(VERSION 3.28)
-    project(RuffnecKkMapSense VERSION 2.6.2 LANGUAGES C CXX RC)
+    project(RuffnecKkMapSense VERSION 2.6.3 LANGUAGES C CXX RC)
     include(CTest)
     option(RUFFNECKK_SUITE_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
     add_subdirectory(../../third_party/PluginSDK "${CMAKE_BINARY_DIR}/_deps/PluginSDK")
@@ -113,6 +113,7 @@ add_library(ruffneckk_mapsense SHARED
     src/native_automap_poi.cpp
     src/unit_reads.cpp
     src/native_ui_state.cpp
+    src/panel_rectangles.cpp
     src/overlay_scene.cpp
     src/plugin.cpp
     src/reveal_engine.cpp
@@ -286,6 +287,12 @@ if(BUILD_TESTING)
     add_test(NAME ruffneckk.mapsense.gps-collision-artifact
         COMMAND ruffneckk_mapsense_gps_collision_artifact_tests)
 
+    add_executable(ruffneckk_mapsense_panel_rectangles_tests
+        src/panel_rectangles.cpp src/panel_rectangles_tests.cpp)
+    target_link_libraries(ruffneckk_mapsense_panel_rectangles_tests PRIVATE RuffnecKk::CommonV060 ruffneckk_mapsense_imgui)
+    target_compile_definitions(ruffneckk_mapsense_panel_rectangles_tests PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+    target_compile_options(ruffneckk_mapsense_panel_rectangles_tests PRIVATE "$<$<BOOL:${MSVC}>:/W4;/WX;/permissive-;/EHsc;/utf-8>")
+    add_test(NAME ruffneckk.mapsense.panel-rectangles COMMAND ruffneckk_mapsense_panel_rectangles_tests)
     add_executable(ruffneckk_mapsense_unit_reads_tests
         src/unit_reads.cpp src/unit_reads_tests.cpp)
     target_compile_features(ruffneckk_mapsense_unit_reads_tests PRIVATE cxx_std_20)

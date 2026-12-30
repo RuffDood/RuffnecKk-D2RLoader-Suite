@@ -18,6 +18,7 @@
 #endif
 #include "imgui_settings_panel.hpp"
 #include "map_occluders.hpp"
+#include "panel_rectangles.hpp"
 #include "mapsense_config.hpp"
 #include "mapsense_data_catalog.hpp"
 #include "txt_mode.hpp"
@@ -3195,7 +3196,7 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         message,
         sizeof(message),
-            "RuffnecKk MapSense 2.6.2: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-listeners=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; render-callbacks=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
+            "RuffnecKk MapSense 2.6.3: active=%s; reveal-map-provider=%s; gameplay=%s; reveal-all=%s; markers=%s; immunity-scan=%s; renderer-listeners=%s; renderer=%s; chest-textures=%s; input=%s; menu=%s; render-callbacks=%llu; rendered=%llu; overlay-skipped=%llu; level traversals=%llu; rooms=%llu; failures=%llu; traversal limits=%llu; static-poi=candidates/materialized/released/failures:%llu/%llu/%llu/%llu; static-active-room-calls=0; automap-pulses=%llu; table-scans=%llu; table-limits=%llu; automap units=%llu; monsters=%llu; enemy-rejects=dead/unit/class/alignment:%llu/%llu/%llu/%llu; filter-faults=%llu; hostiles=%llu; hostile-bands=0-80/81-140/141-220/>220:%llu/%llu/%llu/%llu; projection-rejects=%llu; clip-rejects=%llu; max-hostile-subtiles=%u; max-accepted-subtiles=%u; max-published-subtiles=%u; accepted=%llu; inserted=%llu; refreshed=%llu; fresh=%llu; expired=%llu; marker waits=%llu; storage faults=%llu; marker faults=%llu.",
         IsRevealEngineActive() ? "true" : "false",
         IsExternalLabelProviderActive() ? "ready" : "unavailable",
         GameplayReady.load(std::memory_order_acquire) ? "ready" : "inactive",
@@ -3342,11 +3343,11 @@ void WriteStatus(const D2RL::PluginContext* context) noexcept {
     std::snprintf(
         nativeUiMessage,
         sizeof(nativeUiMessage),
-        "MapSense panel occlusion: active=%s; ui-mask=0x%08X; panel-mask=0x%08X; other-stock-panels=0x%llX; retained-projection=%s; read-failures=%llu; source=PanelService; render-policy=known-panels-clip-other-panels-diagnostic.",
+        "MapSense panel occlusion: active=%s; ui-mask=0x%08X; other-stock-panels=0x%llX; panel-open=%s; retained-projection=%s; read-failures=%llu; source=PanelService; render-policy=cut-out-at-panel-positions.",
         nativeUi.active ? "true" : "false",
         static_cast<unsigned>(nativeUi.activeMask),
-        static_cast<unsigned>(nativeUi.blockingPanelMask),
         static_cast<unsigned long long>(nativeUi.otherStockPanels),
+        nativeUi.mapHidingPanelOpen ? "yes" : "no",
         nativeUi.retainAutomapProjection ? "yes" : "no",
         static_cast<unsigned long long>(nativeUi.readFailures));
     WriteStatusLine(context, nativeUiMessage);
@@ -3975,36 +3976,18 @@ void LogNativeUiDiagnosticTransition(
         return;
     }
 
-    const auto coverage = ClassifyNativeUiMapPanelCoverage(status.activeMask);
-    const char* reason = "world-hud-only";
+    const char* reason = status.mapHidingPanelOpen
+        ? "panel-cut-out" : "world-hud-only";
     if (!IsNativeGameplayAutomapFrame(status.activeMask)) {
         reason = "world-or-automap-inactive";
-    } else {
-        switch (coverage) {
-            case NativeUiMapPanelCoverage::None:
-                if (status.otherStockPanels != 0U) {
-                    reason = "other-panel-nonblocking";
-                }
-                break;
-            case NativeUiMapPanelCoverage::Left:
-                reason = "left-panel-clip";
-                break;
-            case NativeUiMapPanelCoverage::Right:
-                reason = "right-panel-clip";
-                break;
-            case NativeUiMapPanelCoverage::Full:
-                reason = "known-full-or-combined-panels";
-                break;
-        }
     }
 
     char message[384]{};
     std::snprintf(
         message,
         sizeof(message),
-        "MapSense native UI transition: active-mask=0x%08X blocking-mask=0x%08X other-stock-panels=0x%llX reason=%s retained-projection=%s.",
+        "MapSense native UI transition: active-mask=0x%08X other-stock-panels=0x%llX reason=%s retained-projection=%s.",
         static_cast<unsigned>(status.activeMask),
-        static_cast<unsigned>(status.blockingPanelMask),
         static_cast<unsigned long long>(status.otherStockPanels),
         reason,
         status.retainAutomapProjection ? "yes" : "no");
@@ -5995,19 +5978,14 @@ void DrawMapOverlay() noexcept {
         InvalidateNavigationProjection();
         return;
     }
-    NativeUiMapHorizontalClip panelClip{};
-    if (!TryResolveNativeUiMapHorizontalClip(
-            viewport.nativeWidth,
-            viewport.nativeHeight,
-            nativeUi.activeMask,
-            panelClip)) {
-        InvalidateNavigationProjection();
-        return;
-    }
-    nativeClip.left = std::max(nativeClip.left, panelClip.left);
-    nativeClip.right = std::min(nativeClip.right, panelClip.right);
-    if (nativeClip.right <= nativeClip.left) {
-        InvalidateNavigationProjection();
+    // While a game panel is open and its position is unknown, nothing is drawn.
+    static std::vector<MapOccluders::Rectangle> panels; // render thread
+    PanelRectangles::Request(io.DisplaySize.x, io.DisplaySize.y);
+    try {
+        panels.clear();
+        const auto current = PanelRectangles::Collect(panels);
+        if (nativeUi.mapHidingPanelOpen && (!current || panels.empty())) return;
+    } catch (...) {
         return;
     }
     const auto viewportScaleX = io.DisplaySize.x
@@ -6050,8 +6028,7 @@ void DrawMapOverlay() noexcept {
         Vec2{io.DisplaySize.x, io.DisplaySize.y}, Settings.overlay.scale);
     // D2R submits the native automap before its panels, so later panel artwork
     // hides it even though AutomapContext still spans the complete viewport.
-    // Intersect that viewport with the current native UI-state side-panel clip
-    // so every MapSense map primitive follows the same visible region. The
+    // The panels are cut out of every MapSense map primitive below. The
     // MapSense launcher/settings menu is drawn independently.
     const auto firstMapIndex = drawList->IdxBuffer.Size;
     drawList->PushClipRect(clipMinimum, clipMaximum, true);
@@ -6188,7 +6165,7 @@ void DrawMapOverlay() noexcept {
         labelMetrics,
         AutomapPoiRenderPass::ProtectedLabels);
     drawList->PopClipRect();
-    // Ground labels and tooltips stay above the map, as they do above the game's own automap.
+    // Panels, ground labels and tooltips stay above the map, as they do above the game's own automap.
     try {
         static std::vector<MapOccluders::Rectangle> occluders; // render thread
         MapOccluders::ScreenHeight.store(viewport.nativeHeight, std::memory_order_relaxed);
@@ -6197,6 +6174,7 @@ void DrawMapOverlay() noexcept {
             occluder = {occluder.left * viewportScaleX, occluder.top * viewportScaleY,
                 occluder.right * viewportScaleX, occluder.bottom * viewportScaleY};
         }
+        occluders.insert(occluders.end(), panels.begin(), panels.end());
         MapOccluders::CutDrawing(*drawList, firstMapIndex, occluders);
     } catch (...) {
     }
@@ -6364,7 +6342,7 @@ constexpr D2RL::PluginInfo PluginInfo{
     .abiVersion = D2RL_PLUGIN_ABI_VERSION,
     .id = "ruffneckk-mapsense",
     .name = "RuffnecKk MapSense",
-    .version = "2.6.2",
+    .version = "2.6.3",
     .author = "RuffnecKk",
     .description = "Reveals maps, marks monsters, and draws navigation guidance.",
     .flags = D2RL::PluginFlags::Client | D2RL::PluginFlags::NativeHooks,
@@ -6568,6 +6546,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
             "MapSense: localized automap labels, data-driven object markers, and Reveal Map are unavailable; navigation and monster marker availability is reported separately in the startup summary.");
     }
     const auto nativeUiTelemetryAvailable = InitializeNativeUiState(context);
+    PanelRectangles::Initialize(context, ThreadService);
     if (!nativeUiTelemetryAvailable) {
         context->LogWarn(
             "MapSense: D2RLoader's PanelService has no UI state; MapSense map pixels will fail closed while the launcher remains available.");
@@ -6585,6 +6564,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
         ShutdownNavigationEngine();
         StopImGuiHost();
         ShutdownNativeUiState();
+        PanelRectangles::Shutdown();
         ShutdownRevealEngine();
         UnregisterServices();
         PoiAvailable.store(false, std::memory_order_release);
@@ -6652,7 +6632,7 @@ D2RL_PLUGIN_EXPORT auto D2RLoaderLoadPlugin(
     std::snprintf(
         loadedMessage,
         sizeof(loadedMessage),
-        "RuffnecKk MapSense 2.6.2 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
+        "RuffnecKk MapSense 2.6.3 loaded; labels/objects=%s; native-seed-atlas=%s; monster-markers=%s; Direct-navigation=%s; Reveal-Map=%s; settings=active; native-panel-occlusion=%s.",
         poiRuntimeAvailable ? "pending-localization" : "unavailable",
         externalLabelsAvailable ? "active" : "unavailable",
         markerAvailable ? "active" : "unavailable",
@@ -6701,6 +6681,7 @@ D2RL_PLUGIN_EXPORT void D2RLoaderUnloadPlugin() noexcept {
     ShutdownNavigationEngine();
     StopImGuiHost();
     ShutdownNativeUiState();
+    PanelRectangles::Shutdown();
     {
         std::scoped_lock lock(ConfigSaveMutex);
         PendingConfigSave.clear();
