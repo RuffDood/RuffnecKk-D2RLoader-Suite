@@ -63,7 +63,7 @@ auto AcquireNativeUiStateStatus(
         .retainAutomapProjection =
             ShouldRetainNativeAutomapProjectionForQuest(activeMask),
         .activeMask = activeMask,
-        .blockingPanelMask = activeMask & NativeUiKnownPanelStateMask,
+        .mapHidingPanelOpen = IsMapHidingPanelOpen(state.openStockPanels),
         .otherStockPanels = NativeUiOtherStockPanels(state.openStockPanels),
         .readFailures = ReadFailures.load(std::memory_order_relaxed),
     };

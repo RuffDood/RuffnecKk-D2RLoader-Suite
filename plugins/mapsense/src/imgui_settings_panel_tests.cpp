@@ -1,5 +1,6 @@
 #include "imgui_settings_panel.hpp"
 #include "map_occluders.hpp"
+#include "panel_rectangles.hpp"
 #include "ui_localization.hpp"
 
 #include <imgui.h>
@@ -43,6 +44,61 @@ void CheckCollapsedSections() {
     for (const auto section : Sections) {
         CHECK(Panel()->StateStorage.GetInt(Panel()->GetID(UiText(section)), 0) == 0);
     }
+}
+
+// Rectangles as D2RLoader reported them in pd2rX at 1280x720.
+void CheckPanelRectangles() {
+    using namespace PanelRectangles;
+    const auto covered = [](const PanelRectangles::Panel& panel) {
+        std::vector<Rectangle> found;
+        AddCovered(panel, 1280.0F, 720.0F, found);
+        return found;
+    };
+    const auto reach = [&](const PanelRectangles::Panel& panel) {
+        float right{};
+        for (const auto& area : covered(panel)) right = std::max(right, area.right);
+        return right;
+    };
+    const Rectangle screen{0.0F, 0.0F, 1280.0F, 720.0F};
+    const Rectangle leftSide{79.0F, 69.0F, 466.0F, 571.0F};
+
+    CHECK(reach({.name = "QuestLogPanelExpansion", .type = "QuestLogPanel", .hasClickCatcher = true,
+        .bounds = leftSide, .clickCatchers = {leftSide}}) == 466.0F);
+    // The character sheet repeats a child name.
+    CHECK(reach({.name = "CharacterStatsPanel", .type = "CharacterStatsPanel",
+        .childrenUnknown = true, .bounds = leftSide}) == 466.0F);
+    CHECK(reach({.name = "CharacterStatsPanel", .type = "CharacterStatsPanel",
+        .bounds = leftSide}) == 466.0F);
+    // Advanced Stats has no bounds of its own.
+    const auto advanced = covered({.name = "AdvancedStatsPanel", .type = "AdvancedStatsPanel",
+        .hasClickCatcher = true, .clickCatchers = {{466.0F, 69.0F, 758.0F, 569.0F}}});
+    CHECK(advanced.size() == 1U && advanced[0].left == 466.0F && advanced[0].right == 758.0F);
+    // A controller panel sits mid-screen; its click catcher can be narrower than its art.
+    const PanelRectangles::Panel controller{.name = "SkillsTreePanel", .type = "SkillsTreePanel", .hasClickCatcher = true,
+        .bounds = {341.0F, 91.0F, 939.0F, 563.0F}, .clickCatchers = {{341.0F, 106.0F, 705.0F, 604.0F}}};
+    CHECK(covered(controller).size() == 2U && reach(controller) == 939.0F);
+    // A plugin's panel counts like the game's.
+    CHECK(reach({.name = "core-rules/CosmeticsPanel", .type = "Panel", .hasClickCatcher = true,
+        .bounds = {112.0F, 70.0F, 1107.0F, 565.0F}}) == 1107.0F);
+    // Full-screen bounds are a container; the click catchers are what covers.
+    CHECK(reach({.name = "PanelBordersPanel", .type = "BordersPanel", .hasClickCatcher = true,
+        .bounds = screen, .clickCatchers = {{0.0F, 0.0F, 80.0F, 720.0F}}}) == 80.0F);
+    CHECK(covered({.name = "InGameMoviePlayerPanel", .type = "Panel",
+        .childrenUnknown = true, .bounds = screen}).empty());
+    // The controller's backdrop lies behind its panels and over the whole screen.
+    const auto backdrop = covered({.name = "ControllerOverlay", .type = "ControllerOverlayPanel",
+        .bounds = screen});
+    CHECK(backdrop.size() == 1U && backdrop[0].left == 0.0F && backdrop[0].right == 1280.0F
+        && backdrop[0].top == 0.0F && backdrop[0].bottom == 720.0F);
+
+    // The HUD, the automap and a plugin's counters never hide the map.
+    CHECK(covered({.name = "HUDPanel", .type = "HUDPanelHD", .hasClickCatcher = true,
+        .bounds = {155.0F, 583.0F, 1139.0F, 838.0F},
+        .clickCatchers = {{179.0F, 648.0F, 1104.0F, 731.0F}}}).empty());
+    CHECK(covered({.name = "AutoMap", .type = "AutoMapPanel", .childrenUnknown = true,
+        .bounds = {854.0F, 26.0F, 1280.0F, 266.0F}}).empty());
+    CHECK(covered({.name = "dps-counter/DpsPanel", .type = "Panel",
+        .bounds = {230.0F, 553.0F, 390.0F, 568.0F}}).empty());
 }
 
 // Map symbols are cut out of the ground labels and tooltips on screen.
@@ -496,6 +552,7 @@ int main() {
     CheckDropMarkersList();
     CheckNameItemsSwitch();
     CheckMapOccluders();
+    CheckPanelRectangles();
     ImGui::DestroyContext();
     return Failures == 0 ? 0 : 1;
 }

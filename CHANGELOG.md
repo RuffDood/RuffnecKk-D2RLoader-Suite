@@ -46,6 +46,13 @@
 - In a TCP/IP game the host calculates damage, so the host needs the plugin.
 - Requires D2RLoader 1.4.2 or later.
 
+## MapSense 2.6.3 - Unreleased
+
+- Fixed: map labels, lines and markers were drawn over the Waypoint panel, the Advanced Stats page and many other open panels.
+- MapSense now reads where each open panel is on screen and draws around it, also for panels that other plugins add. With a controller, map drawing hides while a menu covers the screen.
+- Fixed: beside an open panel, map labels, lines and markers disappeared well past the panel's edge.
+- Between two open panels, map labels, lines and markers now stay visible, as the game's own map does.
+
 ## MapSense 2.6.2 - Unreleased
 
 - Fixed: with many Drop Markers ticks saved, the settings file could grow past 64 KB and MapSense no longer loaded. An affected file loads again, with its settings.
